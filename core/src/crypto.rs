@@ -6,7 +6,7 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
 use pbkdf2::pbkdf2_hmac;
-use rand::RngCore;
+use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use typenum::U16;
 use zeroize::Zeroizing;
@@ -16,10 +16,8 @@ type Aes256Gcm16 = AesGcm<aes::Aes256, U16, U16>;
 const SECURITY_PEPPER: &str = "MasterVault_Security_Pepper_2026";
 pub const VAULT_VERSION_V2: u8 = 0x02;
 
-pub const PUBLIC_KEY_BYTES: [u8; 32] = [
-    0x16, 0xee, 0xb0, 0x5b, 0x50, 0x1a, 0x19, 0x3e, 0x7e, 0x40, 0x05, 0xf3, 0xdb, 0x4a, 0x31, 0x9d,
-    0xa0, 0xcb, 0xb5, 0x96, 0xc6, 0x1b, 0x07, 0x20, 0xb4, 0x38, 0x09, 0x36, 0x75, 0x79, 0xff, 0x02,
-];
+// TODO: rotate and inject production Ed25519 public key
+pub const PUBLIC_KEY_BYTES: [u8; 32] = [0u8; 32];
 
 pub const PBKDF2_ITERATIONS: u32 = 100_000;
 pub const KEY_LEN: usize = 32;
@@ -31,6 +29,7 @@ pub const TAG_LEN: usize = 16;
 pub enum CryptoError {
     InvalidKeyLength(usize),
     InvalidDataLength(usize),
+    InvalidHex(String),
     EncryptionFailed,
     DecryptionFailed,
     Argon2Error(String),
@@ -41,6 +40,7 @@ impl std::fmt::Display for CryptoError {
         match self {
             Self::InvalidKeyLength(n) => write!(f, "invalid key length: {n} (expected {KEY_LEN})"),
             Self::InvalidDataLength(n) => write!(f, "data too short: {n} bytes"),
+            Self::InvalidHex(e) => write!(f, "invalid hex: {e}"),
             Self::EncryptionFailed => write!(f, "encryption failed"),
             Self::DecryptionFailed => write!(f, "decryption failed"),
             Self::Argon2Error(e) => write!(f, "argon2 error: {e}"),
@@ -56,7 +56,7 @@ impl From<argon2::Error> for CryptoError {
     }
 }
 
-pub fn verify_license_key(key: &str) -> Option<String> {
+pub fn verify_license_key_with(key: &str, verifying_key: &VerifyingKey) -> Option<String> {
     let (payload_b64, sig_b64) = key.split_once('.')?;
     let payload = base64::engine::general_purpose::STANDARD
         .decode(payload_b64.trim())
@@ -64,27 +64,35 @@ pub fn verify_license_key(key: &str) -> Option<String> {
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(sig_b64.trim())
         .ok()?;
-    if sig_bytes.len() != 64 {
-        return None;
-    }
     let sig_array: [u8; 64] = sig_bytes.as_slice().try_into().ok()?;
     let signature = Signature::from_bytes(&sig_array);
-    let verifying_key = VerifyingKey::from_bytes(&PUBLIC_KEY_BYTES).ok()?;
     verifying_key.verify_strict(&payload, &signature).ok()?;
     String::from_utf8(payload).ok()
+}
+
+pub fn verify_license_key(key: &str) -> Option<String> {
+    if PUBLIC_KEY_BYTES == [0u8; 32] {
+        return None;
+    }
+    let verifying_key = VerifyingKey::from_bytes(&PUBLIC_KEY_BYTES).ok()?;
+    verify_license_key_with(key, &verifying_key)
 }
 
 pub fn sign_license_key_ed25519(
     private_key_hex: &str,
     payload: &str,
-) -> Result<String, String> {
+) -> Result<String, CryptoError> {
     use ed25519_dalek::{Signer, SigningKey};
 
-    let priv_bytes = hex::decode(private_key_hex.trim()).map_err(|e| format!("Invalid hex: {e}"))?;
-    let key_bytes: [u8; 32] = priv_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| "Private key must be 32 bytes".to_string())?;
+    let priv_bytes = Zeroizing::new(
+        hex::decode(private_key_hex.trim()).map_err(|e| CryptoError::InvalidHex(e.to_string()))?,
+    );
+    let key_bytes: Zeroizing<[u8; 32]> = Zeroizing::new(
+        priv_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| CryptoError::InvalidKeyLength(priv_bytes.len()))?,
+    );
     let signing_key = SigningKey::from_bytes(&key_bytes);
     let sig = signing_key.sign(payload.as_bytes());
     let payload_b64 = base64::engine::general_purpose::STANDARD.encode(payload);
@@ -126,7 +134,7 @@ pub fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, C
 
 pub fn generate_salt() -> [u8; SALT_LEN] {
     let mut salt = [0u8; SALT_LEN];
-    rand::thread_rng().fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut salt);
     salt
 }
 
@@ -135,7 +143,7 @@ pub fn encrypt_vault_data(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Crypt
         return Err(CryptoError::InvalidKeyLength(key.len()));
     }
     let mut iv = [0u8; IV_LEN];
-    rand::thread_rng().fill_bytes(&mut iv);
+    OsRng.fill_bytes(&mut iv);
 
     let cipher = Aes256Gcm16::new_from_slice(key).map_err(|_| CryptoError::InvalidKeyLength(key.len()))?;
     let ct_and_tag = cipher
@@ -151,16 +159,10 @@ pub fn encrypt_vault_data(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Crypt
     Ok(out)
 }
 
-pub fn decrypt_vault_data(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+fn decrypt_vault_raw(key: &[u8], raw: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if key.len() != KEY_LEN {
         return Err(CryptoError::InvalidKeyLength(key.len()));
     }
-    let raw = if data.first() == Some(&VAULT_VERSION_V2) {
-        &data[1..]
-    } else {
-        data
-    };
-
     if raw.len() < IV_LEN + TAG_LEN {
         return Err(CryptoError::InvalidDataLength(raw.len()));
     }
@@ -178,6 +180,18 @@ pub fn decrypt_vault_data(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoErro
         .map_err(|_| CryptoError::DecryptionFailed)
 }
 
+pub fn decrypt_vault_data(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if key.len() != KEY_LEN {
+        return Err(CryptoError::InvalidKeyLength(key.len()));
+    }
+    if data.first() == Some(&VAULT_VERSION_V2) {
+        if let Ok(plain) = decrypt_vault_raw(key, &data[1..]) {
+            return Ok(plain);
+        }
+    }
+    decrypt_vault_raw(key, data)
+}
+
 pub fn decrypt_vault_dual_kdf(
     password: &[u8],
     salt: &[u8],
@@ -185,17 +199,30 @@ pub fn decrypt_vault_dual_kdf(
 ) -> Result<(Vec<u8>, Zeroizing<[u8; KEY_LEN]>, bool), CryptoError> {
     if data.first() == Some(&VAULT_VERSION_V2) {
         let argon_key = derive_key_argon2id(password, salt)?;
-        let plain = decrypt_vault_data(argon_key.as_ref(), data)?;
-        Ok((plain, argon_key, false))
+        if let Ok(plain) = decrypt_vault_raw(argon_key.as_ref(), &data[1..]) {
+            return Ok((plain, argon_key, false));
+        }
+
+        // Fallback: legacy V1 ciphertext whose random 16-byte IV starts with 0x02
+        let pbkdf2_key = derive_key_pbkdf2(password, salt);
+        if let Ok(plain) = decrypt_vault_raw(pbkdf2_key.as_ref(), data) {
+            return Ok((plain, argon_key, true));
+        }
+
+        if let Ok(plain) = decrypt_vault_raw(argon_key.as_ref(), data) {
+            return Ok((plain, argon_key, true));
+        }
+
+        Err(CryptoError::DecryptionFailed)
     } else {
         let pbkdf2_key = derive_key_pbkdf2(password, salt);
-        if let Ok(plain) = decrypt_vault_data(pbkdf2_key.as_ref(), data) {
+        if let Ok(plain) = decrypt_vault_raw(pbkdf2_key.as_ref(), data) {
             let target_argon_key = derive_key_argon2id(password, salt)?;
             return Ok((plain, target_argon_key, true));
         }
 
         let argon_key = derive_key_argon2id(password, salt)?;
-        if let Ok(plain) = decrypt_vault_data(argon_key.as_ref(), data) {
+        if let Ok(plain) = decrypt_vault_raw(argon_key.as_ref(), data) {
             return Ok((plain, argon_key, true));
         }
 
@@ -289,15 +316,63 @@ mod tests {
     }
 
     #[test]
+    fn v1_ciphertext_with_0x02_iv_prefix_falls_back_to_pbkdf2() {
+        let password = b"legacy-v1-password";
+        let salt = b"sixteen_byte_salt_v1";
+        let secret = b"{\"vault\":{\"Test\":{\"email\":\"a@b.c\",\"password\":\"pw\"}}}";
+
+        let pbkdf2_key = derive_key_pbkdf2(password, salt);
+        let mut iv = [0xABu8; IV_LEN];
+        iv[0] = VAULT_VERSION_V2;
+
+        let cipher = Aes256Gcm16::new_from_slice(pbkdf2_key.as_ref()).unwrap();
+        let ct_tag = cipher
+            .encrypt(aes_gcm::Nonce::<U16>::from_slice(&iv), secret.as_ref())
+            .unwrap();
+        let (ct, tag) = ct_tag.split_at(ct_tag.len() - TAG_LEN);
+
+        let mut v1_enc = Vec::with_capacity(IV_LEN + TAG_LEN + ct.len());
+        v1_enc.extend_from_slice(&iv);
+        v1_enc.extend_from_slice(tag);
+        v1_enc.extend_from_slice(ct);
+        assert_eq!(v1_enc[0], VAULT_VERSION_V2);
+
+        let (dec, argon_key, upgraded) =
+            decrypt_vault_dual_kdf(password, salt, &v1_enc).expect("v1 0x02 fallback");
+        assert_eq!(dec, secret);
+        assert!(upgraded);
+
+        let dec_raw = decrypt_vault_data(pbkdf2_key.as_ref(), &v1_enc).expect("direct v1 0x02");
+        assert_eq!(dec_raw, secret);
+
+        let enc_v2 = encrypt_vault_data(argon_key.as_ref(), &dec).expect("re-encrypt v2");
+        let (dec2, _, upgraded2) =
+            decrypt_vault_dual_kdf(password, salt, &enc_v2).expect("v2 decrypt");
+        assert_eq!(dec2, secret);
+        assert!(!upgraded2);
+    }
+
+    #[test]
     fn ed25519_strict_license_verification() {
-        let priv_hex = "60140b1c73ee9a0ff67bd34dcabf1008c9bb64178682b423b30c45d9db184039";
-        let license = sign_license_key_ed25519(priv_hex, "LIF-user_xyz_123")
-            .expect("sign license");
+        use ed25519_dalek::SigningKey;
+
+        let mut secret = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(secret.as_mut());
+        let signing_key = SigningKey::from_bytes(&secret);
+        let verifying_key = signing_key.verifying_key();
+        let priv_hex = Zeroizing::new(hex::encode(secret.as_ref()));
+
+        let license =
+            sign_license_key_ed25519(&priv_hex, "LIF-user_xyz_123").expect("sign license");
 
         assert!(license.contains('.'));
-        assert_eq!(verify_license_key(&license), Some("LIF-user_xyz_123".to_string()));
+        assert_eq!(
+            verify_license_key_with(&license, &verifying_key),
+            Some("LIF-user_xyz_123".to_string())
+        );
+        assert_eq!(verify_license_key(&license), None);
 
         let tampered = format!("tampered.{}", license.split('.').nth(1).unwrap());
-        assert_eq!(verify_license_key(&tampered), None);
+        assert_eq!(verify_license_key_with(&tampered, &verifying_key), None);
     }
 }

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use arboard::Clipboard;
 use base64::Engine as _;
@@ -8,8 +9,10 @@ use clap::{Parser, Subcommand};
 use colored::*;
 use masterpasswd_core::crypto::{self, KEY_LEN, SALT_LEN};
 use masterpasswd_core::vault::{load_vault_with_password, save_vault, VaultEntry, VaultPayload};
-use rand::Rng;
+use rand::{rngs::OsRng, Rng};
 use zeroize::Zeroize;
+
+static PASSWORD_FROM_STDIN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Parser)]
 #[command(
@@ -19,9 +22,13 @@ use zeroize::Zeroize;
     about = "NorythmPasswd: Fast, secure local vault CLI"
 )]
 struct Cli {
-    /// Path to vault.enc (defaults to ~/.local/share/norythmpasswd/vault.enc or ./vault.enc)
+    /// Path to vault.enc (defaults to XDG data dir ~/.local/share/norythmpasswd/vault.enc or ./vault.enc)
     #[arg(short, long, global = true)]
     vault: Option<PathBuf>,
+
+    /// Read the master password from stdin instead of an interactive TTY prompt
+    #[arg(long = "password-stdin", global = true)]
+    password_stdin: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -111,9 +118,9 @@ enum Commands {
         force: bool,
     },
 
-    /// Create a complete timestamped backup (both encrypted and decrypted files)
+    /// Create a timestamped encrypted vault backup (.vault); use 'np export' for plaintext formats
     Backup {
-        /// Destination folder (defaults to /media/Games/MasterPasswd/01-MY-PASSWORDS/ or ./)
+        /// Destination folder (defaults to <vault_dir>/ENCRYPTED-BACKUPS/)
         destination: Option<PathBuf>,
     },
 
@@ -152,9 +159,9 @@ enum Commands {
 
     /// View or change the persistent runtime vault location
     Path {
-        /// New path for runtime vault.enc (e.g. /media/Games/Passwords/vault.enc)
+        /// New path for runtime vault.enc (e.g. /path/to/vault.enc)
         new_path: Option<PathBuf>,
-        /// Reset runtime path back to system default (~/.local/share/masterpasswd/vault.enc)
+        /// Reset runtime path back to system default (~/.local/share/norythmpasswd/vault.enc)
         #[arg(long)]
         reset: bool,
     },
@@ -245,10 +252,13 @@ fn get_or_create_salt(salt_path: &Path) -> Vec<u8> {
 }
 
 fn prompt_password(prompt: &str) -> String {
-    if let Ok(env_pass) = std::env::var("NP_PASSWORD").or_else(|_| std::env::var("MP_PASSWORD")) {
-        if !env_pass.is_empty() {
-            return env_pass;
+    if PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+        let mut buf = String::new();
+        let _ = io::stdin().read_line(&mut buf);
+        while buf.ends_with('\n') || buf.ends_with('\r') {
+            buf.pop();
         }
+        return buf;
     }
     rpassword::prompt_password(prompt).unwrap_or_default()
 }
@@ -500,74 +510,6 @@ fn format_md_vault(payload: &VaultPayload) -> String {
     out
 }
 
-fn format_txt_backup_codes(payload: &VaultPayload) -> String {
-    let mut total_codes = 0;
-    for codes in payload.backups.values() {
-        total_codes += codes.len();
-    }
-    let mut out = format!(
-        "=== 2FA EMERGENCY BACKUP RECOVERY CODES ===\nTotal Services: {} | Total Codes: {}\nGenerated: {}\n\n",
-        payload.backups.len(),
-        total_codes,
-        chrono_lite_timestamp()
-    );
-
-    let mut sorted: Vec<(&String, &Vec<String>)> = payload.backups.iter().collect();
-    sorted.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-
-    for (service, codes) in sorted {
-        out.push_str("========================================\n");
-        out.push_str(&format!("SERVICE: {} ({} recovery codes)\n", service, codes.len()));
-        if let Some(entry) = payload.vault.get(service) {
-            if !entry.email.is_empty() {
-                out.push_str(&format!("ACCOUNT: {}\n", entry.email));
-            }
-        }
-        out.push_str("========================================\n");
-        for (i, code) in codes.iter().enumerate() {
-            out.push_str(&format!("{:2}. {}\n", i + 1, code));
-        }
-        out.push_str("\n");
-    }
-    out
-}
-
-fn format_md_backup_codes(payload: &VaultPayload) -> String {
-    let mut total_codes = 0;
-    for codes in payload.backups.values() {
-        total_codes += codes.len();
-    }
-    let mut out = format!(
-        "# 🛡️ 2FA Emergency Backup Recovery Codes\n\n> **Total Services**: {} | **Total Backup Codes**: {} | **Generated**: `{}`\n\n",
-        payload.backups.len(),
-        total_codes,
-        chrono_lite_timestamp()
-    );
-
-    let mut sorted: Vec<(&String, &Vec<String>)> = payload.backups.iter().collect();
-    sorted.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-
-    for (service, codes) in sorted {
-        let account_str = if let Some(entry) = payload.vault.get(service) {
-            if !entry.email.is_empty() {
-                format!(" (`{}`)", entry.email)
-            } else {
-                "".to_string()
-            }
-        } else {
-            "".to_string()
-        };
-
-        out.push_str(&format!("## 🔑 {}{}\n\n", service, account_str));
-        out.push_str(&format!("*Total Available Codes: {}*\n\n", codes.len()));
-        for (i, code) in codes.iter().enumerate() {
-            out.push_str(&format!("{}. `{}`\n", i + 1, code));
-        }
-        out.push_str("\n---\n\n");
-    }
-    out
-}
-
 fn format_csv_vault(payload: &VaultPayload) -> String {
     let mut out = String::from("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n");
     for (name, item) in &payload.vault {
@@ -606,7 +548,7 @@ fn format_csv_vault(payload: &VaultPayload) -> String {
 
 fn generate_random_password(len: usize) -> String {
     const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+[]{}";
-    let mut rng = rand::thread_rng();
+    let mut rng = OsRng;
     (0..len)
         .map(|_| {
             let idx = rng.gen_range(0..CHARSET.len());
@@ -626,16 +568,18 @@ async fn get_unlocked_vault(
         if pass1.is_empty() {
             return Err("Password cannot be empty".into());
         }
-        let mut pass2 = prompt_password("Confirm Master Password: ");
-        if pass1 != pass2 {
-            pass1.zeroize();
+        if !PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+            let mut pass2 = prompt_password("Confirm Master Password: ");
+            if pass1 != pass2 {
+                pass1.zeroize();
+                pass2.zeroize();
+                return Err("Passwords do not match".into());
+            }
             pass2.zeroize();
-            return Err("Passwords do not match".into());
         }
         let key = crypto::derive_key(pass1.as_bytes(), &salt)
             .map_err(|e| format!("Failed to derive key: {e}"))?;
         pass1.zeroize();
-        pass2.zeroize();
         let payload = VaultPayload::default();
         save_vault(vault_path, key.as_ref(), &payload)
             .await
@@ -743,32 +687,6 @@ async fn save_vault_and_sync(
 
     let enc_dir = parent_dir.join("ENCRYPTED-BACKUPS");
     let _ = std::fs::create_dir_all(&enc_dir);
-
-    let txt_path = parent_dir.join("1_PASSWORDS_ALL_IN_ONE.txt");
-    let txt_str = format_txt_vault(payload);
-    let _ = std::fs::write(txt_path, txt_str);
-
-    let md_path = parent_dir.join("1_PASSWORDS_ALL_IN_ONE.md");
-    let md_str = format_md_vault(payload);
-    let _ = std::fs::write(md_path, md_str);
-
-    let codes_txt_path = parent_dir.join("2_BACKUP_CODES_ALL_IN_ONE.txt");
-    let codes_txt_str = format_txt_backup_codes(payload);
-    let _ = std::fs::write(codes_txt_path, codes_txt_str);
-
-    let codes_md_path = parent_dir.join("2_BACKUP_CODES_ALL_IN_ONE.md");
-    let codes_md_str = format_md_backup_codes(payload);
-    let _ = std::fs::write(codes_md_path, codes_md_str);
-
-    let json_path = enc_dir.join("MASTER_VAULT_ALL_IN_ONE.json");
-    if let Ok(raw_json_str) = serde_json::to_string_pretty(payload) {
-        let _ = std::fs::write(json_path, raw_json_str);
-    }
-
-    let codes_json_path = enc_dir.join("MASTER_BACKUP_CODES_ALL_IN_ONE.json");
-    if let Ok(codes_json_str) = serde_json::to_string_pretty(&payload.backups) {
-        let _ = std::fs::write(codes_json_path, codes_json_str);
-    }
 
     let enc_archive = enc_dir.join("1_VAULT_ALL_IN_ONE.vault");
     if let Ok(raw_json_bytes) = serde_json::to_vec(payload) {
@@ -913,6 +831,7 @@ fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
+    PASSWORD_FROM_STDIN.store(cli.password_stdin, Ordering::Relaxed);
     let (vault_path, salt_path) = resolve_vault_paths(cli.vault.as_ref());
 
     match cli.command {
@@ -964,15 +883,11 @@ async fn main() {
                 println!("  Config saved to: {}", cfg_path.display());
             } else {
                 let (cur_v, cur_s) = resolve_vault_paths(None);
-                println!("\n{}", "=== MP RUNTIME VAULT LOCATION ===".bold().cyan());
+                println!("\n{}", "=== NP RUNTIME VAULT LOCATION ===".bold().cyan());
                 println!("Vault File: {}", cur_v.display().to_string().green());
                 println!("Salt File : {}", cur_s.display().to_string().green());
                 println!("Config    : {}", cfg_path.display());
-                if cur_v.starts_with("/media/Games") {
-                    println!("\n🛡️  Status: {} (Stored on persistent /media/Games drive, safe from OS reinstall)", "PROTECTED".green().bold());
-                } else {
-                    println!("\nℹ️  Status: Active. You can relocate anytime via '{}'.", "np path <custom_path>".cyan().bold());
-                }
+                println!("\nℹ️  Status: Active. You can relocate anytime via '{}'.", "np path <custom_path>".cyan().bold());
             }
         }
 
@@ -1684,14 +1599,7 @@ async fn main() {
             let date_str = chrono_lite_date();
 
             let enc_name = format!("VaultBackup_ENC_{}.vault", date_str);
-            let raw_name = format!("VaultBackup_RAW_{}.json", date_str);
-            let txt_name = format!("passwords_{}.txt", date_str);
-            let md_name = format!("passwords_{}.md", date_str);
-
             let enc_file = target_dir.join(&enc_name);
-            let raw_file = target_dir.join(&raw_name);
-            let txt_file = target_dir.join(&txt_name);
-            let md_file = target_dir.join(&md_name);
 
             let raw_json_bytes = serde_json::to_vec(&payload).unwrap_or_default();
             let enc_bytes = match crypto::encrypt_vault_data(key.as_ref(), &raw_json_bytes) {
@@ -1708,21 +1616,9 @@ async fn main() {
                 return;
             }
 
-            let raw_json_str = serde_json::to_string_pretty(&payload).unwrap_or_default();
-            let _ = std::fs::write(&raw_file, raw_json_str);
-
-            let txt_str = format_txt_vault(&payload);
-            let _ = std::fs::write(&txt_file, txt_str);
-
-            let md_str = format_md_vault(&payload);
-            let _ = std::fs::write(&md_file, md_str);
-
-            println!("\n{} Complete backup created successfully!", "✔".green().bold());
+            println!("\n{} Encrypted backup created successfully!", "✔".green().bold());
             println!("📂 Folder: {}", target_dir.display().to_string().cyan().bold());
-            println!("   🔒 Encrypted Vault : {}", enc_file.display().to_string().green());
-            println!("   📄 Raw JSON        : {}", raw_file.display().to_string().yellow());
-            println!("   📝 Plaintext       : {}", txt_file.display().to_string().dimmed());
-            println!("   📑 Markdown        : {}\n", md_file.display().to_string().dimmed());
+            println!("   🔒 Encrypted Vault : {}\n", enc_file.display().to_string().green());
         }
 
         Commands::Import { file } => {

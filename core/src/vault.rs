@@ -328,13 +328,15 @@ pub fn legacy_vault_dirs() -> Vec<PathBuf> {
             out.push(p);
         }
     }
-    let media = PathBuf::from("/media/Games/Vaults");
-    if media.exists() {
-        out.push(media);
-    }
-    if let Some(home) = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()) {
-        let hv = home.join("Vaults");
-        if hv.exists() {
+    if let Some(base) = directories::BaseDirs::new() {
+        for name in ["norythmpasswd", "masterpasswd"] {
+            let data_dir = base.data_local_dir().join(name);
+            if data_dir.exists() && !out.contains(&data_dir) {
+                out.push(data_dir);
+            }
+        }
+        let hv = base.home_dir().join("Vaults");
+        if hv.exists() && !out.contains(&hv) {
             out.push(hv);
         }
     }
