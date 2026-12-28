@@ -1,6 +1,10 @@
+#![allow(clippy::large_const_arrays)]
+
 pub mod api;
 pub mod crypto;
+pub mod passgen;
 pub mod state;
+pub mod totp;
 pub mod vault;
 
 pub use api::{new_engine, AppEngine};

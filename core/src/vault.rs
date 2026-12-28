@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::crypto::{self, KEY_LEN};
+use crate::crypto::{self, Argon2Params, MasterKey, KEY_LEN, SALT_LEN};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Zeroize, ZeroizeOnDrop)]
 pub struct VaultEntry {
@@ -68,6 +68,8 @@ pub struct SectionConfig {
     pub color: String,
     #[serde(default)]
     pub starred: bool,
+    #[serde(default)]
+    pub order: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -197,36 +199,87 @@ impl From<serde_json::Error> for VaultError {
     }
 }
 
+#[derive(Debug)]
+pub struct LoadedVault {
+    pub payload: VaultPayload,
+    pub key: MasterKey,
+    pub salt: [u8; SALT_LEN],
+    pub params: Argon2Params,
+    pub upgraded: bool,
+}
+
+fn parse_vault_payload(plain: &[u8]) -> Result<VaultPayload, VaultError> {
+    if serde_json::from_slice::<Vec<serde_json::Value>>(plain).is_ok() {
+        return Ok(VaultPayload::default());
+    }
+    Ok(serde_json::from_slice(plain)?)
+}
+
 pub async fn load_vault(path: &Path, key: &[u8]) -> Result<VaultPayload, VaultError> {
     debug_assert_eq!(key.len(), KEY_LEN);
     let raw = tokio::fs::read(path).await?;
-    let plain = crypto::decrypt_vault_data(key, &raw)?;
-    if serde_json::from_slice::<Vec<serde_json::Value>>(&plain).is_ok() {
-        return Ok(VaultPayload::default());
-    }
-    Ok(serde_json::from_slice(&plain)?)
+    let plain = if crypto::is_v3_vault(&raw) {
+        crypto::decrypt_vault_v3_with_key(&raw, key)?.0
+    } else {
+        crypto::decrypt_vault_data(key, &raw)?
+    };
+    parse_vault_payload(&plain)
 }
 
 pub async fn load_vault_with_password(
     path: &Path,
     password: &str,
-    salt: &[u8],
-) -> Result<(VaultPayload, Zeroizing<[u8; KEY_LEN]>, bool), VaultError> {
+    legacy_salt: Option<&[u8]>,
+) -> Result<LoadedVault, VaultError> {
     let raw = tokio::fs::read(path).await?;
-    let (plain, key, upgraded) = crypto::decrypt_vault_dual_kdf(password.as_bytes(), salt, &raw)?;
-    if serde_json::from_slice::<Vec<serde_json::Value>>(&plain).is_ok() {
-        return Ok((VaultPayload::default(), key, upgraded));
+    if crypto::is_v3_vault(&raw) {
+        let (plain, key, salt, params) = crypto::decrypt_vault_v3(&raw, password.as_bytes())?;
+        let payload = parse_vault_payload(&plain)?;
+        return Ok(LoadedVault {
+            payload,
+            key,
+            salt,
+            params,
+            upgraded: false,
+        });
     }
-    let payload: VaultPayload = serde_json::from_slice(&plain)?;
-    Ok((payload, key, upgraded))
+
+    let ext_salt = legacy_salt.unwrap_or(&[]);
+    let (plain, v2_key, _) = crypto::decrypt_vault_dual_kdf(password.as_bytes(), ext_salt, &raw)?;
+    let payload = parse_vault_payload(&plain)?;
+    let params = Argon2Params::default();
+
+    let (salt, key) = if ext_salt.len() == SALT_LEN {
+        let mut s = [0u8; SALT_LEN];
+        s.copy_from_slice(ext_salt);
+        (s, v2_key)
+    } else {
+        let s = crypto::generate_salt();
+        let k = crypto::derive_key_argon2id_with_params(password.as_bytes(), &s, params)?;
+        (s, k)
+    };
+
+    Ok(LoadedVault {
+        payload,
+        key,
+        salt,
+        params,
+        upgraded: true,
+    })
 }
 
-pub async fn save_vault(path: &Path, key: &[u8], payload: &VaultPayload) -> Result<(), VaultError> {
+pub async fn save_vault(
+    path: &Path,
+    key: &[u8],
+    salt: [u8; SALT_LEN],
+    params: Argon2Params,
+    payload: &VaultPayload,
+) -> Result<(), VaultError> {
     use tokio::io::AsyncWriteExt;
 
     debug_assert_eq!(key.len(), KEY_LEN);
     let json = serde_json::to_vec(payload)?;
-    let enc = crypto::encrypt_vault_data(key, &json)?;
+    let enc = crypto::encrypt_vault_v3_with_key(&json, key, salt, params)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             tokio::fs::create_dir_all(parent).await?;
@@ -453,21 +506,124 @@ mod tests {
 
     #[tokio::test]
     async fn load_save_file_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("mp-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mp-test-v3-{}", std::process::id()));
         let path = dir.join("vault.enc");
-        let key = crypto::derive_key(b"file-password", b"file-salt").expect("derive");
+        let salt = crypto::generate_salt();
+        let params = Argon2Params::default();
+        let key = crypto::derive_key_argon2id_with_params(b"file-password", &salt, params)
+            .expect("derive");
         let payload = mock_payload();
 
-        save_vault(&path, key.as_ref(), &payload).await.expect("save");
-        let loaded = load_vault(&path, key.as_ref()).await.expect("load");
+        save_vault(&path, key.as_ref(), salt, params, &payload)
+            .await
+            .expect("save v3");
+
+        // Self-contained V3: no external .salt file required
+        let raw = tokio::fs::read(&path).await.expect("read raw");
+        assert!(crypto::is_v3_vault(&raw));
+
+        let loaded = load_vault(&path, key.as_ref()).await.expect("load by key");
         assert_eq!(loaded, payload);
 
-        let (loaded_auto, _active_key, _upgraded) =
-            load_vault_with_password(&path, "file-password", b"file-salt")
-                .await
-                .expect("load with password");
-        assert_eq!(loaded_auto, payload);
+        let loaded_auto = load_vault_with_password(&path, "file-password", None)
+            .await
+            .expect("load v3 with password");
+        assert_eq!(loaded_auto.payload, payload);
+        assert!(!loaded_auto.upgraded);
+        assert_eq!(loaded_auto.salt, salt);
+        assert_eq!(loaded_auto.params, params);
 
         tokio::fs::remove_dir_all(&dir).await.ok();
+    }
+
+    #[tokio::test]
+    async fn legacy_v1_and_v2_files_upgrade_seamlessly_to_v3() {
+        use aes_gcm::{
+            aead::{Aead, KeyInit},
+            AesGcm,
+        };
+        use typenum::U16;
+
+        let dir = std::env::temp_dir().join(format!("mp-test-upgrade-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
+        let payload = mock_payload();
+        let json = serde_json::to_vec(&payload).expect("serialize");
+        let password = "upgrade-master-password";
+        let ext_salt = *b"0123456789abcdef";
+
+        // 1. Legacy V1 (PBKDF2 + unversioned 16B-IV AES-GCM)
+        let v1_path = dir.join("v1_vault.enc");
+        let pbkdf2_key = crypto::derive_key_pbkdf2(password.as_bytes(), &ext_salt);
+        let iv = [0x42u8; crypto::IV_LEN];
+        let cipher = AesGcm::<aes::Aes256, U16, U16>::new_from_slice(pbkdf2_key.as_ref()).unwrap();
+        let ct_tag = cipher
+            .encrypt(aes_gcm::Nonce::<U16>::from_slice(&iv), json.as_ref())
+            .unwrap();
+        let (ct, tag) = ct_tag.split_at(ct_tag.len() - crypto::TAG_LEN);
+        let mut v1_bytes = Vec::new();
+        v1_bytes.extend_from_slice(&iv);
+        v1_bytes.extend_from_slice(tag);
+        v1_bytes.extend_from_slice(ct);
+        tokio::fs::write(&v1_path, &v1_bytes).await.expect("write v1");
+
+        let loaded_v1 = load_vault_with_password(&v1_path, password, Some(&ext_salt))
+            .await
+            .expect("load v1");
+        assert_eq!(loaded_v1.payload, payload);
+        assert!(loaded_v1.upgraded);
+
+        save_vault(
+            &v1_path,
+            loaded_v1.key.as_ref(),
+            loaded_v1.salt,
+            loaded_v1.params,
+            &loaded_v1.payload,
+        )
+        .await
+        .expect("re-save v1 as v3");
+        let reloaded_v1 = load_vault_with_password(&v1_path, password, None)
+            .await
+            .expect("reload upgraded v1 as v3 without external salt");
+        assert_eq!(reloaded_v1.payload, payload);
+        assert!(!reloaded_v1.upgraded);
+
+        // 2. Legacy V2 (0x02 header + Argon2id + 16B-IV AES-GCM)
+        let v2_path = dir.join("v2_vault.enc");
+        let v2_key = crypto::derive_key_argon2id(password.as_bytes(), &ext_salt).expect("v2 key");
+        let v2_bytes = crypto::encrypt_vault_data(v2_key.as_ref(), &json).expect("v2 enc");
+        assert_eq!(v2_bytes[0], crypto::VAULT_VERSION_V2);
+        tokio::fs::write(&v2_path, &v2_bytes).await.expect("write v2");
+
+        let loaded_v2 = load_vault_with_password(&v2_path, password, Some(&ext_salt))
+            .await
+            .expect("load v2");
+        assert_eq!(loaded_v2.payload, payload);
+        assert!(loaded_v2.upgraded);
+
+        save_vault(
+            &v2_path,
+            loaded_v2.key.as_ref(),
+            loaded_v2.salt,
+            loaded_v2.params,
+            &loaded_v2.payload,
+        )
+        .await
+        .expect("re-save v2 as v3");
+        let reloaded_v2 = load_vault_with_password(&v2_path, password, None)
+            .await
+            .expect("reload upgraded v2 as v3 without external salt");
+        assert_eq!(reloaded_v2.payload, payload);
+        assert!(!reloaded_v2.upgraded);
+
+        tokio::fs::remove_dir_all(&dir).await.ok();
+    }
+
+    #[test]
+    fn section_config_order_roundtrips() {
+        let raw = r##"{"vault":{},"sectionSettings":{"Work":{"color":"#fff","starred":true,"order":2}}}"##;
+        let parsed: VaultPayload = serde_json::from_str(raw).expect("parse section order");
+        assert_eq!(parsed.section_settings.sections["Work"].order, Some(2));
+        let serialized = serde_json::to_string(&parsed).expect("serialize");
+        assert!(serialized.contains("\"order\":2"));
     }
 }
