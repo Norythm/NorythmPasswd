@@ -1,6 +1,8 @@
 #![allow(clippy::large_const_arrays)]
 
 pub mod api;
+pub mod audit;
+pub mod backup;
 pub mod crypto;
 pub mod passgen;
 pub mod state;

@@ -7,6 +7,8 @@ use arboard::Clipboard;
 use base64::Engine as _;
 use clap::{Parser, Subcommand};
 use colored::*;
+use masterpasswd_core::audit;
+use masterpasswd_core::backup::{self, BackupScope};
 use masterpasswd_core::crypto::{self, Argon2Params, SALT_LEN};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::totp;
@@ -171,6 +173,42 @@ enum Commands {
 
     /// Sync vault and backups with remote Git repository
     Sync,
+
+    /// Run offline vault security audit and optional HIBP k-anonymity breach check
+    Audit {
+        /// Query Have I Been Pwned k-anonymity API (SHA-1 5-char prefix only)
+        #[arg(long)]
+        hibp: bool,
+    },
+
+    /// Export encrypted granular backups (.npbak) into a target directory
+    #[command(name = "sync-backup")]
+    SyncBackup {
+        /// Target directory for organized encrypted backups
+        dir: PathBuf,
+        /// Export full vault, all sections, TOTP secrets, and backup codes
+        #[arg(long, conflicts_with_all = ["section", "totp", "codes"])]
+        all: bool,
+        /// Export a single section snapshot
+        #[arg(long)]
+        section: Option<String>,
+        /// Export 2FA/TOTP secrets snapshot
+        #[arg(long)]
+        totp: bool,
+        /// Export 2FA backup recovery codes snapshot
+        #[arg(long)]
+        codes: bool,
+    },
+
+    /// Decrypt and merge an encrypted .npbak backup into the active vault
+    #[command(name = "restore-backup")]
+    RestoreBackup {
+        /// Path to encrypted .npbak backup file
+        file: PathBuf,
+        /// Overwrite existing entries, TOTP secrets, or backup codes on conflict
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 fn get_config_path() -> PathBuf {
@@ -1907,6 +1945,265 @@ async fn main() {
                 let _ = std::fs::write(&abs, out);
                 println!("{} Exported CSV to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
+        }
+
+        Commands::Audit { hibp } => {
+            let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
+
+            let report = audit::audit_vault(&loaded.payload, audit::Utc::now());
+            let score_str = format!("{}/100", report.score);
+            let colored_score = if report.score >= 80 {
+                score_str.green().bold()
+            } else if report.score >= 50 {
+                score_str.yellow().bold()
+            } else {
+                score_str.red().bold()
+            };
+
+            println!("\n{}", "=== VAULT SECURITY AUDIT ===".bold().cyan());
+            println!("Total Entries : {}", report.total_entries.to_string().bold());
+            println!("Security Score: {colored_score}");
+
+            println!(
+                "\n{} ({})",
+                "Weak Passwords".bold().yellow(),
+                report.weak_entries.len()
+            );
+            if report.weak_entries.is_empty() {
+                println!("  {} None", "✔".green());
+            } else {
+                for w in &report.weak_entries {
+                    println!(
+                        "  - {} ({}, {:.1} bits)",
+                        w.platform.cyan(),
+                        w.tier,
+                        w.entropy_bits
+                    );
+                }
+            }
+
+            println!(
+                "\n{} ({} groups)",
+                "Reused Passwords".bold().yellow(),
+                report.reused_groups.len()
+            );
+            if report.reused_groups.is_empty() {
+                println!("  {} None", "✔".green());
+            } else {
+                for (idx, group) in report.reused_groups.iter().enumerate() {
+                    println!("  [{}] {}", idx + 1, group.platforms.join(", ").cyan());
+                }
+            }
+
+            println!(
+                "\n{} (> {} days) ({})",
+                "Stale Passwords".bold().yellow(),
+                audit::STALE_PASSWORD_DAYS,
+                report.stale_entries.len()
+            );
+            if report.stale_entries.is_empty() {
+                println!("  {} None", "✔".green());
+            } else {
+                for s in &report.stale_entries {
+                    println!("  - {} ({} days old)", s.platform.cyan(), s.age_days);
+                }
+            }
+
+            println!(
+                "\n{} ({})",
+                "Missing 2FA / TOTP".bold().yellow(),
+                report.missing_totp.len()
+            );
+            if report.missing_totp.is_empty() {
+                println!("  {} None", "✔".green());
+            } else {
+                for platform in &report.missing_totp {
+                    println!("  - {}", platform.cyan());
+                }
+            }
+
+            if hibp {
+                println!(
+                    "\n{}",
+                    "Running HIBP k-anonymity breach check...".cyan()
+                );
+                match audit::check_vault_hibp(&loaded.payload).await {
+                    Ok(breached) => {
+                        println!(
+                            "{} ({})",
+                            "Breached Passwords (HIBP)".bold().red(),
+                            breached.len()
+                        );
+                        if breached.is_empty() {
+                            println!("  {} No breached passwords found.", "✔".green());
+                        } else {
+                            for b in &breached {
+                                println!(
+                                    "  - {} (seen {} times in breaches)",
+                                    b.platform.red().bold(),
+                                    b.breach_count
+                                );
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{}: {}", "HIBP check failed".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            println!();
+        }
+
+        Commands::SyncBackup {
+            dir,
+            all,
+            section,
+            totp,
+            codes,
+        } => {
+            let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
+
+            let target_dir = resolve_destination_path(&dir);
+            let mut written: Vec<PathBuf> = Vec::new();
+
+            if all || (section.is_none() && !totp && !codes) {
+                match backup::export_all_granular_backups(
+                    &target_dir,
+                    &loaded.payload,
+                    &loaded.key,
+                    loaded.salt,
+                    loaded.params,
+                )
+                .await
+                {
+                    Ok(paths) => written.extend(paths),
+                    Err(e) => {
+                        eprintln!("{}: {}", "Backup export failed".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                let mut scopes = Vec::new();
+                if let Some(sec) = section {
+                    scopes.push(BackupScope::Section(sec));
+                }
+                if totp {
+                    scopes.push(BackupScope::TotpSecrets);
+                }
+                if codes {
+                    scopes.push(BackupScope::BackupCodes);
+                }
+                for scope in scopes {
+                    match backup::export_encrypted_backup(
+                        &target_dir,
+                        &loaded.payload,
+                        scope,
+                        &loaded.key,
+                        loaded.salt,
+                        loaded.params,
+                    )
+                    .await
+                    {
+                        Ok(p) => written.push(p),
+                        Err(e) => {
+                            eprintln!("{}: {}", "Backup export failed".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+
+            println!(
+                "\n{} Exported {} encrypted backup file(s) to {}:",
+                "✔".green().bold(),
+                written.len().to_string().cyan(),
+                target_dir.display().to_string().bold()
+            );
+            for p in written {
+                println!("  🔒 {}", p.display().to_string().green());
+            }
+            println!();
+        }
+
+        Commands::RestoreBackup { file, overwrite } => {
+            let abs_file = resolve_destination_path(&file);
+            if !abs_file.exists() {
+                eprintln!(
+                    "{}: Backup file '{}' not found.",
+                    "Error".red().bold(),
+                    abs_file.display()
+                );
+                std::process::exit(1);
+            }
+
+            let mut backup_pass = prompt_password("Backup Master Password: ");
+            let envelope = match backup::restore_encrypted_backup(&abs_file, &backup_pass).await {
+                Ok(env) => {
+                    backup_pass.zeroize();
+                    env
+                }
+                Err(e) => {
+                    backup_pass.zeroize();
+                    eprintln!("{}: Failed to decrypt backup: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
+
+            let scope_label = envelope.scope.to_string();
+            let created_at = envelope.created_at.clone();
+
+            let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
+
+            let stats = backup::merge_backup_into_vault(&mut loaded.payload, envelope, overwrite);
+            if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                eprintln!("{}: {}", "Failed to save restored vault".red().bold(), e);
+                std::process::exit(1);
+            }
+
+            println!(
+                "\n{} Restored backup ({}, created {})",
+                "✔".green().bold(),
+                scope_label.cyan(),
+                created_at.dimmed()
+            );
+            println!(
+                "  Entries      : +{} added, ~{} updated, {} skipped",
+                stats.entries_added, stats.entries_updated, stats.entries_skipped
+            );
+            println!(
+                "  TOTP Secrets : ~{} updated, {} skipped",
+                stats.totp_updated, stats.totp_skipped
+            );
+            println!(
+                "  Backup Codes : +{} added, ~{} updated, {} skipped",
+                stats.backup_codes_added, stats.backup_codes_updated, stats.backup_codes_skipped
+            );
+            if stats.wallets_added + stats.wallets_updated + stats.wallets_skipped > 0 {
+                println!(
+                    "  Wallets      : +{} added, ~{} updated, {} skipped",
+                    stats.wallets_added, stats.wallets_updated, stats.wallets_skipped
+                );
+            }
+            println!();
         }
     }
 }
