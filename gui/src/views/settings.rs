@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use iced::widget::{
     button, checkbox, column, container, progress_bar, row, scrollable, slider, space, text, Space,
 };
@@ -15,10 +13,9 @@ use crate::theme::{
     progress_style, secondary_btn, AppTheme, CustomColors, FontPreference, ThemeTokens,
     ACCENT_SWATCHES,
 };
-use crate::views::backups::EmailSyncViewData;
 use crate::views::logins::{password_generator_panel, strength_visual};
-use crate::views::{backups, badge, centered_sheet, format_timestamp_pretty, hairline};
-use crate::{Message, PasswordGenConfig, SettingsTab};
+use crate::views::{badge, centered_sheet, format_timestamp_pretty, hairline};
+use crate::{Message, PasswordGenConfig};
 
 pub struct LicenseSlotsFullView<'a> {
     pub active_devices: &'a [ActiveDeviceSlot],
@@ -42,6 +39,7 @@ pub struct UpdatesViewData<'a> {
     pub checking: bool,
     pub installing: bool,
     pub checked_once: bool,
+    pub no_releases: bool,
     pub available: Option<&'a UpdateInfo>,
     pub installed_version: Option<&'a str>,
     pub error: Option<&'a str>,
@@ -58,7 +56,6 @@ const AUTO_LOCK_PRESETS: [(u64, &str); 6] = [
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view<'a>(
-    active_subtab: SettingsTab,
     lang: Lang,
     current_theme: AppTheme,
     custom_colors: &'a CustomColors,
@@ -71,48 +68,12 @@ pub fn settings_view<'a>(
     pw_change_busy: bool,
     pw_change_error: Option<&'a str>,
     passgen: &'a PasswordGenConfig,
-    backup_dir: &'a str,
-    export_password: &'a str,
-    last_exported: &'a [PathBuf],
-    backup_busy: bool,
-    granular_enabled: bool,
-    restore_file: &'a str,
-    restore_password: &'a str,
-    restore_overwrite: bool,
-    restore_busy: bool,
-    restore_summary: Option<&'a str>,
-    email_sync: EmailSyncViewData<'a>,
     updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let subtabs: [(SettingsTab, Key); 5] = [
-        (SettingsTab::Appearance, Key::TabAppearance),
-        (SettingsTab::Security, Key::TabSecurity),
-        (SettingsTab::Backups, Key::TabBackups),
-        (SettingsTab::License, Key::TabLicense),
-        (SettingsTab::Updates, Key::TabUpdates),
-    ];
-
-    let mut tab_bar = row![].spacing(6);
-    for (tab, key) in subtabs {
-        let active = tab == active_subtab;
-        tab_bar = tab_bar.push(
-            button(t(lang, key).size(12))
-                .on_press(Message::SelectSettingsTab(tab))
-                .padding(Padding::from([7, 14]))
-                .style(if active {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-        );
-    }
-
-    let body: Element<'a, Message> = match active_subtab {
-        SettingsTab::Appearance => {
-            appearance_tab(lang, current_theme, custom_colors, font_pref, tokens)
-        }
-        SettingsTab::Security => security_tab(
+    let content = column![
+        appearance_card(lang, current_theme, custom_colors, font_pref, tokens),
+        security_card(
             lang,
             auto_lock_secs,
             pw_current,
@@ -123,26 +84,10 @@ pub fn settings_view<'a>(
             passgen,
             tokens,
         ),
-        SettingsTab::Backups => backups::backups_sections(
-            backup_dir,
-            export_password,
-            last_exported,
-            backup_busy,
-            granular_enabled,
-            restore_file,
-            restore_password,
-            restore_overwrite,
-            restore_busy,
-            restore_summary,
-            email_sync,
-            lang,
-            tokens,
-        ),
-        SettingsTab::License => license_tab(lang, license, tokens),
-        SettingsTab::Updates => updates_tab(lang, updates, tokens),
-    };
-
-    let content = column![tab_bar, hairline(tokens), body].spacing(14);
+        license_card(lang, license, tokens),
+        updates_card(lang, updates, tokens),
+    ]
+    .spacing(16);
 
     scrollable(centered_sheet(content, 720.0))
         .width(Length::Fill)
@@ -150,7 +95,7 @@ pub fn settings_view<'a>(
         .into()
 }
 
-fn appearance_tab<'a>(
+fn appearance_card<'a>(
     lang: Lang,
     current_theme: AppTheme,
     custom: &'a CustomColors,
@@ -373,7 +318,16 @@ fn appearance_tab<'a>(
     ]
     .spacing(10);
 
-    column![
+    let header = row![
+        icon(Icon::Sliders, 15.0, tokens.accent),
+        t(lang, Key::TabAppearance).size(15),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let card = column![
+        header,
+        hairline(tokens),
         lang_row,
         hairline(tokens),
         font_row,
@@ -382,12 +336,17 @@ fn appearance_tab<'a>(
         hairline(tokens),
         custom_section,
     ]
-    .spacing(14)
-    .into()
+    .spacing(12);
+
+    container(card)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens))
+        .into()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn security_tab<'a>(
+fn security_card<'a>(
     lang: Lang,
     auto_lock_secs: u64,
     pw_current: &'a str,
@@ -521,12 +480,30 @@ fn security_tab<'a>(
 
     change_pw_section = change_pw_section.push(row![space::horizontal(), pw_btn]);
 
-    column![autolock_section, hairline(tokens), change_pw_section]
-        .spacing(14)
+    let header = row![
+        icon(Icon::Shield, 15.0, tokens.accent),
+        t(lang, Key::TabSecurity).size(15),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let card = column![
+        header,
+        hairline(tokens),
+        autolock_section,
+        hairline(tokens),
+        change_pw_section,
+    ]
+    .spacing(12);
+
+    container(card)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens))
         .into()
 }
 
-fn license_tab<'a>(
+fn license_card<'a>(
     lang: Lang,
     lic: LicenseViewData<'a>,
     tokens: ThemeTokens,
@@ -540,7 +517,7 @@ fn license_tab<'a>(
 
     let header = row![
         icon(Icon::ShieldCheck, 16.0, status_color),
-        t(lang, Key::License).size(15),
+        t(lang, Key::TabLicense).size(15),
         space::horizontal(),
         badge(status_badge_text, status_color),
     ]
@@ -774,19 +751,19 @@ fn license_tab<'a>(
         .into()
 }
 
-fn updates_tab<'a>(
+fn updates_card<'a>(
     lang: Lang,
     u: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let check_btn = if u.checking || u.installing {
         button(t(lang, Key::CheckingUpdates).size(12))
-            .padding(Padding::from([8, 14]))
+            .padding(Padding::from([7, 14]))
             .style(secondary_btn(tokens))
     } else {
         button(t(lang, Key::CheckForUpdates).size(12))
             .on_press(Message::CheckForUpdates { silent: false })
-            .padding(Padding::from([8, 14]))
+            .padding(Padding::from([7, 14]))
             .style(secondary_btn(tokens))
     };
 
@@ -807,11 +784,13 @@ fn updates_tab<'a>(
     };
 
     let mut hdr = row![
+        icon(Icon::Refresh, 15.0, tokens.accent),
+        t(lang, Key::TabUpdates).size(15),
+        space::horizontal(),
         t(lang, Key::CurrentVersion)
-            .size(12)
+            .size(11)
             .color(tokens.text_muted),
         badge(format!("v{}", u.current_version), tokens.accent),
-        space::horizontal(),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -820,15 +799,32 @@ fn updates_tab<'a>(
         hdr = hdr.push(pill);
     }
 
-    let mut col = column![
-        hdr,
+    let controls_row = row![
         checkbox(u.auto_check)
             .label(tr(lang, Key::AutoCheckUpdates))
             .text_shaping(text::Shaping::Advanced)
             .on_toggle(Message::ToggleAutoCheckUpdates),
-        row![check_btn].spacing(8).align_y(Alignment::Center),
+        space::horizontal(),
+        check_btn,
     ]
-    .spacing(12);
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let mut col = column![hdr, hairline(tokens), controls_row].spacing(12);
+
+    if u.no_releases
+        && u.checked_once
+        && !u.checking
+        && u.error.is_none()
+        && u.available.is_none()
+        && u.installed_version.is_none()
+    {
+        col = col.push(
+            t(lang, Key::UpToDateNoReleases)
+                .size(12)
+                .color(tokens.text_muted),
+        );
+    }
 
     if let Some(err) = u.error {
         col = col.push(txt_block(err, lang).size(12).color(tokens.danger));
@@ -892,5 +888,9 @@ fn updates_tab<'a>(
         col = col.push(hairline(tokens)).push(avail_col);
     }
 
-    col.into()
+    container(col)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens))
+        .into()
 }

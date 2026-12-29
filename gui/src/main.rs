@@ -25,7 +25,7 @@ use masterpasswd_core::license::{
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
-use masterpasswd_core::updater::{self, UpdateInfo};
+use masterpasswd_core::updater::{self, UpdateCheck, UpdateInfo};
 use masterpasswd_core::vault::{
     self, EmailSyncConfig, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet,
     WalletField,
@@ -94,16 +94,6 @@ pub enum NavTab {
     Wallets,
     Safe,
     Settings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SettingsTab {
-    #[default]
-    Appearance,
-    Security,
-    Backups,
-    License,
-    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -290,7 +280,6 @@ pub enum Message {
 
     // Shell / Preferences / Security
     SelectTab(NavTab),
-    SelectSettingsTab(SettingsTab),
     ToggleRail,
     StartSidebarResize,
     SidebarResizeMove(f32),
@@ -456,7 +445,7 @@ pub enum Message {
     OpenUpdatesTab,
     ToggleAutoCheckUpdates(bool),
     CheckForUpdates { silent: bool },
-    UpdateCheckFinished { silent: bool, result: Result<Option<UpdateInfo>, String> },
+    UpdateCheckFinished { silent: bool, result: Result<UpdateCheck, String> },
     DownloadAndInstallUpdate,
     UpdateInstallFinished(Result<String, String>),
     RestartApp,
@@ -489,7 +478,6 @@ struct App {
 
     // Session
     active_tab: NavTab,
-    settings_tab: SettingsTab,
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
@@ -562,6 +550,7 @@ struct App {
     update_checking: bool,
     update_installing: bool,
     update_checked_once: bool,
+    update_no_releases: bool,
     update_available: Option<UpdateInfo>,
     update_installed_version: Option<String>,
     update_error: Option<String>,
@@ -616,7 +605,6 @@ impl App {
             unlock_failed_attempts: 0,
 
             active_tab: NavTab::Logins,
-            settings_tab: SettingsTab::Appearance,
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
             search_query: String::new(),
@@ -682,6 +670,7 @@ impl App {
             update_checking: cfg.auto_check_updates,
             update_installing: false,
             update_checked_once: false,
+            update_no_releases: false,
             update_available: None,
             update_installed_version: None,
             update_error: None,
@@ -1286,11 +1275,6 @@ impl App {
                 if tab == NavTab::Audit {
                     self.refresh_audit();
                 }
-                Task::none()
-            }
-
-            Message::SelectSettingsTab(tab) => {
-                self.settings_tab = tab;
                 Task::none()
             }
 
@@ -2954,7 +2938,6 @@ impl App {
             // Verified Auto-Updater
             Message::OpenUpdatesTab => {
                 self.active_tab = NavTab::Settings;
-                self.settings_tab = SettingsTab::Updates;
                 Task::none()
             }
 
@@ -2988,10 +2971,23 @@ impl App {
             Message::UpdateCheckFinished { silent, result } => {
                 self.update_checking = false;
                 match result {
-                    Ok(info) => {
+                    Ok(UpdateCheck::Available(info)) => {
                         self.update_checked_once = true;
+                        self.update_no_releases = false;
                         self.update_error = None;
-                        self.update_available = info;
+                        self.update_available = Some(info);
+                    }
+                    Ok(UpdateCheck::UpToDate) => {
+                        self.update_checked_once = true;
+                        self.update_no_releases = false;
+                        self.update_error = None;
+                        self.update_available = None;
+                    }
+                    Ok(UpdateCheck::NoReleases) => {
+                        self.update_checked_once = true;
+                        self.update_no_releases = true;
+                        self.update_error = None;
+                        self.update_available = None;
                     }
                     Err(e) => {
                         if !silent {
@@ -3303,7 +3299,6 @@ impl App {
                 }
             }
             NavTab::Settings => views::settings::settings_view(
-                self.settings_tab,
                 self.lang,
                 self.current_theme,
                 &self.custom_colors,
@@ -3330,23 +3325,13 @@ impl App {
                 self.pw_change_busy,
                 self.pw_change_error.as_deref(),
                 &self.passgen,
-                &self.backup_dir_input,
-                &self.export_backup_password,
-                &self.last_exported_backups,
-                self.backup_busy,
-                self.is_pro_enabled(ProFeature::GranularBackups),
-                &self.restore_file_input,
-                &self.restore_password,
-                self.restore_overwrite,
-                self.restore_busy,
-                self.restore_summary.as_deref(),
-                self.email_sync_view_data(),
                 views::settings::UpdatesViewData {
                     current_version: env!("CARGO_PKG_VERSION"),
                     auto_check: self.auto_check_updates,
                     checking: self.update_checking,
                     installing: self.update_installing,
                     checked_once: self.update_checked_once,
+                    no_releases: self.update_no_releases,
                     available: self.update_available.as_ref(),
                     installed_version: self.update_installed_version.as_deref(),
                     error: self.update_error.as_deref(),

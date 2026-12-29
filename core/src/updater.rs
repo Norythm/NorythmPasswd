@@ -17,6 +17,17 @@ pub struct UpdateInfo {
     pub asset_name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheck {
+    UpToDate,
+    NoReleases,
+    Available(UpdateInfo),
+}
+
+pub fn is_no_releases_status(status_code: u16) -> bool {
+    status_code == 404
+}
+
 #[derive(Debug)]
 pub enum UpdaterError {
     InvalidRepo(String),
@@ -165,13 +176,14 @@ fn build_http_client() -> Result<reqwest::Client, UpdaterError> {
 }
 
 /// Query GitHub Releases (`https://api.github.com/repos/{repo}/releases/latest`) over pure-Rust
-/// TLS (`rustls`), returning `Ok(Some(UpdateInfo))` if a newer release with a matching platform
-/// asset + `SHA256SUMS.txt` exists.
+/// TLS (`rustls`), returning `Ok(UpdateCheck::Available(UpdateInfo))` if a newer release with a
+/// matching platform asset + `SHA256SUMS.txt` exists, `Ok(UpdateCheck::NoReleases)` on HTTP 404,
+/// or `Ok(UpdateCheck::UpToDate)` if the latest release is not newer than `current_version`.
 #[cfg(feature = "updater")]
 pub async fn check_for_update(
     repo: &str,
     current_version: &str,
-) -> Result<Option<UpdateInfo>, UpdaterError> {
+) -> Result<UpdateCheck, UpdaterError> {
     let clean_repo = repo.trim();
     let mut segs = clean_repo.split('/');
     let owner = segs.next().unwrap_or("");
@@ -193,6 +205,10 @@ pub async fn check_for_update(
         .await
         .map_err(|e| UpdaterError::Http(e.to_string()))?;
 
+    if is_no_releases_status(resp.status().as_u16()) {
+        return Ok(UpdateCheck::NoReleases);
+    }
+
     if !resp.status().is_success() {
         return Err(UpdaterError::Http(format!(
             "GitHub API returned HTTP {}",
@@ -208,7 +224,7 @@ pub async fn check_for_update(
         serde_json::from_str(&text).map_err(|e| UpdaterError::Parse(e.to_string()))?;
 
     if !is_newer_version(current_version, &release.tag_name) {
-        return Ok(None);
+        return Ok(UpdateCheck::UpToDate);
     }
 
     let asset_name = expected_platform_asset_name();
@@ -230,7 +246,7 @@ pub async fn check_for_update(
         .trim_start_matches(['v', 'V'])
         .to_string();
 
-    Ok(Some(UpdateInfo {
+    Ok(UpdateCheck::Available(UpdateInfo {
         version: clean_version,
         notes: release.body.unwrap_or_default().trim().to_string(),
         download_url: bin_asset.browser_download_url.clone(),
@@ -366,5 +382,12 @@ mod tests {
         let tampered = b"NorythmPasswd-TAMPERED-binary-bytes";
         let err = verify_bytes_sha256(tampered, &expected).expect_err("must reject tamper");
         assert!(matches!(err, UpdaterError::ChecksumMismatch { .. }));
+    }
+
+    #[test]
+    fn http_404_classified_as_no_releases() {
+        assert!(is_no_releases_status(404));
+        assert!(!is_no_releases_status(200));
+        assert!(!is_no_releases_status(500));
     }
 }

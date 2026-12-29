@@ -12,11 +12,13 @@ interface ActiveDeviceSlot {
   activated_at: string;
 }
 
+type LicensePlan = "monthly" | "yearly" | "lifetime";
+
 interface LicenseRecord {
   key: string;
   sub: string;
   tier: "pro" | "free";
-  plan: "monthly" | "yearly" | "lifetime";
+  plan: LicensePlan;
   expires_at: string | null;
   max_devices: number;
   revoked: boolean;
@@ -29,7 +31,7 @@ interface LicenseRecord {
 interface LicenseClaims {
   sub: string;
   tier: "pro" | "free";
-  plan: "monthly" | "yearly" | "lifetime";
+  plan: LicensePlan;
   issued_at: string;
   expires_at: string | null;
   device_hash: string;
@@ -112,6 +114,14 @@ function normalizeLicenseKey(raw: string): string {
   return raw.trim().toUpperCase();
 }
 
+function normalizePlan(raw: string | undefined): LicensePlan | null {
+  const cleaned = (raw ?? "lifetime").trim().toLowerCase();
+  if (cleaned === "monthly" || cleaned === "yearly" || cleaned === "lifetime") {
+    return cleaned;
+  }
+  return null;
+}
+
 function isValidDeviceHash(hash: string): boolean {
   return /^[0-9a-f]{64}$/i.test(hash.trim());
 }
@@ -183,6 +193,8 @@ async function handleActivate(request: Request, env: Env): Promise<Response> {
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const maxDevices = record.max_devices || DEFAULT_MAX_DEVICES;
+  const normalizedPlan = normalizePlan(record.plan) ?? "lifetime";
+  record.plan = normalizedPlan;
 
   // Prune swap timestamps to rolling 30-day window
   record.swap_timestamps = (record.swap_timestamps ?? []).filter(
@@ -340,7 +352,7 @@ async function handleAdminIssue(request: Request, env: Env): Promise<Response> {
 
   let body: {
     sub?: string;
-    plan?: "monthly" | "yearly" | "lifetime";
+    plan?: string;
     expires_at?: string | null;
     max_devices?: number;
     key?: string;
@@ -356,7 +368,16 @@ async function handleAdminIssue(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: "MISSING_SUB", message: "Customer email/sub is required." }, 400);
   }
 
-  const plan = body.plan ?? "lifetime";
+  const plan = normalizePlan(body.plan);
+  if (!plan) {
+    return jsonResponse(
+      {
+        error: "INVALID_PLAN",
+        message: "Invalid plan. Expected one of: monthly, yearly, lifetime.",
+      },
+      400,
+    );
+  }
   const maxDevices = Math.max(1, Math.min(10, body.max_devices ?? DEFAULT_MAX_DEVICES));
   const key = body.key ? normalizeLicenseKey(body.key) : generateLicenseKey();
 
