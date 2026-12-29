@@ -5,15 +5,17 @@ mod paths;
 mod theme;
 mod views;
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{button, column, container, row, space, Space};
-use iced::{Alignment, Color, Element, Length, Padding, Subscription, Task, Theme};
+use iced::{Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
+use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
 use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
@@ -27,24 +29,42 @@ use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::paths::AppConfig;
 use crate::theme::{
-    accent_bar_style, ghost_danger_btn, input_style, nav_rail_btn, primary_btn, rail_style,
-    secondary_btn, sheet_style, toast_style, AppTheme,
+    accent_bar_style, ghost_btn, ghost_danger_btn, input_style, nav_rail_btn, primary_btn,
+    rail_style, secondary_btn, sheet_style, toast_style, topbar_style, AppTheme, CustomColors,
+    FontPreference,
 };
 use crate::views::{hairline, v_hairline};
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
-const TOAST_TTL_SECS: u64 = 4;
+const TOAST_TTL_SECS: u64 = 5;
 
 pub type LoadedVaultSlot = Arc<Mutex<Option<LoadedVault>>>;
 pub type UnlockPayload = (PathBuf, LoadedVaultSlot, bool);
 
 fn main() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
+    let cfg = paths::load_app_config();
+    let mut loaded_fonts = theme::load_system_fonts();
+    let font_files = std::mem::take(&mut loaded_fonts.files);
+    let initial_font = cfg.font_pref.resolve(&loaded_fonts);
+    theme::init_loaded_fonts(loaded_fonts);
+    theme::set_active_font_pref(cfg.font_pref);
+
+    let mut app = iced::application(App::new, App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
-        .window_size((1260.0, 800.0))
-        .run()
+        .default_font(initial_font)
+        .window(iced::window::Settings {
+            size: Size::new(1180.0, 760.0),
+            transparent: true,
+            ..Default::default()
+        });
+
+    for bytes in font_files {
+        app = app.font(Cow::Owned(bytes));
+    }
+
+    app.run()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +76,29 @@ pub enum NavTab {
     Wallets,
     Safe,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Security,
+    Backups,
+    License,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TotpSubTab {
+    #[default]
+    Live2fa,
+    BackupCodes,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingCodesImport {
+    pub filename: String,
+    pub extracted: ExtractedBackupCodes,
+    pub target_account: String,
 }
 
 #[derive(Debug, Clone)]
@@ -189,17 +232,28 @@ pub enum Message {
 
     // Shell / Preferences / Security
     SelectTab(NavTab),
+    SelectSettingsTab(SettingsTab),
+    ToggleRail,
     LockVault,
     Tick,
     UserActivity,
+    FileDropped(PathBuf),
     SetLang(Lang),
     SetTheme(AppTheme),
+    SetFont(FontPreference),
+    CustomAccentChanged(String),
+    CustomBgChanged(String),
+    CustomSurfaceChanged(String),
+    CustomTextChanged(String),
+    GlassOpacityChanged(f32),
+    ResetCustomColors,
     SetAutoLock(u64),
 
     // Logins & Backup Codes
     SearchChanged(String),
     SelectSection(Option<String>),
     SelectService(String),
+    BackToLoginsList,
     ToggleRevealPassword,
     CopySecret { label: String, value: String },
     StartAddEntry,
@@ -219,10 +273,19 @@ pub enum Message {
     VaultSaved(Result<VaultPayload, String>),
     BackupCodesInputChanged(String),
     TotpCodesServiceChanged(String),
+    SelectTotpSubTab(TotpSubTab),
+    BackupGroupAttachTargetChanged { group: String, target: String },
+    AttachBackupGroup { from_key: String, to_login: String },
     AddBackupCodes(String),
     AddBackupCodesFromTotpTab,
     UseBackupCode { service: String, index: usize },
+    UndoBackupCode,
     RemoveBackupCode { service: String, index: usize },
+    PickBackupCodesTxt,
+    BackupCodesTxtPicked(Option<PathBuf>),
+    PendingImportTargetChanged(String),
+    ConfirmImportBackupCodes,
+    CancelImportBackupCodes,
 
     // Audit & HIBP
     RefreshAudit,
@@ -291,6 +354,9 @@ struct App {
     app_state: AppState,
     lang: Lang,
     current_theme: AppTheme,
+    custom_colors: CustomColors,
+    font_pref: FontPreference,
+    rail_expanded: bool,
     license_status: LicenseStatus,
     license_input: String,
 
@@ -304,6 +370,8 @@ struct App {
 
     // Session
     active_tab: NavTab,
+    settings_tab: SettingsTab,
+    totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
     selected_section: Option<String>,
@@ -312,8 +380,11 @@ struct App {
     editor: Option<EditorState>,
     backup_codes_input: String,
     totp_codes_service: String,
+    attach_targets: HashMap<String, String>,
+    pending_codes_import: Option<PendingCodesImport>,
+    undo_backup_code: Option<(String, String)>,
     saving: bool,
-    toast: Option<(String, bool, Instant)>,
+    toast: Option<(String, bool, bool, Instant)>,
 
     // Audit
     audit_report: Option<AuditReport>,
@@ -368,18 +439,13 @@ impl App {
             None => LicenseStatus::Unlicensed,
         };
 
-        let pro_themes = cfg!(feature = "dev-pro")
-            || license::is_feature_enabled(&license_status, ProFeature::Themes);
-        let initial_theme = if cfg.theme.can_use(pro_themes) {
-            cfg.theme
-        } else {
-            AppTheme::ObsidianDark
-        };
-
         let app = Self {
             app_state: AppState::new(),
             lang: cfg.lang,
-            current_theme: initial_theme,
+            current_theme: cfg.theme,
+            custom_colors: cfg.custom_colors,
+            font_pref: cfg.font_pref,
+            rail_expanded: cfg.rail_expanded,
             license_status,
             license_input: String::new(),
 
@@ -391,6 +457,8 @@ impl App {
             unlock_error: None,
 
             active_tab: NavTab::Logins,
+            settings_tab: SettingsTab::Appearance,
+            totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
             search_query: String::new(),
             selected_section: None,
@@ -399,6 +467,9 @@ impl App {
             editor: None,
             backup_codes_input: String::new(),
             totp_codes_service: String::new(),
+            attach_targets: HashMap::new(),
+            pending_codes_import: None,
+            undo_backup_code: None,
             saving: false,
             toast: None,
 
@@ -449,12 +520,19 @@ impl App {
             vault_path: Some(self.vault_path_input.trim().to_string()),
             lang: self.lang,
             theme: self.current_theme,
+            custom_colors: self.custom_colors.clone(),
+            font_pref: self.font_pref,
+            rail_expanded: self.rail_expanded,
         };
         paths::save_app_config(&cfg);
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.toast = Some((msg.into(), is_error, Instant::now()));
+        self.toast = Some((msg.into(), is_error, false, Instant::now()));
+    }
+
+    fn show_undo_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), false, true, Instant::now()));
     }
 
     fn title(&self) -> String {
@@ -462,12 +540,15 @@ impl App {
     }
 
     fn theme(&self) -> Theme {
-        self.current_theme.iced_theme()
+        self.current_theme.iced_theme(&self.custom_colors)
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let ticker = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
-        let activity = iced::event::listen_with(|event, _status, _id| match event {
+        let events = iced::event::listen_with(|event, _status, _id| match event {
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(Message::FileDropped(path))
+            }
             iced::Event::Mouse(
                 iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. },
             )
@@ -476,10 +557,9 @@ impl App {
             }
             _ => None,
         });
-        Subscription::batch([ticker, activity])
+        Subscription::batch([ticker, events])
     }
 
-    /// Returns 0 for "Never", otherwise idle timeout in seconds.
     fn auto_lock_secs(&self) -> u64 {
         match self
             .vault_snapshot
@@ -517,6 +597,11 @@ impl App {
         if let Some(mut wed) = self.wallet_editor.take() {
             wed.zeroize_secrets();
         }
+        if let Some((_, mut code)) = self.undo_backup_code.take() {
+            code.zeroize();
+        }
+        self.pending_codes_import = None;
+        self.attach_targets.clear();
         self.vault_snapshot = None;
         self.selected_service = None;
         self.selected_section = None;
@@ -569,6 +654,56 @@ impl App {
         )
     }
 
+    fn load_backup_codes_txt(&mut self, path: PathBuf) {
+        if !self.app_state.is_unlocked() {
+            return;
+        }
+        let Some(ref payload) = self.vault_snapshot else {
+            return;
+        };
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.show_toast(e.to_string(), true);
+                return;
+            }
+        };
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("backup_codes.txt")
+            .to_string();
+
+        let existing_accounts: Vec<(String, String)> = payload
+            .vault
+            .iter()
+            .map(|(k, v)| (k.clone(), v.email.clone()))
+            .collect();
+
+        let extracted = backup_codes::parse_backup_codes_file(&filename, &content, &existing_accounts);
+        if extracted.codes.is_empty() {
+            self.show_toast(tr(self.lang, Key::NoBackupCodes), true);
+            return;
+        }
+
+        let target_account = extracted
+            .matched_account
+            .clone()
+            .or_else(|| self.selected_service.clone())
+            .or_else(|| extracted.detected_service.clone())
+            .unwrap_or_default();
+
+        self.pending_codes_import = Some(PendingCodesImport {
+            filename,
+            extracted,
+            target_account,
+        });
+
+        if !matches!(self.active_tab, NavTab::Logins | NavTab::Totp) {
+            self.active_tab = NavTab::Logins;
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         if !matches!(message, Message::Tick) {
             self.last_activity = Instant::now();
@@ -579,9 +714,13 @@ impl App {
 
             Message::Tick => {
                 self.now_unix = current_unix_secs();
-                if let Some((_, _, shown_at)) = self.toast {
-                    if shown_at.elapsed() >= Duration::from_secs(TOAST_TTL_SECS) {
+                if let Some((_, _, has_undo, shown_at)) = self.toast {
+                    let ttl = if has_undo { 10 } else { TOAST_TTL_SECS };
+                    if shown_at.elapsed() >= Duration::from_secs(ttl) {
                         self.toast = None;
+                        if let Some((_, mut code)) = self.undo_backup_code.take() {
+                            code.zeroize();
+                        }
                     }
                 }
                 if self.app_state.is_unlocked() {
@@ -594,6 +733,17 @@ impl App {
                 Task::none()
             }
 
+            Message::FileDropped(path) => {
+                self.load_backup_codes_txt(path);
+                Task::none()
+            }
+
+            Message::ToggleRail => {
+                self.rail_expanded = !self.rail_expanded;
+                self.save_preferences();
+                Task::none()
+            }
+
             Message::SetLang(lang) => {
                 self.lang = lang;
                 self.save_preferences();
@@ -601,10 +751,51 @@ impl App {
             }
 
             Message::SetTheme(theme) => {
-                if theme.can_use(self.is_pro_enabled(ProFeature::Themes)) {
-                    self.current_theme = theme;
-                    self.save_preferences();
-                }
+                self.current_theme = theme;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::SetFont(pref) => {
+                self.font_pref = pref;
+                theme::set_active_font_pref(pref);
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::CustomAccentChanged(v) => {
+                self.custom_colors.accent_hex = v;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::CustomBgChanged(v) => {
+                self.custom_colors.bg_hex = v;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::CustomSurfaceChanged(v) => {
+                self.custom_colors.surface_hex = v;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::CustomTextChanged(v) => {
+                self.custom_colors.text_hex = v;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::GlassOpacityChanged(v) => {
+                self.custom_colors.glass_opacity = v.clamp(0.25, 0.95);
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::ResetCustomColors => {
+                self.custom_colors = CustomColors::default();
+                self.save_preferences();
                 Task::none()
             }
 
@@ -722,11 +913,9 @@ impl App {
                     async move {
                         let res = if is_create {
                             match vault::create_new_vault(&vault_path, &password).await {
-                                Ok(loaded) => Ok((
-                                    vault_path,
-                                    Arc::new(Mutex::new(Some(loaded))),
-                                    true,
-                                )),
+                                Ok(loaded) => {
+                                    Ok((vault_path, Arc::new(Mutex::new(Some(loaded))), true))
+                                }
                                 Err(VaultError::AlreadyExists(_)) => Err(exists_msg),
                                 Err(e) => Err(e.to_string()),
                             }
@@ -812,6 +1001,11 @@ impl App {
                 Task::none()
             }
 
+            Message::SelectSettingsTab(tab) => {
+                self.settings_tab = tab;
+                Task::none()
+            }
+
             Message::LockVault => {
                 self.lock_and_clear(None);
                 Task::none()
@@ -837,6 +1031,16 @@ impl App {
                 Task::none()
             }
 
+            Message::BackToLoginsList => {
+                if let Some(mut ed) = self.editor.take() {
+                    ed.zeroize_secrets();
+                }
+                self.selected_service = None;
+                self.reveal_password = false;
+                self.backup_codes_input.zeroize();
+                Task::none()
+            }
+
             Message::ToggleRevealPassword => {
                 self.reveal_password = !self.reveal_password;
                 Task::none()
@@ -846,8 +1050,7 @@ impl App {
                 if value.is_empty() {
                     return Task::none();
                 }
-                match clipboard::copy_secret_with_autoclear(value, clipboard::CLIPBOARD_CLEAR_SECS)
-                {
+                match clipboard::copy_sensitive(value) {
                     Ok(()) => self.show_toast(tr(self.lang, Key::ToastCopied), false),
                     Err(e) => self.show_toast(e, true),
                 }
@@ -1007,6 +1210,26 @@ impl App {
                 Task::none()
             }
 
+            Message::SelectTotpSubTab(sub) => {
+                self.totp_sub_tab = sub;
+                Task::none()
+            }
+
+            Message::BackupGroupAttachTargetChanged { group, target } => {
+                self.attach_targets.insert(group, target);
+                Task::none()
+            }
+
+            Message::AttachBackupGroup { from_key, to_login } => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                self.attach_targets.remove(&from_key);
+                next_payload.attach_backup_codes_group(&from_key, &to_login);
+                self.show_toast(tr(self.lang, Key::ToastGroupAttached), false);
+                self.persist_payload(next_payload)
+            }
+
             Message::AddBackupCodes(service) => self.append_backup_codes(service),
 
             Message::AddBackupCodesFromTotpTab => {
@@ -1018,43 +1241,108 @@ impl App {
                 self.append_backup_codes(svc)
             }
 
+            // Hardened Copy & Use: MUST confirm clipboard copy succeeded BEFORE deleting code
             Message::UseBackupCode { service, index } => {
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
-                if let Some(list) = next_payload.backups.get_mut(&service) {
-                    if index < list.len() {
-                        let code = list.remove(index);
-                        if list.is_empty() {
-                            next_payload.backups.remove(&service);
-                        }
-                        if let Err(e) = clipboard::copy_secret_with_autoclear(
-                            code,
-                            clipboard::CLIPBOARD_CLEAR_SECS,
-                        ) {
-                            self.show_toast(e, true);
-                        } else {
-                            self.show_toast(tr(self.lang, Key::ToastCodeUsed), false);
-                        }
-                        return self.persist_payload(next_payload);
-                    }
+                let Some(code_to_copy) = next_payload
+                    .get_backup_codes_for(&service)
+                    .get(index)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+
+                if let Err(e) = clipboard::copy_sensitive(code_to_copy) {
+                    // Copy failed: do NOT delete the code!
+                    self.show_toast(e, true);
+                    return Task::none();
                 }
-                Task::none()
+
+                let Some((resolved_key, removed_code)) =
+                    next_payload.take_backup_code_at(&service, index)
+                else {
+                    return Task::none();
+                };
+                self.undo_backup_code = Some((resolved_key, removed_code));
+                self.show_undo_toast(tr(self.lang, Key::ToastCodeUsed));
+                self.persist_payload(next_payload)
+            }
+
+            Message::UndoBackupCode => {
+                let Some((service, code)) = self.undo_backup_code.take() else {
+                    return Task::none();
+                };
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                next_payload.restore_backup_code(&service, code);
+                self.show_toast(tr(self.lang, Key::ToastUndoRestored), false);
+                self.persist_payload(next_payload)
             }
 
             Message::RemoveBackupCode { service, index } => {
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
-                if let Some(list) = next_payload.backups.get_mut(&service) {
-                    if index < list.len() {
-                        list.remove(index);
-                        if list.is_empty() {
-                            next_payload.backups.remove(&service);
-                        }
-                        return self.persist_payload(next_payload);
-                    }
+                if next_payload.take_backup_code_at(&service, index).is_some() {
+                    return self.persist_payload(next_payload);
                 }
+                Task::none()
+            }
+
+            Message::PickBackupCodesTxt => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .set_title("Import Backup Codes (.txt)")
+                        .add_filter("Text", &["txt", "csv", "md"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::BackupCodesTxtPicked,
+            ),
+
+            Message::BackupCodesTxtPicked(Some(path)) => {
+                self.load_backup_codes_txt(path);
+                Task::none()
+            }
+
+            Message::BackupCodesTxtPicked(None) => Task::none(),
+
+            Message::PendingImportTargetChanged(target) => {
+                if let Some(imp) = self.pending_codes_import.as_mut() {
+                    imp.target_account = target;
+                }
+                Task::none()
+            }
+
+            Message::ConfirmImportBackupCodes => {
+                let Some(imp) = self.pending_codes_import.take() else {
+                    return Task::none();
+                };
+                let target = imp.target_account.trim().to_string();
+                let target = if target.is_empty() {
+                    imp.extracted
+                        .detected_service
+                        .unwrap_or_else(|| "Imported".to_string())
+                } else {
+                    target
+                };
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                next_payload.add_backup_codes(&target, &imp.extracted.codes);
+                if self.active_tab == NavTab::Totp {
+                    self.totp_sub_tab = TotpSubTab::BackupCodes;
+                }
+                self.show_toast(tr(self.lang, Key::ToastCodesImported), false);
+                self.persist_payload(next_payload)
+            }
+
+            Message::CancelImportBackupCodes => {
+                self.pending_codes_import = None;
                 Task::none()
             }
 
@@ -1063,7 +1351,9 @@ impl App {
                 self.app_state.set_vault(saved_payload.clone());
                 self.vault_snapshot = Some(saved_payload);
                 self.refresh_audit();
-                self.show_toast(tr(self.lang, Key::ToastSaved), false);
+                if !matches!(self.toast, Some((_, _, true, _))) {
+                    self.show_toast(tr(self.lang, Key::ToastSaved), false);
+                }
                 Task::none()
             }
 
@@ -1662,13 +1952,6 @@ impl App {
                 let _ = paths::remove_license_key();
                 self.license_status = LicenseStatus::Unlicensed;
                 self.license_input.clear();
-                if !self
-                    .current_theme
-                    .can_use(self.is_pro_enabled(ProFeature::Themes))
-                {
-                    self.current_theme = AppTheme::ObsidianDark;
-                    self.save_preferences();
-                }
                 self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false);
                 Task::none()
             }
@@ -1770,12 +2053,7 @@ impl App {
         let Some(mut next_payload) = self.vault_snapshot.clone() else {
             return Task::none();
         };
-        let entry = next_payload.backups.entry(service).or_default();
-        for code in parsed {
-            if !entry.contains(&code) {
-                entry.push(code);
-            }
-        }
+        next_payload.add_backup_codes(&service, &parsed);
         self.persist_payload(next_payload)
     }
 
@@ -1850,13 +2128,27 @@ impl App {
         )
     }
 
+    fn active_tab_title_key(&self) -> Key {
+        match self.active_tab {
+            NavTab::Logins => Key::TabLogins,
+            NavTab::Totp => Key::TabTotp,
+            NavTab::Audit => Key::TabAudit,
+            NavTab::Backups => Key::TabBackups,
+            NavTab::Wallets => Key::TabWallets,
+            NavTab::Safe => Key::TabSafe,
+            NavTab::Settings => Key::TabSettings,
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
-        let tokens = self.current_theme.tokens();
+        let tokens = self.current_theme.tokens(&self.custom_colors);
         if !self.app_state.is_unlocked() {
             return self.unlock_view(tokens);
         }
 
         let sidebar = self.sidebar_view(tokens);
+        let topbar = self.topbar_view(tokens);
+
         let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Logins => {
                 if let Some(ref payload) = self.vault_snapshot {
@@ -1868,6 +2160,7 @@ impl App {
                         self.reveal_password,
                         self.editor.as_ref(),
                         &self.backup_codes_input,
+                        self.pending_codes_import.as_ref(),
                         self.now_unix,
                         self.saving,
                         self.lang,
@@ -1881,9 +2174,12 @@ impl App {
                 if let Some(ref payload) = self.vault_snapshot {
                     views::logins::totp_view(
                         payload,
+                        self.totp_sub_tab,
                         self.now_unix,
                         &self.totp_codes_service,
                         &self.backup_codes_input,
+                        &self.attach_targets,
+                        self.pending_codes_import.as_ref(),
                         self.lang,
                         tokens,
                     )
@@ -1946,9 +2242,11 @@ impl App {
                 }
             }
             NavTab::Settings => views::settings::settings_view(
+                self.settings_tab,
                 self.lang,
                 self.current_theme,
-                self.is_pro_enabled(ProFeature::Themes),
+                &self.custom_colors,
+                self.font_pref,
                 self.auto_lock_secs(),
                 &self.license_status,
                 &self.license_input,
@@ -1956,29 +2254,61 @@ impl App {
                 &self.pw_new,
                 &self.pw_confirm,
                 self.pw_change_busy,
+                &self.backup_dir_input,
+                &self.export_backup_password,
+                &self.last_exported_backups,
+                self.backup_busy,
+                self.is_pro_enabled(ProFeature::GranularBackups),
+                &self.restore_file_input,
+                &self.restore_password,
+                self.restore_overwrite,
+                self.restore_busy,
+                self.restore_summary.as_deref(),
                 tokens,
             ),
         };
 
-        let mut workspace = column![].height(Length::Fill);
-        if let Some((ref msg, is_err, _)) = self.toast {
+        let mut workspace = column![topbar, hairline(tokens)].height(Length::Fill);
+
+        if let Some((ref msg, is_err, has_undo, _)) = self.toast {
+            let mut toast_row = row![txt(msg).size(12).color(if is_err {
+                tokens.danger
+            } else {
+                tokens.success
+            })]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if has_undo && self.undo_backup_code.is_some() {
+                toast_row = toast_row.push(
+                    button(
+                        row![
+                            icon(Icon::Undo, 12.0, tokens.accent),
+                            t(self.lang, Key::Undo).size(11).color(tokens.accent),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::UndoBackupCode)
+                    .padding(Padding::from([3, 8]))
+                    .style(ghost_btn(tokens)),
+                );
+            }
+
             workspace = workspace.push(
                 container(
                     row![
                         space::horizontal(),
-                        container(txt(msg).size(12).color(if is_err {
-                            tokens.danger
-                        } else {
-                            tokens.success
-                        }))
-                        .padding(Padding::from([5, 12]))
-                        .style(toast_style(tokens, is_err)),
+                        container(toast_row)
+                            .padding(Padding::from([5, 12]))
+                            .style(toast_style(tokens, is_err)),
                     ]
                     .width(Length::Fill),
                 )
                 .padding(Padding::from([8, 16])),
             );
         }
+
         workspace = workspace.push(main_content);
 
         row![
@@ -1987,6 +2317,40 @@ impl App {
             container(workspace).width(Length::Fill).height(Length::Fill)
         ]
         .height(Length::Fill)
+        .into()
+    }
+
+    fn topbar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
+        let lock_secs = self.auto_lock_secs();
+        let timer_text = if lock_secs == 0 {
+            tr(self.lang, Key::Never).to_string()
+        } else {
+            let remaining = lock_secs.saturating_sub(self.last_activity.elapsed().as_secs());
+            format!("{:02}:{:02}", remaining / 60, remaining % 60)
+        };
+
+        container(
+            row![
+                t(self.lang, self.active_tab_title_key()).size(16),
+                space::horizontal(),
+                txt(timer_text).size(11).color(tokens.text_muted),
+                button(icon(Icon::Settings, 15.0, tokens.text_muted))
+                    .on_press(Message::SelectTab(NavTab::Settings))
+                    .padding(Padding::from([6, 8]))
+                    .style(ghost_btn(tokens)),
+                button(icon(Icon::Lock, 15.0, tokens.danger))
+                    .on_press(Message::LockVault)
+                    .padding(Padding::from([6, 8]))
+                    .style(ghost_danger_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(46.0))
+        .width(Length::Fill)
+        .padding(Padding::from([0, 18]))
+        .center_y(Length::Fixed(46.0))
+        .style(topbar_style(tokens))
         .into()
     }
 
@@ -2001,21 +2365,41 @@ impl App {
             (NavTab::Settings, Icon::Settings, Key::TabSettings),
         ];
 
-        let mut nav = column![
+        let expanded = self.rail_expanded;
+        let rail_width = if expanded { 190.0 } else { 58.0 };
+
+        let top_header: Element<'_, Message> = if expanded {
+            row![
+                icon(Icon::Lock, 15.0, tokens.accent),
+                txt(tr(self.lang, Key::AppName)).size(14),
+                space::horizontal(),
+                button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
+                    .on_press(Message::ToggleRail)
+                    .padding(Padding::from([5, 6]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
             container(
-                row![
-                    icon(Icon::Lock, 16.0, tokens.accent),
-                    txt(tr(self.lang, Key::AppName)).size(15),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                button(icon(Icon::Sidebar, 16.0, tokens.text_muted))
+                    .on_press(Message::ToggleRail)
+                    .padding(Padding::from([6, 8]))
+                    .style(ghost_btn(tokens)),
             )
-            .padding(Padding::from([6, 8])),
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .into()
+        };
+
+        let mut nav = column![
+            container(top_header).padding(Padding::from([4, 4])),
             Space::new().height(4),
             hairline(tokens),
             Space::new().height(4),
         ]
-        .spacing(2);
+        .spacing(3);
 
         for (tab, ic, key) in tabs {
             let active = self.active_tab == tab;
@@ -2034,45 +2418,28 @@ impl App {
                 .height(Length::Fixed(18.0))
                 .style(accent_bar_style(bar_color));
 
-            nav = nav.push(
-                button(
-                    row![
-                        accent_bar,
-                        icon(ic, 15.0, ic_color),
-                        t(self.lang, key).size(13),
-                    ]
+            let btn_content: Element<'_, Message> = if expanded {
+                row![accent_bar, icon(ic, 16.0, ic_color), t(self.lang, key).size(13)]
                     .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::SelectTab(tab))
-                .width(Length::Fill)
-                .padding(Padding::from([8, 8]))
-                .style(nav_rail_btn(tokens, active)),
+                    .align_y(Alignment::Center)
+                    .into()
+            } else {
+                row![accent_bar, icon(ic, 17.0, ic_color)]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .into()
+            };
+
+            nav = nav.push(
+                button(btn_content)
+                    .on_press(Message::SelectTab(tab))
+                    .width(Length::Fill)
+                    .padding(Padding::from([9, 8]))
+                    .style(nav_rail_btn(tokens, active)),
             );
         }
 
-        let lock_secs = self.auto_lock_secs();
-        let timer_text = if lock_secs == 0 {
-            format!(
-                "{}: {}",
-                tr(self.lang, Key::AutoLockPrefix),
-                tr(self.lang, Key::Never)
-            )
-        } else {
-            let remaining = lock_secs.saturating_sub(self.last_activity.elapsed().as_secs());
-            format!(
-                "{}: {:02}:{:02}",
-                tr(self.lang, Key::AutoLockPrefix),
-                remaining / 60,
-                remaining % 60
-            )
-        };
-
-        let footer = column![
-            hairline(tokens),
-            Space::new().height(4),
-            container(txt(timer_text).size(11).color(tokens.text_muted))
-                .padding(Padding::from([0, 8])),
+        let lock_btn: Element<'_, Message> = if expanded {
             button(
                 row![
                     icon(Icon::Lock, 14.0, tokens.danger),
@@ -2084,16 +2451,28 @@ impl App {
             .on_press(Message::LockVault)
             .width(Length::Fill)
             .padding(Padding::from([8, 10]))
-            .style(ghost_danger_btn(tokens)),
-        ]
-        .spacing(6);
+            .style(ghost_danger_btn(tokens))
+            .into()
+        } else {
+            container(
+                button(icon(Icon::Lock, 16.0, tokens.danger))
+                    .on_press(Message::LockVault)
+                    .padding(Padding::from([8, 9]))
+                    .style(ghost_danger_btn(tokens)),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .into()
+        };
+
+        let footer = column![hairline(tokens), Space::new().height(4), lock_btn].spacing(4);
 
         container(
             column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
         )
-        .width(Length::Fixed(210.0))
+        .width(Length::Fixed(rail_width))
         .height(Length::Fill)
-        .padding(10)
+        .padding(Padding::from([10, 8]))
         .style(rail_style(tokens))
         .into()
     }

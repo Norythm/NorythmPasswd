@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use iced::widget::{
     button, checkbox, column, container, pick_list, progress_bar, row, scrollable, space, text,
@@ -12,11 +12,12 @@ use masterpasswd_core::vault::{VaultEntry, VaultPayload};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    flat_row_btn, ghost_btn, ghost_danger_btn, input_style, list_pane_style, menu_style,
-    pick_list_style, primary_btn, progress_style, secondary_btn, subtle_tile_style, ThemeTokens,
+    avatar_color_for, avatar_style, flat_row_btn, ghost_btn, ghost_danger_btn, input_style,
+    menu_style, pick_list_style, primary_btn, progress_style, secondary_btn, subtle_tile_style,
+    ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, format_totp_code, hairline, v_hairline};
-use crate::{EditorState, Message};
+use crate::views::{badge, centered_sheet, format_totp_code, hairline};
+use crate::{EditorState, Message, PendingCodesImport, TotpSubTab};
 
 #[allow(clippy::too_many_arguments)]
 pub fn logins_view<'a>(
@@ -27,11 +28,51 @@ pub fn logins_view<'a>(
     reveal_password: bool,
     editor: Option<&'a EditorState>,
     backup_codes_input: &'a str,
+    pending_import: Option<&'a PendingCodesImport>,
     now_unix: u64,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    // Focused Editor view
+    if let Some(ed) = editor {
+        return scrollable(centered_sheet(
+            editor_panel(ed, saving, lang, tokens),
+            720.0,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
+    // Focused Detail view (with ← Back button)
+    if let Some(svc) = selected_service {
+        if let Some(entry) = payload.vault.get(svc) {
+            let resolved_codes = payload.get_backup_codes_for(svc);
+            let canonical_codes_key = payload.resolve_backup_codes_key(svc);
+            return scrollable(centered_sheet(
+                detail_panel(
+                    svc,
+                    entry,
+                    canonical_codes_key,
+                    resolved_codes,
+                    backup_codes_input,
+                    pending_import,
+                    payload,
+                    reveal_password,
+                    now_unix,
+                    lang,
+                    tokens,
+                ),
+                740.0,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
+    }
+
+    // Focused List view (spacious single-column sheet, zero dead gray right half)
     let mut sections_set: BTreeSet<String> = BTreeSet::new();
     for entry in payload.vault.values() {
         let sec = if entry.section.trim().is_empty() {
@@ -61,24 +102,43 @@ pub fn logins_view<'a>(
     })
     .text_size(12)
     .text_shaping(text::Shaping::Advanced)
-    .padding(Padding::from([7, 10]))
-    .width(Length::Fill)
+    .padding(Padding::from([8, 10]))
+    .width(Length::Fixed(165.0))
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
-    let search_bar = row![
+    let toolbar = row![
         icon(Icon::Search, 14.0, tokens.text_muted),
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
             .on_input(Message::SearchChanged)
-            .padding(Padding::from([7, 10]))
+            .padding(Padding::from([8, 10]))
             .style(input_style(tokens))
             .width(Length::Fill),
-        button(icon(Icon::Plus, 15.0, tokens.accent_text))
-            .on_press(Message::StartAddEntry)
-            .padding(Padding::from([8, 10]))
-            .style(primary_btn(tokens)),
+        section_picker,
+        button(
+            row![
+                icon(Icon::Upload, 13.0, tokens.text_muted),
+                t(lang, Key::ImportTxt).size(12),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::PickBackupCodesTxt)
+        .padding(Padding::from([8, 10]))
+        .style(secondary_btn(tokens)),
+        button(
+            row![
+                icon(Icon::Plus, 14.0, tokens.accent_text),
+                t(lang, Key::AddLogin).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::StartAddEntry)
+        .padding(Padding::from([8, 14]))
+        .style(primary_btn(tokens)),
     ]
-    .spacing(6)
+    .spacing(8)
     .align_y(Alignment::Center);
 
     let q = search_query.trim().to_lowercase();
@@ -106,125 +166,191 @@ pub fn logins_view<'a>(
             .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
     });
 
-    // Flat borderless account rows separated by subtle spacing & hairlines
-    let mut list_col = column![].spacing(2).padding(Padding::from([4, 8]));
+    let mut sheet = column![toolbar].spacing(12);
+
+    if let Some(imp) = pending_import {
+        sheet = sheet.push(import_preview_bar(imp, payload, lang, tokens));
+    }
+
+    sheet = sheet.push(hairline(tokens));
+
     if entries.is_empty() {
-        list_col = list_col.push(
-            container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted)).padding(14),
+        sheet = sheet.push(
+            container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted))
+                .padding(Padding::from([24, 4])),
         );
     } else {
         let total = entries.len();
+        let mut rows_col = column![].spacing(2);
         for (idx, (name, entry)) in entries.into_iter().enumerate() {
-            let is_selected = selected_service == Some(name.as_str()) && editor.is_none();
+            let av_color = avatar_color_for(name);
+            let initial = name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let avatar = container(txt(initial).size(14).color(av_color))
+                .width(Length::Fixed(34.0))
+                .height(Length::Fixed(34.0))
+                .center_x(Length::Fixed(34.0))
+                .center_y(Length::Fixed(34.0))
+                .style(avatar_style(av_color));
+
             let star_prefix = if entry.starred { "★ " } else { "" };
             let subtitle = if entry.email.is_empty() {
                 "—"
             } else {
                 entry.email.as_str()
             };
+            let sec_tag = if entry.section.trim().is_empty() {
+                tr(lang, Key::Uncategorized)
+            } else {
+                entry.section.trim()
+            };
             let has_totp = !entry.totp_secret.trim().is_empty();
 
-            let mut top_row = row![
-                txt_lang(format!("{star_prefix}{name}"), lang).size(13),
-                space::horizontal(),
+            let mut meta_row = row![
+                txt_lang(sec_tag, lang).size(11).color(tokens.text_muted),
             ]
-            .spacing(6)
+            .spacing(8)
             .align_y(Alignment::Center);
 
             if has_totp {
-                top_row = top_row.push(
-                    txt("2FA")
-                        .size(10)
-                        .color(if is_selected {
-                            tokens.accent
-                        } else {
-                            tokens.success
-                        }),
-                );
+                meta_row = meta_row.push(badge("2FA", tokens.success));
             }
 
-            let item_content = column![
-                top_row,
-                txt_lang(subtitle, lang).size(11).color(tokens.text_muted),
-            ]
-            .spacing(2);
+            let row_main = button(
+                row![
+                    avatar,
+                    column![
+                        txt_lang(format!("{star_prefix}{name}"), lang).size(14),
+                        txt_lang(subtitle, lang).size(12).color(tokens.text_muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    meta_row,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::SelectService(name.clone()))
+            .width(Length::Fill)
+            .padding(Padding::from([10, 10]))
+            .style(flat_row_btn(tokens, false));
 
-            list_col = list_col.push(
-                button(item_content)
-                    .on_press(Message::SelectService(name.clone()))
-                    .width(Length::Fill)
-                    .padding(Padding::from([8, 10]))
-                    .style(flat_row_btn(tokens, is_selected)),
+            let quick_copy = button(icon(Icon::Copy, 14.0, tokens.text_muted))
+                .on_press(Message::CopySecret {
+                    label: name.clone(),
+                    value: entry.password.clone(),
+                })
+                .padding(Padding::from([10, 10]))
+                .style(ghost_btn(tokens));
+
+            rows_col = rows_col.push(
+                row![row_main, quick_copy]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
             );
 
             if idx + 1 < total {
-                list_col = list_col.push(
-                    container(hairline(tokens)).padding(Padding::from([0, 8])),
-                );
+                rows_col = rows_col.push(hairline(tokens));
             }
         }
+        sheet = sheet.push(rows_col);
     }
 
-    let middle_header = container(column![search_bar, section_picker].spacing(8))
-        .padding(Padding::from([12, 10]));
-
-    let middle_pane = container(
-        column![
-            middle_header,
-            hairline(tokens),
-            scrollable(list_col).height(Length::Fill),
-        ]
-        .height(Length::Fill),
-    )
-    .width(Length::Fixed(280.0))
-    .height(Length::Fill)
-    .style(list_pane_style(tokens));
-
-    let right_pane: Element<'a, Message> = if let Some(ed) = editor {
-        centered_sheet(editor_panel(ed, saving, lang, tokens), 740.0)
-    } else if let Some(svc) = selected_service {
-        if let Some(entry) = payload.vault.get(svc) {
-            centered_sheet(
-                detail_panel(
-                    svc,
-                    entry,
-                    payload.backups.get(svc),
-                    backup_codes_input,
-                    reveal_password,
-                    now_unix,
-                    lang,
-                    tokens,
-                ),
-                740.0,
-            )
-        } else {
-            empty_detail_panel(lang, tokens)
-        }
-    } else {
-        empty_detail_panel(lang, tokens)
-    };
-
-    let right_container = scrollable(right_pane)
+    scrollable(centered_sheet(sheet, 860.0))
         .width(Length::Fill)
-        .height(Length::Fill);
-
-    row![middle_pane, v_hairline(tokens), right_container]
         .height(Length::Fill)
         .into()
 }
 
-fn empty_detail_panel<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message> {
+pub fn import_preview_bar<'a>(
+    imp: &'a PendingCodesImport,
+    payload: &'a VaultPayload,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let mut account_options: Vec<String> = payload.vault.keys().cloned().collect();
+    account_options.sort_by_key(|k| k.to_lowercase());
+    if !imp.target_account.trim().is_empty()
+        && !account_options.iter().any(|a| a == &imp.target_account)
+    {
+        account_options.insert(0, imp.target_account.clone());
+    }
+
+    let target_picker = pick_list(
+        account_options,
+        if imp.target_account.is_empty() {
+            None
+        } else {
+            Some(imp.target_account.clone())
+        },
+        Message::PendingImportTargetChanged,
+    )
+    .placeholder(tr(lang, Key::TargetAccount))
+    .text_size(12)
+    .text_shaping(text::Shaping::Advanced)
+    .padding(Padding::from([6, 10]))
+    .width(Length::Fixed(180.0))
+    .style(pick_list_style(tokens))
+    .menu_style(menu_style(tokens));
+
+    let mut chips = row![].spacing(6);
+    for code in imp.extracted.codes.iter().take(5) {
+        chips = chips.push(badge(code.clone(), tokens.accent));
+    }
+    if imp.extracted.codes.len() > 5 {
+        chips = chips.push(
+            txt(format!("+{}", imp.extracted.codes.len() - 5))
+                .size(11)
+                .color(tokens.text_muted),
+        );
+    }
+
+    let detected = imp
+        .extracted
+        .detected_service
+        .as_deref()
+        .unwrap_or("—");
+
     container(
         column![
-            icon(Icon::Key, 26.0, tokens.text_muted),
-            t(lang, Key::SelectEntry).size(14).color(tokens.text_muted),
+            row![
+                icon(Icon::Upload, 14.0, tokens.accent),
+                txt(&imp.filename).size(13),
+                badge(
+                    format!("{}: {detected}", tr(lang, Key::DetectedApp)),
+                    tokens.accent
+                ),
+                badge(
+                    format!(
+                        "{} {}",
+                        imp.extracted.codes.len(),
+                        tr(lang, Key::CodesFound)
+                    ),
+                    tokens.success
+                ),
+                space::horizontal(),
+                target_picker,
+                button(t(lang, Key::Import).size(12))
+                    .on_press(Message::ConfirmImportBackupCodes)
+                    .padding(Padding::from([6, 12]))
+                    .style(primary_btn(tokens)),
+                button(t(lang, Key::Cancel).size(12))
+                    .on_press(Message::CancelImportBackupCodes)
+                    .padding(Padding::from([6, 10]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            chips,
         ]
-        .spacing(10)
-        .align_x(Alignment::Center),
+        .spacing(8),
     )
-    .height(Length::Shrink)
-    .padding(Padding::from([96, 16]))
-    .center_x(Length::Fill)
+    .padding(Padding::from([10, 12]))
+    .width(Length::Fill)
+    .style(subtle_tile_style(tokens))
     .into()
 }
 
@@ -232,8 +358,11 @@ fn empty_detail_panel<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Messag
 fn detail_panel<'a>(
     service: &'a str,
     entry: &'a VaultEntry,
-    backup_codes: Option<&'a Vec<String>>,
+    backup_codes_key: String,
+    backup_codes: Vec<String>,
     backup_codes_input: &'a str,
+    pending_import: Option<&'a PendingCodesImport>,
+    payload: &'a VaultPayload,
     reveal_password: bool,
     now_unix: u64,
     lang: Lang,
@@ -245,13 +374,31 @@ fn detail_panel<'a>(
         entry.section.trim()
     };
 
-    let header = row![
-        column![
-            txt_lang(service, lang).size(24),
-            txt_lang(section, lang).size(12).color(tokens.text_muted),
-        ]
-        .spacing(2)
-        .align_x(lang.col_align()),
+    let av_color = avatar_color_for(service);
+    let initial = service
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let avatar = container(txt(initial).size(18).color(av_color))
+        .width(Length::Fixed(42.0))
+        .height(Length::Fixed(42.0))
+        .center_x(Length::Fixed(42.0))
+        .center_y(Length::Fixed(42.0))
+        .style(avatar_style(av_color));
+
+    let nav_row = row![
+        button(
+            row![
+                icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
+                t(lang, Key::Back).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::BackToLoginsList)
+        .padding(Padding::from([6, 10]))
+        .style(ghost_btn(tokens)),
         space::horizontal(),
         button(t(lang, Key::Edit).size(12))
             .on_press(Message::StartEditEntry(service.to_string()))
@@ -263,6 +410,18 @@ fn detail_panel<'a>(
             .style(ghost_danger_btn(tokens)),
     ]
     .spacing(6)
+    .align_y(Alignment::Center);
+
+    let header = row![
+        avatar,
+        column![
+            txt_lang(service, lang).size(22),
+            txt_lang(section, lang).size(12).color(tokens.text_muted),
+        ]
+        .spacing(2)
+        .align_x(lang.col_align()),
+    ]
+    .spacing(12)
     .align_y(Alignment::Center);
 
     // Flat field row: Username / Email
@@ -305,7 +464,7 @@ fn detail_panel<'a>(
     .padding(Padding::from([12, 0]))
     .width(Length::Fill);
 
-    // Flat field row: Password + subtle strength line
+    // Flat field row: Password + subtle strength bar
     let pw_display = if entry.password.is_empty() {
         "—".to_string()
     } else if reveal_password {
@@ -376,80 +535,89 @@ fn detail_panel<'a>(
     .padding(Padding::from([12, 0]))
     .width(Length::Fill);
 
-    let mut body = column![
-        header,
-        Space::new().height(6),
-        hairline(tokens),
-        email_row,
-        hairline(tokens),
-        password_row,
-    ];
+    let mut body = column![nav_row, Space::new().height(6), header, Space::new().height(6)];
+
+    if let Some(imp) = pending_import {
+        body = body.push(import_preview_bar(imp, payload, lang, tokens));
+    }
+
+    body = body
+        .push(hairline(tokens))
+        .push(email_row)
+        .push(hairline(tokens))
+        .push(password_row);
 
     if !entry.totp_secret.trim().is_empty() {
-        let totp_block: Element<'a, Message> = match totp::generate_totp_at(&entry.totp_secret, now_unix) {
-            Ok(code) => {
-                let ratio = (code.remaining_secs as f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
-                let bar_color = if code.remaining_secs <= 5 {
-                    tokens.danger
-                } else {
-                    tokens.success
-                };
-                let formatted = format_totp_code(&code.code);
-                container(
-                    column![
-                        row![
-                            column![
-                                txt("2FA / TOTP").size(11).color(tokens.text_muted),
-                                txt(formatted)
-                                    .size(22)
-                                    .font(Font::MONOSPACE)
-                                    .color(bar_color),
-                            ]
-                            .spacing(2),
-                            space::horizontal(),
-                            badge(
-                                format!("{}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)),
-                                bar_color
-                            ),
-                            button(
-                                row![
-                                    icon(Icon::Copy, 13.0, tokens.accent),
-                                    t(lang, Key::Copy).size(12).color(tokens.accent),
+        let totp_block: Element<'a, Message> =
+            match totp::generate_totp_at(&entry.totp_secret, now_unix) {
+                Ok(code) => {
+                    let ratio =
+                        (code.remaining_secs as f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
+                    let bar_color = if code.remaining_secs <= 5 {
+                        tokens.danger
+                    } else {
+                        tokens.success
+                    };
+                    let formatted = format_totp_code(&code.code);
+                    container(
+                        column![
+                            row![
+                                column![
+                                    txt("2FA / TOTP").size(11).color(tokens.text_muted),
+                                    txt(formatted)
+                                        .size(22)
+                                        .font(Font::MONOSPACE)
+                                        .color(bar_color),
                                 ]
-                                .spacing(5)
-                                .align_y(Alignment::Center),
-                            )
-                            .on_press(Message::CopySecret {
-                                label: format!("{service} 2FA"),
-                                value: code.code,
-                            })
-                            .padding(Padding::from([6, 8]))
-                            .style(ghost_btn(tokens)),
+                                .spacing(2),
+                                space::horizontal(),
+                                badge(
+                                    format!(
+                                        "{}{}",
+                                        code.remaining_secs,
+                                        tr(lang, Key::SecondsLeft)
+                                    ),
+                                    bar_color
+                                ),
+                                button(
+                                    row![
+                                        icon(Icon::Copy, 13.0, tokens.accent),
+                                        t(lang, Key::Copy).size(12).color(tokens.accent),
+                                    ]
+                                    .spacing(5)
+                                    .align_y(Alignment::Center),
+                                )
+                                .on_press(Message::CopySecret {
+                                    label: format!("{service} 2FA"),
+                                    value: code.code,
+                                })
+                                .padding(Padding::from([6, 8]))
+                                .style(ghost_btn(tokens)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            progress_bar(0.0..=1.0, ratio)
+                                .girth(3.0)
+                                .style(progress_style(tokens, bar_color)),
                         ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                        progress_bar(0.0..=1.0, ratio)
-                            .girth(3.0)
-                            .style(progress_style(tokens, bar_color)),
+                        .spacing(8),
+                    )
+                    .padding(Padding::from([12, 0]))
+                    .width(Length::Fill)
+                    .into()
+                }
+                Err(_) => container(
+                    row![
+                        txt("2FA / TOTP").size(11).color(tokens.text_muted),
+                        space::horizontal(),
+                        badge(tr(lang, Key::InvalidSecret), tokens.danger),
                     ]
-                    .spacing(8),
+                    .align_y(Alignment::Center),
                 )
                 .padding(Padding::from([12, 0]))
                 .width(Length::Fill)
-                .into()
-            }
-            Err(_) => container(
-                row![
-                    txt("2FA / TOTP").size(11).color(tokens.text_muted),
-                    space::horizontal(),
-                    badge(tr(lang, Key::InvalidSecret), tokens.danger),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([12, 0]))
-            .width(Length::Fill)
-            .into(),
-        };
+                .into(),
+            };
         body = body.push(hairline(tokens)).push(totp_block);
     }
 
@@ -481,9 +649,8 @@ fn detail_panel<'a>(
         );
     }
 
-    // Flat hairline-separated Backup Codes section
     body = body.push(hairline(tokens)).push(backup_codes_panel(
-        service,
+        &backup_codes_key,
         backup_codes,
         backup_codes_input,
         lang,
@@ -507,57 +674,91 @@ fn detail_panel<'a>(
     body.into()
 }
 
+fn backup_code_row<'a>(
+    service: &str,
+    idx: usize,
+    code: String,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let code_txt = if code.is_ascii() {
+        txt(code.clone())
+            .size(13)
+            .font(Font::MONOSPACE)
+            .width(Length::Fill)
+    } else {
+        txt(code.clone()).size(13).width(Length::Fill)
+    };
+    row![
+        code_txt,
+        button(
+            row![
+                icon(Icon::Copy, 12.0, tokens.text_muted),
+                t(lang, Key::Copy).size(11),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::CopySecret {
+            label: format!("{service} code"),
+            value: code,
+        })
+        .padding(Padding::from([4, 8]))
+        .style(ghost_btn(tokens)),
+        button(t(lang, Key::MarkUsed).size(11))
+            .on_press(Message::UseBackupCode {
+                service: service.to_string(),
+                index: idx,
+            })
+            .padding(Padding::from([4, 8]))
+            .style(secondary_btn(tokens)),
+        button(icon(Icon::Trash, 12.0, tokens.danger))
+            .on_press(Message::RemoveBackupCode {
+                service: service.to_string(),
+                index: idx,
+            })
+            .padding(Padding::from([4, 6]))
+            .style(ghost_danger_btn(tokens)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn backup_codes_panel<'a>(
-    service: &'a str,
-    codes: Option<&'a Vec<String>>,
+    service: &str,
+    codes: Vec<String>,
     codes_input: &'a str,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let count = codes.map(|c| c.len()).unwrap_or(0);
+    let count = codes.len();
     let mut col = column![row![
         t(lang, Key::BackupCodes).size(12).color(tokens.text_muted),
         space::horizontal(),
+        button(
+            row![
+                icon(Icon::Upload, 12.0, tokens.text_muted),
+                t(lang, Key::ImportTxt).size(11),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::PickBackupCodesTxt)
+        .padding(Padding::from([3, 8]))
+        .style(ghost_btn(tokens)),
         txt(count.to_string()).size(11).color(tokens.text_muted),
     ]
+    .spacing(8)
     .align_y(Alignment::Center)]
     .spacing(8);
 
-    if let Some(list) = codes {
-        if list.is_empty() {
-            col = col.push(t(lang, Key::NoBackupCodes).size(12).color(tokens.text_muted));
-        } else {
-            for (idx, code) in list.iter().enumerate() {
-                let code_txt = if code.is_ascii() {
-                    txt(code).size(13).font(Font::MONOSPACE).width(Length::Fill)
-                } else {
-                    txt(code).size(13).width(Length::Fill)
-                };
-                col = col.push(
-                    row![
-                        code_txt,
-                        button(t(lang, Key::MarkUsed).size(11))
-                            .on_press(Message::UseBackupCode {
-                                service: service.to_string(),
-                                index: idx,
-                            })
-                            .padding(Padding::from([4, 8]))
-                            .style(ghost_btn(tokens)),
-                        button(icon(Icon::Trash, 12.0, tokens.danger))
-                            .on_press(Message::RemoveBackupCode {
-                                service: service.to_string(),
-                                index: idx,
-                            })
-                            .padding(Padding::from([4, 6]))
-                            .style(ghost_danger_btn(tokens)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-            }
-        }
-    } else {
+    if codes.is_empty() {
         col = col.push(t(lang, Key::NoBackupCodes).size(12).color(tokens.text_muted));
+    } else {
+        for (idx, code) in codes.into_iter().enumerate() {
+            col = col.push(backup_code_row(service, idx, code, lang, tokens));
+        }
     }
 
     col = col.push(
@@ -610,12 +811,19 @@ fn editor_panel<'a>(
 
     column![
         row![
-            t(lang, title_key).size(20),
+            button(
+                row![
+                    icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
+                    t(lang, Key::Back).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::CancelEdit)
+            .padding(Padding::from([6, 10]))
+            .style(ghost_btn(tokens)),
             space::horizontal(),
-            button(t(lang, Key::Cancel).size(12))
-                .on_press(Message::CancelEdit)
-                .padding(Padding::from([6, 12]))
-                .style(ghost_btn(tokens)),
+            t(lang, title_key).size(18),
         ]
         .align_y(Alignment::Center),
         hairline(tokens),
@@ -688,11 +896,15 @@ fn editor_panel<'a>(
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn totp_view<'a>(
     payload: &'a VaultPayload,
+    sub_tab: TotpSubTab,
     now_unix: u64,
     backup_codes_service: &'a str,
     backup_codes_input: &'a str,
+    attach_targets: &'a HashMap<String, String>,
+    pending_import: Option<&'a PendingCodesImport>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -703,129 +915,198 @@ pub fn totp_view<'a>(
         .collect();
     totp_entries.sort_by_key(|(k, _)| k.to_lowercase());
 
+    let all_groups = payload.all_backup_code_groups();
+
+    let live_btn = button(
+        row![
+            t(lang, Key::Live2fa).size(12),
+            txt(format!("({})", totp_entries.len()))
+                .size(11)
+                .color(if sub_tab == TotpSubTab::Live2fa {
+                    tokens.accent_text
+                } else {
+                    tokens.text_muted
+                }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectTotpSubTab(TotpSubTab::Live2fa))
+    .padding(Padding::from([7, 12]))
+    .style(if sub_tab == TotpSubTab::Live2fa {
+        primary_btn(tokens)
+    } else {
+        ghost_btn(tokens)
+    });
+
+    let codes_btn = button(
+        row![
+            t(lang, Key::BackupCodes).size(12),
+            txt(format!("({})", all_groups.len()))
+                .size(11)
+                .color(if sub_tab == TotpSubTab::BackupCodes {
+                    tokens.accent_text
+                } else {
+                    tokens.text_muted
+                }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectTotpSubTab(TotpSubTab::BackupCodes))
+    .padding(Padding::from([7, 12]))
+    .style(if sub_tab == TotpSubTab::BackupCodes {
+        primary_btn(tokens)
+    } else {
+        ghost_btn(tokens)
+    });
+
     let mut content = column![
         row![
-            icon(Icon::Key, 18.0, tokens.accent),
-            t(lang, Key::TabTotp).size(20),
+            live_btn,
+            codes_btn,
             space::horizontal(),
-            badge(totp_entries.len().to_string(), tokens.accent),
+            button(
+                row![
+                    icon(Icon::Upload, 13.0, tokens.text_muted),
+                    t(lang, Key::ImportTxt).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::PickBackupCodesTxt)
+            .padding(Padding::from([6, 10]))
+            .style(secondary_btn(tokens)),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center),
-        hairline(tokens),
     ]
     .spacing(12);
 
-    if totp_entries.is_empty() {
-        content = content.push(
-            container(t(lang, Key::NoTotpEntries).size(13).color(tokens.text_muted))
-                .padding(Padding::from([16, 0])),
-        );
-    } else {
-        // Compact 2-column grid with spaced monospace codes and thin bottom progress line
-        for pair in totp_entries.chunks(2) {
-            let left_cell = totp_tile(pair[0].0, pair[0].1, now_unix, lang, tokens);
-            let right_cell: Element<'a, Message> = if pair.len() == 2 {
-                totp_tile(pair[1].0, pair[1].1, now_unix, lang, tokens)
-            } else {
-                Space::new().width(Length::Fill).into()
-            };
-            content = content.push(row![left_cell, right_cell].spacing(12).width(Length::Fill));
-        }
+    if let Some(imp) = pending_import {
+        content = content.push(import_preview_bar(imp, payload, lang, tokens));
     }
 
-    // Hairline-separated Backup Codes section
-    let mut sorted_backups: Vec<(&String, &Vec<String>)> = payload
-        .backups
-        .iter()
-        .filter(|(_, c)| !c.is_empty())
-        .collect();
-    sorted_backups.sort_by_key(|(k, _)| k.to_lowercase());
+    content = content.push(hairline(tokens));
 
-    let mut codes_section = column![
-        Space::new().height(8),
-        hairline(tokens),
-        row![
-            t(lang, Key::BackupCodes).size(15),
-            space::horizontal(),
-            badge(sorted_backups.len().to_string(), tokens.accent),
-        ]
-        .align_y(Alignment::Center),
-        row![
-            input(tr(lang, Key::ServiceName), backup_codes_service, lang)
-                .on_input(Message::TotpCodesServiceChanged)
-                .padding(Padding::from([7, 10]))
-                .style(input_style(tokens))
-                .width(Length::Fixed(180.0)),
-            input(tr(lang, Key::PasteCodesPlaceholder), backup_codes_input, lang)
-                .on_input(Message::BackupCodesInputChanged)
-                .padding(Padding::from([7, 10]))
-                .style(input_style(tokens))
-                .width(Length::Fill),
-            button(t(lang, Key::AddCodes).size(12))
-                .on_press(Message::AddBackupCodesFromTotpTab)
-                .padding(Padding::from([7, 12]))
-                .style(secondary_btn(tokens)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(10);
-
-    if sorted_backups.is_empty() {
-        codes_section = codes_section.push(
-            t(lang, Key::NoBackupCodes)
-                .size(12)
-                .color(tokens.text_muted),
-        );
-    } else {
-        for (svc, codes) in sorted_backups {
-            let mut svc_col = column![row![
-                txt_lang(svc, lang).size(13),
-                space::horizontal(),
-                txt(codes.len().to_string())
-                    .size(11)
-                    .color(tokens.text_muted),
-            ]
-            .align_y(Alignment::Center)]
-            .spacing(4);
-            for (idx, code) in codes.iter().enumerate() {
-                let code_txt = if code.is_ascii() {
-                    txt(code).size(13).font(Font::MONOSPACE).width(Length::Fill)
-                } else {
-                    txt(code).size(13).width(Length::Fill)
-                };
-                svc_col = svc_col.push(
-                    row![
-                        code_txt,
-                        button(t(lang, Key::MarkUsed).size(11))
-                            .on_press(Message::UseBackupCode {
-                                service: svc.clone(),
-                                index: idx,
-                            })
-                            .padding(Padding::from([4, 8]))
-                            .style(ghost_btn(tokens)),
-                        button(icon(Icon::Trash, 12.0, tokens.danger))
-                            .on_press(Message::RemoveBackupCode {
-                                service: svc.clone(),
-                                index: idx,
-                            })
-                            .padding(Padding::from([4, 6]))
-                            .style(ghost_danger_btn(tokens)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+    match sub_tab {
+        TotpSubTab::Live2fa => {
+            if totp_entries.is_empty() {
+                content = content.push(
+                    container(t(lang, Key::NoTotpEntries).size(13).color(tokens.text_muted))
+                        .padding(Padding::from([16, 0])),
                 );
+            } else {
+                for pair in totp_entries.chunks(2) {
+                    let left_cell = totp_tile(pair[0].0, pair[0].1, now_unix, lang, tokens);
+                    let right_cell: Element<'a, Message> = if pair.len() == 2 {
+                        totp_tile(pair[1].0, pair[1].1, now_unix, lang, tokens)
+                    } else {
+                        Space::new().width(Length::Fill).into()
+                    };
+                    content =
+                        content.push(row![left_cell, right_cell].spacing(12).width(Length::Fill));
+                }
             }
-            codes_section = codes_section.push(hairline(tokens)).push(
-                container(svc_col)
-                    .padding(Padding::from([8, 0]))
-                    .width(Length::Fill),
-            );
+        }
+        TotpSubTab::BackupCodes => {
+            let mut codes_section = column![
+                row![
+                    input(tr(lang, Key::ServiceName), backup_codes_service, lang)
+                        .on_input(Message::TotpCodesServiceChanged)
+                        .padding(Padding::from([7, 10]))
+                        .style(input_style(tokens))
+                        .width(Length::Fixed(180.0)),
+                    input(tr(lang, Key::PasteCodesPlaceholder), backup_codes_input, lang)
+                        .on_input(Message::BackupCodesInputChanged)
+                        .padding(Padding::from([7, 10]))
+                        .style(input_style(tokens))
+                        .width(Length::Fill),
+                    button(t(lang, Key::AddCodes).size(12))
+                        .on_press(Message::AddBackupCodesFromTotpTab)
+                        .padding(Padding::from([7, 12]))
+                        .style(secondary_btn(tokens)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10);
+
+            if all_groups.is_empty() {
+                codes_section = codes_section.push(
+                    container(t(lang, Key::NoBackupCodes).size(12).color(tokens.text_muted))
+                        .padding(Padding::from([16, 0])),
+                );
+            } else {
+                let mut all_logins: Vec<String> = payload.vault.keys().cloned().collect();
+                all_logins.sort_by_key(|k| k.to_lowercase());
+
+                for (group_key, codes, matched_login) in all_groups {
+                    let count_str = codes.len().to_string();
+                    let mut hdr = row![txt_lang(group_key.clone(), lang).size(14)]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
+
+                    match &matched_login {
+                        Some(login) if login != &group_key => {
+                            hdr = hdr.push(badge(format!("→ {login}"), tokens.accent));
+                        }
+                        Some(_) => {}
+                        None => {
+                            hdr = hdr.push(badge(tr(lang, Key::Unmatched), tokens.warning));
+                        }
+                    }
+
+                    hdr = hdr.push(space::horizontal());
+
+                    if matched_login.is_none() && !all_logins.is_empty() {
+                        let picked = attach_targets.get(&group_key).cloned();
+                        let g_for_pick = group_key.clone();
+                        let picker = pick_list(
+                            all_logins.clone(),
+                            picked.clone(),
+                            move |target| Message::BackupGroupAttachTargetChanged {
+                                group: g_for_pick.clone(),
+                                target,
+                            },
+                        )
+                        .placeholder(tr(lang, Key::AttachToLogin))
+                        .text_size(11)
+                        .text_shaping(text::Shaping::Advanced)
+                        .padding(Padding::from([5, 8]))
+                        .width(Length::Fixed(165.0))
+                        .style(pick_list_style(tokens))
+                        .menu_style(menu_style(tokens));
+
+                        let mut attach_btn = button(t(lang, Key::Attach).size(11))
+                            .padding(Padding::from([5, 10]))
+                            .style(secondary_btn(tokens));
+                        if let Some(target_login) = picked {
+                            attach_btn = attach_btn.on_press(Message::AttachBackupGroup {
+                                from_key: group_key.clone(),
+                                to_login: target_login,
+                            });
+                        }
+                        hdr = hdr.push(picker).push(attach_btn);
+                    }
+
+                    hdr = hdr.push(txt(count_str).size(11).color(tokens.text_muted));
+
+                    let mut svc_col = column![hdr].spacing(6);
+                    for (idx, code) in codes.into_iter().enumerate() {
+                        svc_col = svc_col.push(backup_code_row(&group_key, idx, code, lang, tokens));
+                    }
+                    codes_section = codes_section.push(hairline(tokens)).push(
+                        container(svc_col)
+                            .padding(Padding::from([10, 0]))
+                            .width(Length::Fill),
+                    );
+                }
+            }
+            content = content.push(codes_section);
         }
     }
 
-    content = content.push(codes_section);
     scrollable(centered_sheet(content, 860.0))
         .width(Length::Fill)
         .height(Length::Fill)

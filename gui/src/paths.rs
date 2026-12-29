@@ -5,7 +5,7 @@ use masterpasswd_core::vault;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
-use crate::theme::AppTheme;
+use crate::theme::{AppTheme, CustomColors, FontPreference};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -15,6 +15,12 @@ pub struct AppConfig {
     pub lang: Lang,
     #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default)]
+    pub custom_colors: CustomColors,
+    #[serde(default)]
+    pub font_pref: FontPreference,
+    #[serde(default)]
+    pub rail_expanded: bool,
 }
 
 pub fn get_config_path() -> PathBuf {
@@ -66,6 +72,16 @@ pub fn save_app_config(cfg: &AppConfig) {
     if let Ok(v) = serde_json::to_value(cfg.theme) {
         obj.insert("theme".to_string(), v);
     }
+    if let Ok(v) = serde_json::to_value(&cfg.custom_colors) {
+        obj.insert("custom_colors".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.font_pref) {
+        obj.insert("font_pref".to_string(), v);
+    }
+    obj.insert(
+        "rail_expanded".to_string(),
+        serde_json::Value::Bool(cfg.rail_expanded),
+    );
 
     if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
         let _ = std::fs::write(&path, serialized);
@@ -115,7 +131,6 @@ fn resolve_abs(p: &Path) -> PathBuf {
     }
 }
 
-/// Auto-detect vault.enc using the same env / config / XDG resolution order as the CLI.
 pub fn resolve_default_vault_path() -> PathBuf {
     if let Ok(env_path) = std::env::var("NP_VAULT").or_else(|_| std::env::var("MP_VAULT")) {
         if !env_path.trim().is_empty() {
@@ -153,7 +168,6 @@ pub fn resolve_default_vault_path() -> PathBuf {
     PathBuf::from(".norythmpasswd").join("vault.enc")
 }
 
-/// Read companion legacy `.salt` or `security_cfg.json` salt for V1/V2 vault upgrade.
 pub fn read_legacy_salt_for_vault(vault_path: &Path) -> Option<Vec<u8>> {
     let salt_path = vault_path.with_extension("salt");
     if salt_path.exists() {

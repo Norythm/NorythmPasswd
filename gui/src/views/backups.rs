@@ -10,7 +10,7 @@ use crate::views::{badge, centered_sheet, hairline};
 use crate::Message;
 
 #[allow(clippy::too_many_arguments)]
-pub fn backups_view<'a>(
+pub fn backups_sections<'a>(
     backup_dir: &'a str,
     export_password: &'a str,
     last_exported: &'a [PathBuf],
@@ -168,22 +168,47 @@ pub fn backups_view<'a>(
         restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
     }
 
-    let content = column![
-        row![
-            icon(Icon::Backup, 18.0, tokens.accent),
-            t(lang, Key::TabBackups).size(20),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        hairline(tokens),
+    column![
         export_section,
         Space::new().height(8),
         hairline(tokens),
         restore_section,
     ]
-    .spacing(12);
+    .spacing(12)
+    .into()
+}
 
-    scrollable(centered_sheet(content, 720.0))
+#[allow(clippy::too_many_arguments)]
+pub fn backups_view<'a>(
+    backup_dir: &'a str,
+    export_password: &'a str,
+    last_exported: &'a [PathBuf],
+    backup_busy: bool,
+    granular_enabled: bool,
+    restore_file: &'a str,
+    restore_password: &'a str,
+    restore_overwrite: bool,
+    restore_busy: bool,
+    restore_summary: Option<&'a str>,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let body = backups_sections(
+        backup_dir,
+        export_password,
+        last_exported,
+        backup_busy,
+        granular_enabled,
+        restore_file,
+        restore_password,
+        restore_overwrite,
+        restore_busy,
+        restore_summary,
+        lang,
+        tokens,
+    );
+
+    scrollable(centered_sheet(body, 720.0))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

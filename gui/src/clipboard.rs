@@ -1,9 +1,14 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIPBOARD_CLEAR_SECS: u64 = 20;
+
+static LONG_LIVED_CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
 
 fn sha256_bytes(input: &str) -> [u8; 32] {
     Sha256::digest(input.as_bytes()).into()
@@ -13,29 +18,160 @@ pub fn should_clear_clipboard(expected_hash: &[u8; 32], current_clipboard: &str)
     sha256_bytes(current_clipboard) == *expected_hash
 }
 
-/// Copy `secret` to the system clipboard and schedule a SHA-256-verified clear after `timeout_secs`.
-pub fn copy_secret_with_autoclear(mut secret: String, timeout_secs: u64) -> Result<(), String> {
-    let expected_hash = sha256_bytes(&secret);
+#[derive(Debug, Clone, Copy)]
+enum ClipboardBackend {
+    WlCopy,
+    Xclip,
+    Xsel,
+    Arboard,
+}
 
-    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
-    let set_res = cb.set_text(secret.as_str());
-    secret.zeroize();
-    set_res.map_err(|e| format!("Failed to copy to clipboard: {e}"))?;
+fn pipe_to_command(cmd: &str, args: &[&str], payload: &[u8]) -> Result<(), String> {
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{cmd} unavailable: {e}"))?;
 
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(timeout_secs)).await;
-        if let Ok(mut cb) = arboard::Clipboard::new() {
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(payload)
+            .map_err(|e| format!("{cmd} write failed: {e}"))?;
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("{cmd} wait failed: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{cmd} exited with status {status}"))
+    }
+}
+
+fn read_from_command(cmd: &str, args: &[&str]) -> Option<Zeroizing<String>> {
+    let out = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8(out.stdout).ok().map(Zeroizing::new)
+}
+
+fn set_via_arboard(secret: &str) -> Result<(), String> {
+    let cell = LONG_LIVED_CLIPBOARD.get_or_init(|| Mutex::new(arboard::Clipboard::new().ok()));
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = arboard::Clipboard::new().ok();
+    }
+    let Some(cb) = guard.as_mut() else {
+        return Err("Clipboard unavailable".to_string());
+    };
+    cb.set_text(secret)
+        .map_err(|e| format!("Failed to copy to clipboard: {e}"))
+}
+
+fn clear_arboard_if_matching(expected_hash: &[u8; 32]) {
+    if let Some(cell) = LONG_LIVED_CLIPBOARD.get() {
+        let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cb) = guard.as_mut() {
             if let Ok(current) = cb.get_text() {
                 let current = Zeroizing::new(current);
-                if should_clear_clipboard(&expected_hash, current.as_str()) {
+                if should_clear_clipboard(expected_hash, current.as_str()) {
                     let _ = cb.clear();
                     let _ = cb.set_text("");
                 }
             }
         }
+    }
+}
+
+/// Copy `secret` reliably on Wayland (`wl-copy`), X11 (`xclip`/`xsel`), or persistent `arboard`,
+/// and schedule a SHA-256-verified clear after `CLIPBOARD_CLEAR_SECS` (20s).
+pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
+    if secret.is_empty() {
+        return Err("Nothing to copy".to_string());
+    }
+
+    let expected_hash = sha256_bytes(&secret);
+    let backend = select_and_write(&secret);
+    secret.zeroize();
+
+    let backend = backend?;
+
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(CLIPBOARD_CLEAR_SECS)).await;
+        match backend {
+            ClipboardBackend::WlCopy => {
+                if let Some(current) = read_from_command("wl-paste", &["-n"]) {
+                    if should_clear_clipboard(&expected_hash, current.as_str()) {
+                        let _ = Command::new("wl-copy")
+                            .arg("-c")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                }
+            }
+            ClipboardBackend::Xclip => {
+                if let Some(current) =
+                    read_from_command("xclip", &["-selection", "clipboard", "-o"])
+                {
+                    if should_clear_clipboard(&expected_hash, current.as_str()) {
+                        let _ = pipe_to_command("xclip", &["-selection", "clipboard"], b"");
+                    }
+                }
+            }
+            ClipboardBackend::Xsel => {
+                if let Some(current) =
+                    read_from_command("xsel", &["--clipboard", "--output"])
+                {
+                    if should_clear_clipboard(&expected_hash, current.as_str()) {
+                        let _ = Command::new("xsel")
+                            .args(["--clipboard", "--clear"])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                }
+            }
+            ClipboardBackend::Arboard => {
+                clear_arboard_if_matching(&expected_hash);
+            }
+        }
     });
 
     Ok(())
+}
+
+fn select_and_write(secret: &str) -> Result<ClipboardBackend, String> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && pipe_to_command("wl-copy", &["-n", "--sensitive"], secret.as_bytes()).is_ok()
+        {
+            return Ok(ClipboardBackend::WlCopy);
+        }
+
+        if std::env::var_os("DISPLAY").is_some() {
+            if pipe_to_command("xclip", &["-selection", "clipboard"], secret.as_bytes()).is_ok() {
+                return Ok(ClipboardBackend::Xclip);
+            }
+            if pipe_to_command("xsel", &["--clipboard", "--input"], secret.as_bytes()).is_ok() {
+                return Ok(ClipboardBackend::Xsel);
+            }
+        }
+    }
+
+    set_via_arboard(secret).map(|()| ClipboardBackend::Arboard)
 }
 
 #[cfg(test)]

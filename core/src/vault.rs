@@ -25,6 +25,13 @@ pub struct VaultEntry {
     pub custom_fields: Vec<CustomField>,
     #[serde(rename = "totpSecret", default)]
     pub totp_secret: String,
+    #[serde(
+        rename = "backupCodes",
+        alias = "backup_codes",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub backup_codes: Vec<String>,
     #[serde(default)]
     pub starred: bool,
     #[serde(rename = "lastModified", default)]
@@ -191,6 +198,298 @@ impl VaultPayload {
             })?;
         Some(self.wallets.remove(idx))
     }
+
+    /// Resolve a platform name to an existing key in `self.backups`:
+    /// 1. Exact match
+    /// 2. Case-insensitive + trimmed match
+    /// 3. Normalized domain/name match (strips common TLDs + spaces/punctuation)
+    pub fn find_backup_codes_key(&self, platform: &str) -> Option<String> {
+        find_matching_key(
+            self.backups
+                .iter()
+                .map(|(k, v)| (k, usize::from(!v.is_empty()))),
+            platform,
+        )
+    }
+
+    /// Canonical key to store/edit backup codes for `platform` without creating duplicates.
+    pub fn resolve_backup_codes_key(&self, platform: &str) -> String {
+        self.find_backup_codes_key(platform)
+            .unwrap_or_else(|| platform.trim().to_string())
+    }
+
+    /// Resolve a backup-group key or service name to an existing login key in `self.vault`.
+    pub fn find_vault_account_key(&self, name: &str) -> Option<String> {
+        find_matching_key(self.vault.keys().map(|k| (k, 1)), name)
+    }
+
+    /// Return merged backup codes for `platform` from both `self.backups` (via resilient key
+    /// resolution) and any per-account `VaultEntry::backup_codes`, deduplicated preserving order.
+    pub fn get_backup_codes_for(&self, platform: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(key) = self.find_backup_codes_key(platform) {
+            if let Some(codes) = self.backups.get(&key) {
+                for c in codes {
+                    let t = c.trim();
+                    if !t.is_empty() && !out.iter().any(|existing| existing == t) {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+        }
+        let entry = self
+            .vault
+            .get(platform)
+            .or_else(|| self.find_vault_account_key(platform).and_then(|k| self.vault.get(&k)));
+        if let Some(entry) = entry {
+            for c in &entry.backup_codes {
+                let t = c.trim();
+                if !t.is_empty() && !out.iter().any(|existing| existing == t) {
+                    out.push(t.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Migrate any per-account `VaultEntry::backup_codes` for `platform` into `self.backups`
+    /// under its resolved key so all reads and edits share one canonical bucket.
+    pub fn consolidate_backup_codes(&mut self, platform: &str) -> String {
+        let key = self.resolve_backup_codes_key(platform);
+        let mut per_entry: Vec<String> = Vec::new();
+        let vault_key = if self.vault.contains_key(platform) {
+            Some(platform.to_string())
+        } else {
+            self.find_vault_account_key(platform)
+        };
+        if let Some(vk) = vault_key {
+            if let Some(entry) = self.vault.get_mut(&vk) {
+                if !entry.backup_codes.is_empty() {
+                    per_entry.append(&mut entry.backup_codes);
+                }
+            }
+        }
+        if !per_entry.is_empty() {
+            let list = self.backups.entry(key.clone()).or_default();
+            for code in per_entry {
+                let t = code.trim();
+                if !t.is_empty() && !list.iter().any(|existing| existing == t) {
+                    list.push(t.to_string());
+                }
+            }
+        }
+        key
+    }
+
+    /// Append unique backup codes under the resolved key for `platform`, consolidating any
+    /// per-account codes first. Returns the resolved key used.
+    pub fn add_backup_codes(&mut self, platform: &str, new_codes: &[String]) -> String {
+        let key = self.consolidate_backup_codes(platform);
+        let list = self.backups.entry(key.clone()).or_default();
+        for code in new_codes {
+            let t = code.trim();
+            if !t.is_empty() && !list.iter().any(|existing| existing == t) {
+                list.push(t.to_string());
+            }
+        }
+        if list.is_empty() {
+            self.backups.remove(&key);
+        }
+        key
+    }
+
+    /// Remove and return `(resolved_key, code)` at `index` for `platform`, consolidating any
+    /// per-account codes first so index matches `get_backup_codes_for`.
+    pub fn take_backup_code_at(&mut self, platform: &str, index: usize) -> Option<(String, String)> {
+        let key = self.consolidate_backup_codes(platform);
+        let removed = {
+            let list = self.backups.get_mut(&key)?;
+            if index >= list.len() {
+                return None;
+            }
+            let code = list.remove(index);
+            let now_empty = list.is_empty();
+            (code, now_empty)
+        };
+        if removed.1 {
+            self.backups.remove(&key);
+        }
+        Some((key, removed.0))
+    }
+
+    /// Restore a previously removed backup code at the front of `platform`'s resolved group.
+    pub fn restore_backup_code(&mut self, platform: &str, code: String) -> String {
+        let key = self.consolidate_backup_codes(platform);
+        let trimmed = code.trim().to_string();
+        if !trimmed.is_empty() {
+            let list = self.backups.entry(key.clone()).or_default();
+            if !list.iter().any(|existing| existing == &trimmed) {
+                list.insert(0, trimmed);
+            }
+        }
+        key
+    }
+
+    /// Attach or rename an existing backup-code group (`from_key`) to `target_login`,
+    /// merging all codes without loss or duplicates. Returns the destination key.
+    pub fn attach_backup_codes_group(&mut self, from_key: &str, target_login: &str) -> String {
+        let mut moved = self.backups.remove(from_key).unwrap_or_default();
+        if let Some(entry) = self.vault.get_mut(from_key) {
+            if !entry.backup_codes.is_empty() {
+                moved.append(&mut entry.backup_codes);
+            }
+        }
+        let target_key = self.resolve_backup_codes_key(target_login);
+        let key = self.consolidate_backup_codes(&target_key);
+        let list = self.backups.entry(key.clone()).or_default();
+        for code in moved {
+            let t = code.trim();
+            if !t.is_empty() && !list.iter().any(|existing| existing == t) {
+                list.push(t.to_string());
+            }
+        }
+        if list.is_empty() {
+            self.backups.remove(&key);
+        }
+        key
+    }
+
+    /// Return every non-empty backup-code group in the vault (including unmatched top-level
+    /// keys and any per-account `VaultEntry::backup_codes` not already in `self.backups`),
+    /// sorted case-insensitively as `(group_key, codes, matched_login_key)`.
+    pub fn all_backup_code_groups(&self) -> Vec<(String, Vec<String>, Option<String>)> {
+        let mut groups: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
+        let mut covered_logins: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let mut backup_keys: Vec<&String> = self.backups.keys().collect();
+        backup_keys.sort_by_key(|k| k.to_lowercase());
+
+        for key in backup_keys {
+            let Some(codes) = self.backups.get(key) else {
+                continue;
+            };
+            let mut merged: Vec<String> = Vec::new();
+            for c in codes {
+                let t = c.trim();
+                if !t.is_empty() && !merged.iter().any(|e| e == t) {
+                    merged.push(t.to_string());
+                }
+            }
+            let matched = self.find_vault_account_key(key);
+            if let Some(ref login_key) = matched {
+                covered_logins.insert(login_key.clone());
+                if let Some(entry) = self.vault.get(login_key) {
+                    for c in &entry.backup_codes {
+                        let t = c.trim();
+                        if !t.is_empty() && !merged.iter().any(|e| e == t) {
+                            merged.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            if !merged.is_empty() {
+                groups.push((key.clone(), merged, matched));
+            }
+        }
+
+        for (login_key, entry) in &self.vault {
+            if covered_logins.contains(login_key) || entry.backup_codes.is_empty() {
+                continue;
+            }
+            let mut deduped: Vec<String> = Vec::new();
+            for c in &entry.backup_codes {
+                let t = c.trim();
+                if !t.is_empty() && !deduped.iter().any(|e| e == t) {
+                    deduped.push(t.to_string());
+                }
+            }
+            if !deduped.is_empty() {
+                groups.push((login_key.clone(), deduped, Some(login_key.clone())));
+            }
+        }
+
+        groups.sort_by_key(|a| a.0.to_lowercase());
+        groups
+    }
+}
+
+/// Normalize a service/domain name for resilient matching:
+/// lowercases, strips URL prefixes (`http://`, `https://`, `www.`), strips common TLDs
+/// (`.com`, `.net`, `.org`, `.io`, etc.), and strips spaces and punctuation.
+pub fn normalize_service_key(name: &str) -> String {
+    let mut s = name.trim().to_lowercase();
+    for prefix in ["https://", "http://", "www."] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_string();
+        }
+    }
+    if let Some((host, _)) = s.split_once('/') {
+        if !host.is_empty() {
+            s = host.to_string();
+        }
+    }
+    const TLDS: &[&str] = &[
+        ".com", ".net", ".org", ".io", ".co", ".app", ".gg", ".dev", ".ai", ".me", ".tv", ".xyz",
+        ".uk", ".us", ".de", ".fr", ".au", ".ca", ".edu", ".gov", ".info", ".biz",
+    ];
+    loop {
+        let mut stripped = false;
+        for tld in TLDS {
+            if let Some(prefix) = s.strip_suffix(tld) {
+                if prefix.chars().any(|c| c.is_alphanumeric()) {
+                    s = prefix.to_string();
+                    stripped = true;
+                    break;
+                }
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    s.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn find_matching_key<'a, I>(keys: I, query: &str) -> Option<String>
+where
+    I: Iterator<Item = (&'a String, usize)>,
+{
+    let items: Vec<(&'a String, usize)> = keys.collect();
+
+    // 1. Exact match
+    if let Some((k, _)) = items.iter().find(|(k, _)| k.as_str() == query) {
+        return Some((*k).clone());
+    }
+
+    // 2. Case-insensitive + trimmed match (deterministic: prefer higher priority, then lex order)
+    let trimmed = query.trim();
+    if !trimmed.is_empty() {
+        let mut ci_matches: Vec<(&'a String, usize)> = items
+            .iter()
+            .copied()
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case(trimmed))
+            .collect();
+        if !ci_matches.is_empty() {
+            ci_matches.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            return Some(ci_matches[0].0.clone());
+        }
+    }
+
+    // 3. Normalized domain/name match (strips common TLDs + spaces/punctuation)
+    let target_norm = normalize_service_key(query);
+    if !target_norm.is_empty() {
+        let mut norm_matches: Vec<(&'a String, usize)> = items
+            .iter()
+            .copied()
+            .filter(|(k, _)| normalize_service_key(k) == target_norm)
+            .collect();
+        if !norm_matches.is_empty() {
+            norm_matches.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            return Some(norm_matches[0].0.clone());
+        }
+    }
+
+    None
 }
 
 impl Zeroize for VaultPayload {
@@ -964,5 +1263,139 @@ mod tests {
         );
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn backup_codes_key_matching_exact_case_whitespace_and_tld_normalized() {
+        let mut payload = VaultPayload::default();
+        payload
+            .backups
+            .insert("GitHub".to_string(), vec!["gh-1111".to_string()]);
+        payload
+            .backups
+            .insert(" chess.com ".to_string(), vec!["ch-2222".to_string()]);
+        payload
+            .backups
+            .insert("EpicGames".to_string(), vec!["eg-3333".to_string()]);
+        payload
+            .backups
+            .insert("Proton".to_string(), vec!["pr-4444".to_string()]);
+        payload
+            .backups
+            .insert("OrphanApp".to_string(), vec!["or-5555".to_string()]);
+
+        // 1. Exact match
+        assert_eq!(
+            payload.find_backup_codes_key("GitHub").as_deref(),
+            Some("GitHub")
+        );
+        // 2. Case-insensitive + whitespace-trimmed match
+        assert_eq!(
+            payload.find_backup_codes_key("github").as_deref(),
+            Some("GitHub")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("Chess.com").as_deref(),
+            Some(" chess.com ")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("  CHESS.COM  ").as_deref(),
+            Some(" chess.com ")
+        );
+        // 3. Normalized domain/TLD + space/punctuation stripping
+        assert_eq!(
+            payload.find_backup_codes_key("Chess").as_deref(),
+            Some(" chess.com ")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("Epic Games").as_deref(),
+            Some("EpicGames")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("epic-games.io").as_deref(),
+            Some("EpicGames")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("proton.me").as_deref(),
+            Some("Proton")
+        );
+        assert_eq!(
+            payload.find_backup_codes_key("github.com").as_deref(),
+            Some("GitHub")
+        );
+        assert_eq!(payload.find_backup_codes_key("NonExistent"), None);
+
+        // Mutations reuse the resolved key rather than splitting across duplicate keys
+        let added_key = payload.add_backup_codes("Chess", &["ch-9999".to_string()]);
+        assert_eq!(added_key, " chess.com ");
+        assert!(!payload.backups.contains_key("Chess"));
+        assert_eq!(
+            payload.get_backup_codes_for("Chess.com"),
+            vec!["ch-2222".to_string(), "ch-9999".to_string()]
+        );
+
+        let taken = payload.take_backup_code_at("Chess.com", 0);
+        assert_eq!(
+            taken,
+            Some((" chess.com ".to_string(), "ch-2222".to_string()))
+        );
+        payload.restore_backup_code("Chess", "ch-2222".to_string());
+        assert_eq!(
+            payload.get_backup_codes_for("Chess.com"),
+            vec!["ch-2222".to_string(), "ch-9999".to_string()]
+        );
+    }
+
+    #[test]
+    fn backup_codes_merge_per_account_and_top_level_and_attach_unmatched() {
+        let mut payload = VaultPayload::default();
+        let mut chess_entry = VaultEntry::default();
+        chess_entry.email = "player@chess.com".to_string();
+        chess_entry.backup_codes = vec!["per-entry-1".to_string(), "shared-dup".to_string()];
+        payload.vault.insert("Chess.com".to_string(), chess_entry);
+
+        payload.backups.insert(
+            "Chess".to_string(),
+            vec!["top-level-1".to_string(), "shared-dup".to_string()],
+        );
+        payload
+            .backups
+            .insert("LegacyWeirdName".to_string(), vec!["leg-1".to_string()]);
+
+        // Seamless merge without duplicates
+        assert_eq!(
+            payload.get_backup_codes_for("Chess.com"),
+            vec![
+                "top-level-1".to_string(),
+                "shared-dup".to_string(),
+                "per-entry-1".to_string()
+            ]
+        );
+
+        // All groups includes both matched ("Chess" -> Some("Chess.com")) and unmatched ("LegacyWeirdName" -> None)
+        let groups = payload.all_backup_code_groups();
+        assert_eq!(groups.len(), 2);
+        let chess_group = groups.iter().find(|(k, _, _)| k == "Chess").unwrap();
+        assert_eq!(chess_group.2.as_deref(), Some("Chess.com"));
+        assert_eq!(chess_group.1.len(), 3);
+        let orphan_group = groups
+            .iter()
+            .find(|(k, _, _)| k == "LegacyWeirdName")
+            .unwrap();
+        assert_eq!(orphan_group.2, None);
+
+        // Attaching unmatched group merges into Chess.com's resolved bucket and removes old key
+        let dest = payload.attach_backup_codes_group("LegacyWeirdName", "Chess.com");
+        assert_eq!(dest, "Chess");
+        assert!(!payload.backups.contains_key("LegacyWeirdName"));
+        assert_eq!(
+            payload.get_backup_codes_for("Chess.com"),
+            vec![
+                "top-level-1".to_string(),
+                "shared-dup".to_string(),
+                "per-entry-1".to_string(),
+                "leg-1".to_string()
+            ]
+        );
     }
 }

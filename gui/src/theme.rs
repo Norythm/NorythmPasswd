@@ -1,158 +1,147 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::OnceLock;
+
 use iced::widget::overlay::menu;
 use iced::widget::{button, container, pick_list, progress_bar, rule, text_input};
-use iced::{Background, Border, Color, Shadow, Theme, Vector};
+use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
     #[default]
-    ObsidianDark,
-    SlateLight,
-    CyberNeon,
-    Nordic,
-    Emerald,
-    Crimson,
+    #[serde(alias = "obsidian_dark")]
+    Dark,
+    #[serde(alias = "slate_light")]
+    Light,
+    Monochrome,
+    Glassy,
 }
 
 impl AppTheme {
-    pub const ALL: [AppTheme; 6] = [
-        Self::ObsidianDark,
-        Self::SlateLight,
-        Self::CyberNeon,
-        Self::Nordic,
-        Self::Emerald,
-        Self::Crimson,
-    ];
-
-    pub fn is_pro(self) -> bool {
-        !matches!(self, Self::ObsidianDark | Self::SlateLight)
-    }
-
-    pub fn can_use(self, pro_themes_enabled: bool) -> bool {
-        !self.is_pro() || pro_themes_enabled
-    }
+    pub const ALL: [AppTheme; 4] = [Self::Dark, Self::Light, Self::Monochrome, Self::Glassy];
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::ObsidianDark => "Obsidian Dark",
-            Self::SlateLight => "Slate Light",
-            Self::CyberNeon => "Cyber Neon",
-            Self::Nordic => "Nordic",
-            Self::Emerald => "Emerald",
-            Self::Crimson => "Crimson",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::Monochrome => "Monochrome",
+            Self::Glassy => "Glassy",
         }
     }
 
-    pub fn tokens(self) -> ThemeTokens {
+    pub fn is_glassy(self) -> bool {
+        matches!(self, Self::Glassy)
+    }
+
+    pub fn base_tokens(self, glass_opacity: f32) -> ThemeTokens {
+        let alpha = glass_opacity.clamp(0.25, 0.96);
         match self {
-            Self::ObsidianDark => ThemeTokens {
-                rail: rgb(13, 15, 18),      // #0D0F12
-                list_bg: rgb(16, 18, 22),   // #101216
-                bg: rgb(19, 22, 27),        // #13161B
-                surface: rgb(24, 28, 35),
-                surface_elevated: rgb(28, 33, 42),
-                surface_hover: rgb(33, 39, 50),
-                hairline: rgb(35, 40, 50),
-                border: rgb(48, 55, 68),
-                text: rgb(233, 238, 245),
-                text_muted: rgb(132, 144, 162),
+            Self::Dark => ThemeTokens {
+                rail: rgb(9, 11, 16),        // #090B10
+                list_bg: rgb(13, 16, 22),    // #0D1016
+                bg: rgb(15, 18, 24),         // #0F1218
+                surface: rgb(21, 25, 33),    // #151921
+                surface_elevated: rgb(26, 31, 41),
+                surface_hover: rgb(32, 38, 50),
+                hairline: rgb(34, 40, 52),
+                border: rgb(48, 56, 72),
+                text: rgb(236, 240, 247),
+                text_muted: rgb(132, 145, 164),
                 accent: rgb(94, 162, 255),
-                accent_text: rgb(10, 14, 20),
+                accent_text: rgb(9, 12, 18),
                 success: rgb(62, 198, 108),
                 warning: rgb(240, 178, 60),
                 danger: rgb(238, 86, 86),
             },
-            Self::SlateLight => ThemeTokens {
-                rail: rgb(243, 245, 248),
-                list_bg: rgb(248, 250, 252),
-                bg: rgb(255, 255, 255),
-                surface: rgb(244, 247, 250),
+            Self::Light => ThemeTokens {
+                rail: rgb(237, 240, 245),    // #EDF0F5
+                list_bg: rgb(246, 247, 250), // #F6F7FA
+                bg: rgb(246, 247, 250),      // #F6F7FA
+                surface: rgb(255, 255, 255),
                 surface_elevated: rgb(255, 255, 255),
-                surface_hover: rgb(234, 239, 246),
-                hairline: rgb(226, 232, 240),
-                border: rgb(203, 213, 225),
-                text: rgb(15, 23, 42),
-                text_muted: rgb(100, 116, 139),
+                surface_hover: rgb(232, 237, 245),
+                hairline: rgb(222, 228, 238),
+                border: rgb(198, 208, 222),
+                text: rgb(17, 19, 24),       // #111318
+                text_muted: rgb(98, 108, 126),
                 accent: rgb(37, 99, 235),
                 accent_text: rgb(255, 255, 255),
                 success: rgb(22, 163, 74),
                 warning: rgb(217, 119, 6),
                 danger: rgb(220, 38, 38),
             },
-            Self::CyberNeon => ThemeTokens {
-                rail: rgb(10, 9, 20),
-                list_bg: rgb(13, 12, 26),
-                bg: rgb(16, 15, 32),
-                surface: rgb(22, 20, 44),
-                surface_elevated: rgb(28, 25, 56),
-                surface_hover: rgb(38, 34, 74),
-                hairline: rgb(46, 39, 86),
-                border: rgb(72, 60, 128),
-                text: rgb(236, 240, 255),
-                text_muted: rgb(146, 144, 192),
-                accent: rgb(0, 229, 255),
-                accent_text: rgb(10, 12, 24),
-                success: rgb(57, 255, 168),
-                warning: rgb(255, 196, 61),
-                danger: rgb(255, 64, 129),
+            Self::Monochrome => ThemeTokens {
+                rail: rgb(0, 0, 0),          // #000000
+                list_bg: rgb(8, 8, 8),       // #080808
+                bg: rgb(0, 0, 0),            // #000000
+                surface: rgb(14, 14, 14),    // #0E0E0E
+                surface_elevated: rgb(20, 20, 20),
+                surface_hover: rgb(28, 28, 28),
+                hairline: rgb(38, 38, 38),
+                border: rgb(62, 62, 62),
+                text: rgb(255, 255, 255),    // #FFFFFF
+                text_muted: rgb(146, 146, 146),
+                accent: rgb(255, 255, 255),
+                accent_text: rgb(0, 0, 0),
+                success: rgb(224, 224, 224),
+                warning: rgb(196, 196, 196),
+                danger: rgb(235, 112, 112),
             },
-            Self::Nordic => ThemeTokens {
-                rail: rgb(36, 41, 51),
-                list_bg: rgb(41, 47, 58),
-                bg: rgb(46, 52, 64),
-                surface: rgb(53, 60, 74),
-                surface_elevated: rgb(59, 66, 82),
-                surface_hover: rgb(67, 76, 94),
-                hairline: rgb(66, 74, 92),
-                border: rgb(80, 90, 110),
-                text: rgb(236, 239, 244),
-                text_muted: rgb(172, 184, 202),
-                accent: rgb(136, 192, 208),
-                accent_text: rgb(30, 36, 46),
-                success: rgb(163, 190, 140),
-                warning: rgb(235, 203, 139),
-                danger: rgb(191, 97, 106),
-            },
-            Self::Emerald => ThemeTokens {
-                rail: rgb(9, 18, 15),
-                list_bg: rgb(12, 24, 20),
-                bg: rgb(15, 29, 24),
-                surface: rgb(20, 38, 32),
-                surface_elevated: rgb(24, 46, 38),
-                surface_hover: rgb(30, 56, 47),
-                hairline: rgb(32, 60, 50),
-                border: rgb(46, 86, 72),
-                text: rgb(228, 247, 239),
-                text_muted: rgb(134, 179, 162),
-                accent: rgb(52, 211, 153),
-                accent_text: rgb(7, 22, 16),
-                success: rgb(74, 222, 128),
-                warning: rgb(250, 204, 21),
-                danger: rgb(248, 113, 113),
-            },
-            Self::Crimson => ThemeTokens {
-                rail: rgb(18, 11, 14),
-                list_bg: rgb(23, 14, 18),
-                bg: rgb(28, 17, 22),
-                surface: rgb(36, 22, 28),
-                surface_elevated: rgb(44, 26, 34),
-                surface_hover: rgb(56, 33, 43),
-                hairline: rgb(60, 34, 45),
-                border: rgb(88, 46, 60),
-                text: rgb(248, 234, 238),
-                text_muted: rgb(186, 142, 154),
-                accent: rgb(244, 63, 94),
-                accent_text: rgb(255, 245, 247),
-                success: rgb(74, 222, 128),
-                warning: rgb(251, 191, 36),
-                danger: rgb(251, 113, 133),
+            Self::Glassy => ThemeTokens {
+                rail: rgba(10, 12, 18, (alpha * 0.84).clamp(0.20, 0.94)),
+                list_bg: rgba(14, 17, 24, (alpha * 0.72).clamp(0.18, 0.90)),
+                bg: rgba(12, 15, 22, (alpha * 0.68).clamp(0.15, 0.88)),
+                surface: rgba(255, 255, 255, 0.06),
+                surface_elevated: rgba(22, 26, 36, (alpha * 0.88).clamp(0.35, 0.96)),
+                surface_hover: rgba(255, 255, 255, 0.10),
+                hairline: rgba(255, 255, 255, 0.12),
+                border: rgba(255, 255, 255, 0.18),
+                text: rgb(242, 246, 252),
+                text_muted: rgb(164, 176, 196),
+                accent: rgb(116, 184, 255),
+                accent_text: rgb(8, 12, 20),
+                success: rgb(82, 218, 134),
+                warning: rgb(248, 192, 78),
+                danger: rgb(248, 102, 102),
             },
         }
     }
 
-    pub fn iced_theme(self) -> Theme {
-        let t = self.tokens();
+    pub fn tokens(self, custom: &CustomColors) -> ThemeTokens {
+        let mut t = self.base_tokens(custom.glass_opacity);
+        if let Some(accent) = parse_hex_color(&custom.accent_hex) {
+            t.accent = accent;
+            t.accent_text = contrasting_ink(accent);
+        }
+        if let Some(bg) = parse_hex_color(&custom.bg_hex) {
+            let a = if self.is_glassy() {
+                (custom.glass_opacity * 0.72).clamp(0.15, 0.90)
+            } else {
+                1.0
+            };
+            t.bg = with_alpha(bg, a);
+            t.rail = with_alpha(darken(bg, 0.82), (a + 0.08).min(1.0));
+            t.list_bg = with_alpha(darken(bg, 0.92), (a + 0.04).min(1.0));
+        }
+        if let Some(surface) = parse_hex_color(&custom.surface_hex) {
+            let a = if self.is_glassy() {
+                (custom.glass_opacity * 0.55).clamp(0.10, 0.88)
+            } else {
+                1.0
+            };
+            t.surface = with_alpha(surface, a);
+            t.surface_elevated = with_alpha(surface, (a + 0.16).min(1.0));
+        }
+        if let Some(text) = parse_hex_color(&custom.text_hex) {
+            t.text = text;
+        }
+        t
+    }
+
+    pub fn iced_theme(self, custom: &CustomColors) -> Theme {
+        let t = self.tokens(custom);
         Theme::custom(
             self.display_name().to_string(),
             iced::theme::Palette {
@@ -165,6 +154,230 @@ impl AppTheme {
             },
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomColors {
+    #[serde(default)]
+    pub accent_hex: String,
+    #[serde(default)]
+    pub bg_hex: String,
+    #[serde(default)]
+    pub surface_hex: String,
+    #[serde(default)]
+    pub text_hex: String,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+}
+
+fn default_glass_opacity() -> f32 {
+    0.72
+}
+
+impl Default for CustomColors {
+    fn default() -> Self {
+        Self {
+            accent_hex: String::new(),
+            bg_hex: String::new(),
+            surface_hex: String::new(),
+            text_hex: String::new(),
+            glass_opacity: default_glass_opacity(),
+        }
+    }
+}
+
+pub const ACCENT_SWATCHES: [(&str, &str); 6] = [
+    ("Blue", "#5EA2FF"),
+    ("Cyan", "#22D3EE"),
+    ("Emerald", "#34D399"),
+    ("Violet", "#A78BFA"),
+    ("Amber", "#F59E0B"),
+    ("Rose", "#F43F5E"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FontPreference {
+    #[default]
+    System,
+    Sans,
+    Mono,
+}
+
+impl FontPreference {
+    pub const ALL: [FontPreference; 3] = [Self::System, Self::Sans, Self::Mono];
+
+    pub fn resolve(self, loaded: &LoadedFonts) -> Font {
+        match self {
+            Self::System => loaded
+                .sans_name
+                .map(Font::with_name)
+                .unwrap_or(Font::DEFAULT),
+            Self::Sans => loaded
+                .sans_name
+                .map(Font::with_name)
+                .unwrap_or(Font::DEFAULT),
+            Self::Mono => loaded
+                .mono_name
+                .map(Font::with_name)
+                .unwrap_or(Font::MONOSPACE),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LoadedFonts {
+    pub files: Vec<Vec<u8>>,
+    pub sans_name: Option<&'static str>,
+    pub mono_name: Option<&'static str>,
+}
+
+static LOADED_FONTS: OnceLock<LoadedFonts> = OnceLock::new();
+static ACTIVE_FONT_PREF: AtomicU8 = AtomicU8::new(0);
+
+pub fn init_loaded_fonts(loaded: LoadedFonts) {
+    let _ = LOADED_FONTS.set(loaded);
+}
+
+pub fn set_active_font_pref(pref: FontPreference) {
+    let code = match pref {
+        FontPreference::System => 0,
+        FontPreference::Sans => 1,
+        FontPreference::Mono => 2,
+    };
+    ACTIVE_FONT_PREF.store(code, Ordering::Relaxed);
+}
+
+pub fn active_ui_font() -> Font {
+    let pref = match ACTIVE_FONT_PREF.load(Ordering::Relaxed) {
+        1 => FontPreference::Sans,
+        2 => FontPreference::Mono,
+        _ => FontPreference::System,
+    };
+    match LOADED_FONTS.get() {
+        Some(loaded) => pref.resolve(loaded),
+        None => match pref {
+            FontPreference::Mono => Font::MONOSPACE,
+            _ => Font::DEFAULT,
+        },
+    }
+}
+
+/// Detect and load crisp system TTF fonts cleanly (Inter, JetBrains Mono, Noto Sans, Noto Sans Arabic).
+pub fn load_system_fonts() -> LoadedFonts {
+    let mut out = LoadedFonts::default();
+
+    let sans_candidates: &[(&str, &str)] = &[
+        ("/usr/share/fonts/inter/InterVariable.ttf", "Inter"),
+        ("/usr/share/fonts/inter/Inter-Regular.ttf", "Inter"),
+        ("/usr/share/fonts/TTF/Inter-Regular.ttf", "Inter"),
+        ("/usr/share/fonts/noto/NotoSans-Regular.ttf", "Noto Sans"),
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "Noto Sans"),
+        ("/System/Library/Fonts/SFNS.ttf", "SF Pro"),
+        ("C:\\Windows\\Fonts\\segoeui.ttf", "Segoe UI"),
+    ];
+
+    for &(path, family) in sans_candidates {
+        if Path::new(path).exists() {
+            if let Ok(bytes) = std::fs::read(path) {
+                out.files.push(bytes);
+                out.sans_name = Some(family);
+                break;
+            }
+        }
+    }
+
+    let mono_candidates: &[(&str, &str)] = &[
+        (
+            "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+            "JetBrains Mono",
+        ),
+        (
+            "/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",
+            "JetBrains Mono",
+        ),
+        (
+            "/usr/share/fonts/OTF/JetBrainsMono-Regular.otf",
+            "JetBrains Mono",
+        ),
+        (
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+            "JetBrainsMono Nerd Font",
+        ),
+        ("/usr/share/fonts/noto/NotoSansMono-Regular.ttf", "Noto Sans Mono"),
+        ("C:\\Windows\\Fonts\\consola.ttf", "Consolas"),
+    ];
+
+    for &(path, family) in mono_candidates {
+        if Path::new(path).exists() {
+            if let Ok(bytes) = std::fs::read(path) {
+                out.files.push(bytes);
+                out.mono_name = Some(family);
+                break;
+            }
+        }
+    }
+
+    let arabic_candidates: &[&str] = &[
+        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+        "/usr/share/fonts/TTF/NotoSansArabic-Regular.ttf",
+    ];
+    for &path in arabic_candidates {
+        if Path::new(path).exists() {
+            if let Ok(bytes) = std::fs::read(path) {
+                out.files.push(bytes);
+                break;
+            }
+        }
+    }
+
+    out
+}
+
+pub fn parse_hex_color(raw: &str) -> Option<Color> {
+    let s = raw.trim().trim_start_matches('#');
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(rgb(r, g, b))
+}
+
+fn contrasting_ink(c: Color) -> Color {
+    let lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    if lum > 0.58 {
+        rgb(10, 12, 18)
+    } else {
+        rgb(255, 255, 255)
+    }
+}
+
+fn darken(c: Color, factor: f32) -> Color {
+    Color {
+        r: (c.r * factor).clamp(0.0, 1.0),
+        g: (c.g * factor).clamp(0.0, 1.0),
+        b: (c.b * factor).clamp(0.0, 1.0),
+        a: c.a,
+    }
+}
+
+pub fn avatar_color_for(name: &str) -> Color {
+    const PALETTE: [Color; 7] = [
+        rgb(88, 146, 245),
+        rgb(52, 198, 148),
+        rgb(168, 124, 248),
+        rgb(240, 162, 64),
+        rgb(236, 98, 132),
+        rgb(56, 189, 218),
+        rgb(122, 196, 94),
+    ];
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    PALETTE[hash % PALETTE.len()]
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -190,6 +403,10 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
+}
+
 pub fn with_alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
@@ -205,6 +422,14 @@ pub fn rail_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
 pub fn list_pane_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(tokens.list_bg)),
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(tokens.bg)),
         text_color: Some(tokens.text),
         ..Default::default()
     }
@@ -232,6 +457,19 @@ pub fn subtle_tile_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::S
             radius: 8.0.into(),
         },
         text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+pub fn avatar_style(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(color, 0.18))),
+        border: Border {
+            color: with_alpha(color, 0.35),
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: Some(color),
         ..Default::default()
     }
 }
@@ -376,11 +614,11 @@ pub fn ghost_danger_btn(tokens: ThemeTokens) -> ButtonStyleFn {
 pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
     Box::new(move |_, status| {
         let bg = if active {
-            Some(Background::Color(with_alpha(tokens.accent, 0.09)))
+            Some(Background::Color(with_alpha(tokens.accent, 0.10)))
         } else {
             match status {
                 button::Status::Hovered | button::Status::Pressed => {
-                    Some(Background::Color(with_alpha(tokens.text, 0.05)))
+                    Some(Background::Color(with_alpha(tokens.text, 0.06)))
                 }
                 _ => None,
             }
@@ -511,27 +749,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn free_and_pro_theme_gating() {
-        assert!(!AppTheme::ObsidianDark.is_pro());
-        assert!(!AppTheme::SlateLight.is_pro());
-        assert!(AppTheme::ObsidianDark.can_use(false));
-        assert!(AppTheme::SlateLight.can_use(false));
-
-        for pro in [
-            AppTheme::CyberNeon,
-            AppTheme::Nordic,
-            AppTheme::Emerald,
-            AppTheme::Crimson,
-        ] {
-            assert!(pro.is_pro());
-            assert!(!pro.can_use(false));
-            assert!(pro.can_use(true));
-        }
-
-        assert_eq!(AppTheme::ALL.len(), 6);
+    fn four_free_themes_and_custom_color_overrides() {
+        assert_eq!(AppTheme::ALL.len(), 4);
+        let default_custom = CustomColors::default();
         for theme in AppTheme::ALL {
             assert!(!theme.display_name().is_empty());
-            let _ = theme.tokens();
+            let _ = theme.tokens(&default_custom);
         }
+
+        // Glassy must produce translucent background alpha < 1.0
+        let glassy = AppTheme::Glassy.tokens(&default_custom);
+        assert!(glassy.bg.a < 1.0);
+
+        // Custom accent hex overrides cleanly
+        let custom = CustomColors {
+            accent_hex: "#22D3EE".to_string(),
+            bg_hex: "#101010".to_string(),
+            ..Default::default()
+        };
+        let t = AppTheme::Dark.tokens(&custom);
+        assert_eq!(parse_hex_color("#22D3EE"), Some(t.accent));
+        assert_eq!(parse_hex_color("not-hex"), None);
     }
 }

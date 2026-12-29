@@ -1581,6 +1581,7 @@ async fn main() {
                 color: "".to_string(),
                 custom_fields: Vec::new(),
                 totp_secret,
+                backup_codes: Vec::new(),
                 starred,
                 last_modified: now,
             };

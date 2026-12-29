@@ -1,14 +1,17 @@
-use iced::widget::{button, column, container, row, scrollable, space, Space};
+use std::path::PathBuf;
+
+use iced::widget::{button, column, container, row, scrollable, slider, space, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::license::{LicensePlan, LicenseStatus};
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    ghost_danger_btn, input_style, primary_btn, secondary_btn, AppTheme, ThemeTokens,
+    ghost_danger_btn, input_style, parse_hex_color, primary_btn, secondary_btn, AppTheme,
+    CustomColors, FontPreference, ThemeTokens, ACCENT_SWATCHES,
 };
-use crate::views::{badge, centered_sheet, hairline};
-use crate::Message;
+use crate::views::{backups, badge, centered_sheet, hairline};
+use crate::{Message, SettingsTab};
 
 const AUTO_LOCK_PRESETS: [(u64, &str); 6] = [
     (60, "1m"),
@@ -21,9 +24,11 @@ const AUTO_LOCK_PRESETS: [(u64, &str); 6] = [
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view<'a>(
+    active_subtab: SettingsTab,
     lang: Lang,
     current_theme: AppTheme,
-    pro_themes_enabled: bool,
+    custom_colors: &'a CustomColors,
+    font_pref: FontPreference,
     auto_lock_secs: u64,
     license_status: &'a LicenseStatus,
     license_input: &'a str,
@@ -31,10 +36,87 @@ pub fn settings_view<'a>(
     pw_new: &'a str,
     pw_confirm: &'a str,
     pw_change_busy: bool,
+    backup_dir: &'a str,
+    export_password: &'a str,
+    last_exported: &'a [PathBuf],
+    backup_busy: bool,
+    granular_enabled: bool,
+    restore_file: &'a str,
+    restore_password: &'a str,
+    restore_overwrite: bool,
+    restore_busy: bool,
+    restore_summary: Option<&'a str>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    // 1. Language row
-    let lang_section = row![
+    let subtabs: [(SettingsTab, Key); 4] = [
+        (SettingsTab::Appearance, Key::TabAppearance),
+        (SettingsTab::Security, Key::TabSecurity),
+        (SettingsTab::Backups, Key::TabBackups),
+        (SettingsTab::License, Key::TabLicense),
+    ];
+
+    let mut tab_bar = row![].spacing(6);
+    for (tab, key) in subtabs {
+        let active = tab == active_subtab;
+        tab_bar = tab_bar.push(
+            button(t(lang, key).size(12))
+                .on_press(Message::SelectSettingsTab(tab))
+                .padding(Padding::from([7, 14]))
+                .style(if active {
+                    primary_btn(tokens)
+                } else {
+                    secondary_btn(tokens)
+                }),
+        );
+    }
+
+    let body: Element<'a, Message> = match active_subtab {
+        SettingsTab::Appearance => {
+            appearance_tab(lang, current_theme, custom_colors, font_pref, tokens)
+        }
+        SettingsTab::Security => security_tab(
+            lang,
+            auto_lock_secs,
+            pw_current,
+            pw_new,
+            pw_confirm,
+            pw_change_busy,
+            tokens,
+        ),
+        SettingsTab::Backups => backups::backups_sections(
+            backup_dir,
+            export_password,
+            last_exported,
+            backup_busy,
+            granular_enabled,
+            restore_file,
+            restore_password,
+            restore_overwrite,
+            restore_busy,
+            restore_summary,
+            lang,
+            tokens,
+        ),
+        SettingsTab::License => license_tab(lang, license_status, license_input, tokens),
+    };
+
+    let content = column![tab_bar, hairline(tokens), body].spacing(14);
+
+    scrollable(centered_sheet(content, 720.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn appearance_tab<'a>(
+    lang: Lang,
+    current_theme: AppTheme,
+    custom: &'a CustomColors,
+    font_pref: FontPreference,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    // 1. Language
+    let lang_row = row![
         icon(Icon::Globe, 15.0, tokens.text_muted),
         t(lang, Key::Language).size(14),
         space::horizontal(),
@@ -58,15 +140,38 @@ pub fn settings_view<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 2. Theme grid (2 rows x 3 columns)
-    let mut row1 = row![].spacing(8);
-    let mut row2 = row![].spacing(8);
-    for (idx, theme) in AppTheme::ALL.iter().copied().enumerate() {
-        let selected = theme == current_theme;
-        let allowed = theme.can_use(pro_themes_enabled);
-        let preview = theme.tokens();
+    // 2. Font selector
+    let mut font_buttons = row![].spacing(6);
+    for (pref, key) in [
+        (FontPreference::System, Key::FontSystem),
+        (FontPreference::Sans, Key::FontSans),
+        (FontPreference::Mono, Key::FontMono),
+    ] {
+        font_buttons = font_buttons.push(
+            button(t(lang, key).size(12))
+                .on_press(Message::SetFont(pref))
+                .padding(Padding::from([6, 12]))
+                .style(if font_pref == pref {
+                    primary_btn(tokens)
+                } else {
+                    secondary_btn(tokens)
+                }),
+        );
+    }
+    let font_row = row![
+        t(lang, Key::FontLabel).size(14),
+        space::horizontal(),
+        font_buttons,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
 
-        let mut tile_header = row![
+    // 3. 4 Free Themes
+    let mut theme_row = row![].spacing(8);
+    for theme in AppTheme::ALL {
+        let selected = theme == current_theme;
+        let preview = theme.base_tokens(custom.glass_opacity);
+        let tile = row![
             container(Space::new())
                 .width(Length::Fixed(12.0))
                 .height(Length::Fixed(12.0))
@@ -80,37 +185,165 @@ pub fn settings_view<'a>(
                     ..Default::default()
                 }),
             txt(theme.display_name()).size(12),
-            space::horizontal(),
         ]
-        .spacing(6)
+        .spacing(7)
         .align_y(Alignment::Center);
 
-        if theme.is_pro() {
-            tile_header = tile_header.push(badge(tr(lang, Key::ProTier), tokens.warning));
-        }
-
-        let mut btn = button(tile_header)
-            .width(Length::Fill)
-            .padding(Padding::from([9, 10]))
-            .style(if selected {
-                primary_btn(tokens)
-            } else {
-                secondary_btn(tokens)
-            });
-        if allowed {
-            btn = btn.on_press(Message::SetTheme(theme));
-        }
-
-        if idx < 3 {
-            row1 = row1.push(btn);
-        } else {
-            row2 = row2.push(btn);
-        }
+        theme_row = theme_row.push(
+            button(tile)
+                .on_press(Message::SetTheme(theme))
+                .width(Length::Fill)
+                .padding(Padding::from([9, 10]))
+                .style(if selected {
+                    primary_btn(tokens)
+                } else {
+                    secondary_btn(tokens)
+                }),
+        );
     }
 
-    let theme_section = column![t(lang, Key::Theme).size(14), row1, row2].spacing(8);
+    let theme_section = column![
+        row![
+            t(lang, Key::Theme).size(14),
+            space::horizontal(),
+            t(lang, Key::ProThemesComingSoon)
+                .size(11)
+                .color(tokens.text_muted),
+        ]
+        .align_y(Alignment::Center),
+        theme_row,
+    ]
+    .spacing(8);
 
-    // 3. Auto-Lock selector
+    // 4. Free Custom Colors studio
+    let mut swatches = row![].spacing(6).align_y(Alignment::Center);
+    for (label, hex_val) in ACCENT_SWATCHES {
+        let swatch_color = parse_hex_color(hex_val).unwrap_or(tokens.accent);
+        swatches = swatches.push(
+            button(
+                row![
+                    container(Space::new())
+                        .width(Length::Fixed(10.0))
+                        .height(Length::Fixed(10.0))
+                        .style(move |_| container::Style {
+                            background: Some(iced::Background::Color(swatch_color)),
+                            border: iced::Border {
+                                color: iced::Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    txt(label).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::CustomAccentChanged(hex_val.to_string()))
+            .padding(Padding::from([5, 8]))
+            .style(secondary_btn(tokens)),
+        );
+    }
+
+    let opacity_pct = (custom.glass_opacity * 100.0).round() as u32;
+    let opacity_row = column![
+        row![
+            t(lang, Key::GlassOpacity)
+                .size(12)
+                .color(tokens.text_muted),
+            space::horizontal(),
+            txt(format!("{opacity_pct}%"))
+                .size(12)
+                .color(tokens.text_muted),
+        ],
+        slider(
+            0.25_f32..=0.95_f32,
+            custom.glass_opacity,
+            Message::GlassOpacityChanged,
+        )
+        .step(0.01_f32),
+    ]
+    .spacing(6);
+
+    let custom_section = column![
+        row![
+            t(lang, Key::CustomColors).size(14),
+            space::horizontal(),
+            button(t(lang, Key::ResetColors).size(11))
+                .on_press(Message::ResetCustomColors)
+                .padding(Padding::from([5, 10]))
+                .style(secondary_btn(tokens)),
+        ]
+        .align_y(Alignment::Center),
+        swatches,
+        row![
+            column![
+                t(lang, Key::ColorAccent).size(11).color(tokens.text_muted),
+                input("#5EA2FF", &custom.accent_hex, lang)
+                    .on_input(Message::CustomAccentChanged)
+                    .padding(7)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                t(lang, Key::ColorBg).size(11).color(tokens.text_muted),
+                input("#090B10", &custom.bg_hex, lang)
+                    .on_input(Message::CustomBgChanged)
+                    .padding(7)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(10),
+        row![
+            column![
+                t(lang, Key::ColorSurface).size(11).color(tokens.text_muted),
+                input("#151921", &custom.surface_hex, lang)
+                    .on_input(Message::CustomSurfaceChanged)
+                    .padding(7)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                t(lang, Key::ColorText).size(11).color(tokens.text_muted),
+                input("#ECF0F7", &custom.text_hex, lang)
+                    .on_input(Message::CustomTextChanged)
+                    .padding(7)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(10),
+        opacity_row,
+    ]
+    .spacing(10);
+
+    column![
+        lang_row,
+        hairline(tokens),
+        font_row,
+        hairline(tokens),
+        theme_section,
+        hairline(tokens),
+        custom_section,
+    ]
+    .spacing(14)
+    .into()
+}
+
+fn security_tab<'a>(
+    lang: Lang,
+    auto_lock_secs: u64,
+    pw_current: &'a str,
+    pw_new: &'a str,
+    pw_confirm: &'a str,
+    pw_change_busy: bool,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
     let mut lock_row = row![].spacing(6);
     for (secs, label) in AUTO_LOCK_PRESETS {
         let active = auto_lock_secs == secs;
@@ -142,7 +375,6 @@ pub fn settings_view<'a>(
     ]
     .spacing(8);
 
-    // 4. Security -> Change Master Password
     let pw_btn = if pw_change_busy {
         button(t(lang, Key::UpdatingPassword).size(12))
             .padding(Padding::from([8, 14]))
@@ -188,7 +420,17 @@ pub fn settings_view<'a>(
     ]
     .spacing(9);
 
-    // 5. Offline Ed25519 License
+    column![autolock_section, hairline(tokens), change_pw_section]
+        .spacing(14)
+        .into()
+}
+
+fn license_tab<'a>(
+    lang: Lang,
+    license_status: &'a LicenseStatus,
+    license_input: &'a str,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
     let (status_badge_text, status_color) = match license_status {
         LicenseStatus::Active(_) => (tr(lang, Key::StatusActive), tokens.success),
         LicenseStatus::Expired(_) => (tr(lang, Key::StatusExpired), tokens.warning),
@@ -204,7 +446,7 @@ pub fn settings_view<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center)]
-    .spacing(9);
+    .spacing(10);
 
     match license_status {
         LicenseStatus::Active(claims) | LicenseStatus::Expired(claims) => {
@@ -241,7 +483,7 @@ pub fn settings_view<'a>(
                         txt(exp_str).size(13),
                     ],
                 ]
-                .spacing(5),
+                .spacing(6),
             );
         }
         LicenseStatus::Invalid(reason) => {
@@ -270,28 +512,5 @@ pub fn settings_view<'a>(
         .align_y(Alignment::Center),
     );
 
-    let content = column![
-        row![
-            icon(Icon::Settings, 18.0, tokens.accent),
-            t(lang, Key::TabSettings).size(20),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        hairline(tokens),
-        container(lang_section).padding(Padding::from([4, 0])),
-        hairline(tokens),
-        container(theme_section).padding(Padding::from([4, 0])),
-        hairline(tokens),
-        container(autolock_section).padding(Padding::from([4, 0])),
-        hairline(tokens),
-        container(change_pw_section).padding(Padding::from([4, 0])),
-        hairline(tokens),
-        container(lic_col).padding(Padding::from([4, 0])),
-    ]
-    .spacing(12);
-
-    scrollable(centered_sheet(content, 720.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    lic_col.into()
 }
