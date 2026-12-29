@@ -1,16 +1,13 @@
-use iced::widget::{
-    button, column, container, row, rule, scrollable, space, Space,
-};
+use iced::widget::{button, column, container, row, scrollable, space, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::license::{LicensePlan, LicenseStatus};
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    card_style, danger_btn, input_style, primary_btn, secondary_btn, surface_style, AppTheme,
-    ThemeTokens,
+    ghost_danger_btn, input_style, primary_btn, secondary_btn, AppTheme, ThemeTokens,
 };
-use crate::views::badge;
+use crate::views::{badge, centered_sheet, hairline};
 use crate::Message;
 
 const AUTO_LOCK_PRESETS: [(u64, &str); 6] = [
@@ -34,38 +31,32 @@ pub fn settings_view<'a>(
     pw_new: &'a str,
     pw_confirm: &'a str,
     pw_change_busy: bool,
-    is_dev_pro: bool,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    // 1. Language card
-    let lang_card = container(
-        row![
-            icon(Icon::Globe, 16.0, tokens.accent),
-            t(lang, Key::Language).size(15),
-            space::horizontal(),
-            button(txt("EN").size(12))
-                .on_press(Message::SetLang(Lang::En))
-                .padding(Padding::from([7, 14]))
-                .style(if lang == Lang::En {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-            button(txt("عربي").size(12))
-                .on_press(Message::SetLang(Lang::Ar))
-                .padding(Padding::from([7, 14]))
-                .style(if lang == Lang::Ar {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(card_style(tokens));
+    // 1. Language row
+    let lang_section = row![
+        icon(Icon::Globe, 15.0, tokens.text_muted),
+        t(lang, Key::Language).size(14),
+        space::horizontal(),
+        button(txt("EN").size(12))
+            .on_press(Message::SetLang(Lang::En))
+            .padding(Padding::from([6, 12]))
+            .style(if lang == Lang::En {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+        button(txt("عربي").size(12))
+            .on_press(Message::SetLang(Lang::Ar))
+            .padding(Padding::from([6, 12]))
+            .style(if lang == Lang::Ar {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
 
     // 2. Theme grid (2 rows x 3 columns)
     let mut row1 = row![].spacing(8);
@@ -77,8 +68,8 @@ pub fn settings_view<'a>(
 
         let mut tile_header = row![
             container(Space::new())
-                .width(Length::Fixed(14.0))
-                .height(Length::Fixed(14.0))
+                .width(Length::Fixed(12.0))
+                .height(Length::Fixed(12.0))
                 .style(move |_| container::Style {
                     background: Some(iced::Background::Color(preview.accent)),
                     border: iced::Border {
@@ -88,7 +79,7 @@ pub fn settings_view<'a>(
                     },
                     ..Default::default()
                 }),
-            txt(theme.display_name()).size(13),
+            txt(theme.display_name()).size(12),
             space::horizontal(),
         ]
         .spacing(6)
@@ -100,7 +91,7 @@ pub fn settings_view<'a>(
 
         let mut btn = button(tile_header)
             .width(Length::Fill)
-            .padding(Padding::from([10, 12]))
+            .padding(Padding::from([9, 10]))
             .style(if selected {
                 primary_btn(tokens)
             } else {
@@ -117,12 +108,7 @@ pub fn settings_view<'a>(
         }
     }
 
-    let theme_card = container(
-        column![t(lang, Key::Theme).size(15), row1, row2].spacing(10),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(card_style(tokens));
+    let theme_section = column![t(lang, Key::Theme).size(14), row1, row2].spacing(8);
 
     // 3. Auto-Lock selector
     let mut lock_row = row![].spacing(6);
@@ -136,7 +122,7 @@ pub fn settings_view<'a>(
         lock_row = lock_row.push(
             button(txt(text_label).size(12))
                 .on_press(Message::SetAutoLock(secs))
-                .padding(Padding::from([7, 12]))
+                .padding(Padding::from([6, 12]))
                 .style(if active {
                     primary_btn(tokens)
                 } else {
@@ -145,23 +131,64 @@ pub fn settings_view<'a>(
         );
     }
 
-    let autolock_card = container(
-        column![
-            row![
-                icon(Icon::Lock, 15.0, tokens.accent),
-                t(lang, Key::AutoLock).size(15),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            lock_row,
+    let autolock_section = column![
+        row![
+            icon(Icon::Lock, 15.0, tokens.text_muted),
+            t(lang, Key::AutoLock).size(14),
         ]
-        .spacing(10),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(card_style(tokens));
+        .spacing(8)
+        .align_y(Alignment::Center),
+        lock_row,
+    ]
+    .spacing(8);
 
-    // 4. Offline Ed25519 License card
+    // 4. Security -> Change Master Password
+    let pw_btn = if pw_change_busy {
+        button(t(lang, Key::UpdatingPassword).size(12))
+            .padding(Padding::from([8, 14]))
+            .style(primary_btn(tokens))
+    } else {
+        button(
+            row![
+                icon(Icon::Key, 13.0, tokens.accent_text),
+                t(lang, Key::UpdatePassword).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SubmitChangePassword)
+        .padding(Padding::from([8, 14]))
+        .style(primary_btn(tokens))
+    };
+
+    let change_pw_section = column![
+        row![
+            icon(Icon::Key, 15.0, tokens.text_muted),
+            t(lang, Key::ChangePassword).size(14),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        input(tr(lang, Key::CurrentPassword), pw_current, lang)
+            .on_input(Message::PwCurrentChanged)
+            .secure(true)
+            .padding(8)
+            .style(input_style(tokens)),
+        input(tr(lang, Key::NewPassword), pw_new, lang)
+            .on_input(Message::PwNewChanged)
+            .secure(true)
+            .padding(8)
+            .style(input_style(tokens)),
+        input(tr(lang, Key::ConfirmNewPassword), pw_confirm, lang)
+            .on_input(Message::PwConfirmChanged)
+            .on_submit(Message::SubmitChangePassword)
+            .secure(true)
+            .padding(8)
+            .style(input_style(tokens)),
+        row![space::horizontal(), pw_btn],
+    ]
+    .spacing(9);
+
+    // 5. Offline Ed25519 License
     let (status_badge_text, status_color) = match license_status {
         LicenseStatus::Active(_) => (tr(lang, Key::StatusActive), tokens.success),
         LicenseStatus::Expired(_) => (tr(lang, Key::StatusExpired), tokens.warning),
@@ -169,20 +196,15 @@ pub fn settings_view<'a>(
         LicenseStatus::Invalid(_) => (tr(lang, Key::StatusInvalid), tokens.danger),
     };
 
-    let mut lic_header = row![
-        icon(Icon::Shield, 16.0, tokens.accent),
-        t(lang, Key::License).size(15),
+    let mut lic_col = column![row![
+        icon(Icon::Shield, 15.0, tokens.text_muted),
+        t(lang, Key::License).size(14),
         space::horizontal(),
         badge(status_badge_text, status_color),
     ]
     .spacing(8)
-    .align_y(Alignment::Center);
-
-    if is_dev_pro {
-        lic_header = lic_header.push(badge(tr(lang, Key::DevProBadge), tokens.success));
-    }
-
-    let mut lic_col = column![lic_header].spacing(10);
+    .align_y(Alignment::Center)]
+    .spacing(9);
 
     match license_status {
         LicenseStatus::Active(claims) | LicenseStatus::Expired(claims) => {
@@ -196,35 +218,30 @@ pub fn settings_view<'a>(
                 None => tr(lang, Key::Lifetime).to_string(),
             };
             lic_col = lic_col.push(
-                container(
-                    column![
-                        row![
-                            t(lang, Key::LicensedTo)
-                                .size(12)
-                                .color(tokens.text_muted),
-                            space::horizontal(),
-                            txt(&claims.sub).size(13),
-                        ],
-                        row![
-                            t(lang, Key::PlanLabel)
-                                .size(12)
-                                .color(tokens.text_muted),
-                            space::horizontal(),
-                            txt(plan_str).size(13),
-                        ],
-                        row![
-                            t(lang, Key::ExpiresLabel)
-                                .size(12)
-                                .color(tokens.text_muted),
-                            space::horizontal(),
-                            txt(exp_str).size(13),
-                        ],
-                    ]
-                    .spacing(6),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(surface_style(tokens)),
+                column![
+                    row![
+                        t(lang, Key::LicensedTo)
+                            .size(12)
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        txt(&claims.sub).size(13),
+                    ],
+                    row![
+                        t(lang, Key::PlanLabel)
+                            .size(12)
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        txt(plan_str).size(13),
+                    ],
+                    row![
+                        t(lang, Key::ExpiresLabel)
+                            .size(12)
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        txt(exp_str).size(13),
+                    ],
+                ]
+                .spacing(5),
             );
         }
         LicenseStatus::Invalid(reason) => {
@@ -242,72 +259,16 @@ pub fn settings_view<'a>(
                 .width(Length::Fill),
             button(t(lang, Key::Activate).size(12))
                 .on_press(Message::ActivateLicense)
-                .padding(Padding::from([8, 14]))
+                .padding(Padding::from([8, 12]))
                 .style(primary_btn(tokens)),
             button(t(lang, Key::Remove).size(12))
                 .on_press(Message::RemoveLicense)
-                .padding(Padding::from([8, 12]))
-                .style(danger_btn(tokens)),
+                .padding(Padding::from([8, 10]))
+                .style(ghost_danger_btn(tokens)),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
     );
-
-    let license_card = container(lic_col)
-        .padding(14)
-        .width(Length::Fill)
-        .style(card_style(tokens));
-
-    // 5. Security -> Change Master Password card
-    let pw_btn = if pw_change_busy {
-        button(t(lang, Key::UpdatingPassword).size(13))
-            .padding(Padding::from([9, 16]))
-            .style(primary_btn(tokens))
-    } else {
-        button(
-            row![
-                icon(Icon::Key, 14.0, tokens.accent_text),
-                t(lang, Key::UpdatePassword).size(13),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::SubmitChangePassword)
-        .padding(Padding::from([9, 16]))
-        .style(primary_btn(tokens))
-    };
-
-    let change_pw_card = container(
-        column![
-            row![
-                icon(Icon::Key, 16.0, tokens.accent),
-                t(lang, Key::ChangePassword).size(15),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            input(tr(lang, Key::CurrentPassword), pw_current, lang)
-                .on_input(Message::PwCurrentChanged)
-                .secure(true)
-                .padding(8)
-                .style(input_style(tokens)),
-            input(tr(lang, Key::NewPassword), pw_new, lang)
-                .on_input(Message::PwNewChanged)
-                .secure(true)
-                .padding(8)
-                .style(input_style(tokens)),
-            input(tr(lang, Key::ConfirmNewPassword), pw_confirm, lang)
-                .on_input(Message::PwConfirmChanged)
-                .on_submit(Message::SubmitChangePassword)
-                .secure(true)
-                .padding(8)
-                .style(input_style(tokens)),
-            row![space::horizontal(), pw_btn],
-        ]
-        .spacing(10),
-    )
-    .padding(14)
-    .width(Length::Fill)
-    .style(card_style(tokens));
 
     let content = column![
         row![
@@ -316,14 +277,21 @@ pub fn settings_view<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        rule::horizontal(1),
-        lang_card,
-        theme_card,
-        autolock_card,
-        change_pw_card,
-        license_card,
+        hairline(tokens),
+        container(lang_section).padding(Padding::from([4, 0])),
+        hairline(tokens),
+        container(theme_section).padding(Padding::from([4, 0])),
+        hairline(tokens),
+        container(autolock_section).padding(Padding::from([4, 0])),
+        hairline(tokens),
+        container(change_pw_section).padding(Padding::from([4, 0])),
+        hairline(tokens),
+        container(lic_col).padding(Padding::from([4, 0])),
     ]
     .spacing(12);
 
-    scrollable(content).height(Length::Fill).into()
+    scrollable(centered_sheet(content, 720.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

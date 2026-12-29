@@ -36,7 +36,6 @@ impl Lang {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     AppName,
-    OfflineBadge,
     // Nav tabs
     TabLogins,
     TabTotp,
@@ -63,6 +62,7 @@ pub enum Key {
     ErrEmptyPassword,
     ErrPasswordMismatch,
     ErrInvalidPassword,
+    ErrVaultAlreadyExists,
     ErrAutoLocked,
     // Logins & Editor
     SearchPlaceholder,
@@ -115,6 +115,7 @@ pub enum Key {
     GranularSync,
     Exporting,
     TargetFolder,
+    ExportBackupPassword,
     BackupFile,
     BackupPassword,
     OverwriteConflicts,
@@ -147,9 +148,7 @@ pub enum Key {
     Theme,
     AutoLock,
     License,
-    FreeTier,
     ProTier,
-    DevProBadge,
     LicensedTo,
     PlanLabel,
     ExpiresLabel,
@@ -187,7 +186,6 @@ impl Key {
     #[cfg(test)]
     pub const ALL: &'static [Key] = &[
         Key::AppName,
-        Key::OfflineBadge,
         Key::TabLogins,
         Key::TabTotp,
         Key::TabAudit,
@@ -212,6 +210,7 @@ impl Key {
         Key::ErrEmptyPassword,
         Key::ErrPasswordMismatch,
         Key::ErrInvalidPassword,
+        Key::ErrVaultAlreadyExists,
         Key::ErrAutoLocked,
         Key::SearchPlaceholder,
         Key::AllSections,
@@ -260,6 +259,7 @@ impl Key {
         Key::GranularSync,
         Key::Exporting,
         Key::TargetFolder,
+        Key::ExportBackupPassword,
         Key::BackupFile,
         Key::BackupPassword,
         Key::OverwriteConflicts,
@@ -289,9 +289,7 @@ impl Key {
         Key::Theme,
         Key::AutoLock,
         Key::License,
-        Key::FreeTier,
         Key::ProTier,
-        Key::DevProBadge,
         Key::LicensedTo,
         Key::PlanLabel,
         Key::ExpiresLabel,
@@ -328,8 +326,6 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
     match (lang, key) {
         (Lang::En, Key::AppName) => "NorythmPasswd",
         (Lang::Ar, Key::AppName) => "NorythmPasswd",
-        (Lang::En, Key::OfflineBadge) => "NPV3 Offline",
-        (Lang::Ar, Key::OfflineBadge) => "NPV3 محلي",
 
         (Lang::En, Key::TabLogins) => "Logins",
         (Lang::Ar, Key::TabLogins) => "الحسابات",
@@ -380,6 +376,12 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::ErrPasswordMismatch) => "كلمتا المرور غير متطابقتين",
         (Lang::En, Key::ErrInvalidPassword) => "Invalid password or vault",
         (Lang::Ar, Key::ErrInvalidPassword) => "كلمة المرور خاطئة أو الملف تالف",
+        (Lang::En, Key::ErrVaultAlreadyExists) => {
+            "A vault already exists at this path. Choose a new file name or switch to Open."
+        }
+        (Lang::Ar, Key::ErrVaultAlreadyExists) => {
+            "توجد خزنة بالفعل في هذا المسار. اختر اسماً جديداً أو انتقل إلى فتح خزنة."
+        }
         (Lang::En, Key::ErrAutoLocked) => "Locked due to inactivity",
         (Lang::Ar, Key::ErrAutoLocked) => "تم القفل تلقائياً بعد الخمول",
 
@@ -480,6 +482,12 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::Exporting) => "جارٍ التصدير...",
         (Lang::En, Key::TargetFolder) => "Target Folder",
         (Lang::Ar, Key::TargetFolder) => "مجلد الحفظ",
+        (Lang::En, Key::ExportBackupPassword) => {
+            "Backup Password (leave empty to use vault password)"
+        }
+        (Lang::Ar, Key::ExportBackupPassword) => {
+            "كلمة مرور النسخة (اتركها فارغة لاستخدام كلمة مرور الخزنة)"
+        }
         (Lang::En, Key::BackupFile) => "Backup File (.npbak)",
         (Lang::Ar, Key::BackupFile) => "ملف النسخة (.npbak)",
         (Lang::En, Key::BackupPassword) => "Backup Password",
@@ -541,12 +549,8 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::AutoLock) => "القفل التلقائي",
         (Lang::En, Key::License) => "Offline Pro License",
         (Lang::Ar, Key::License) => "ترخيص Pro المحلي",
-        (Lang::En, Key::FreeTier) => "FREE",
-        (Lang::Ar, Key::FreeTier) => "مجاني",
         (Lang::En, Key::ProTier) => "PRO",
         (Lang::Ar, Key::ProTier) => "PRO",
-        (Lang::En, Key::DevProBadge) => "DEV-PRO",
-        (Lang::Ar, Key::DevProBadge) => "DEV-PRO",
         (Lang::En, Key::LicensedTo) => "Licensed to",
         (Lang::Ar, Key::LicensedTo) => "مرخّص لـ",
         (Lang::En, Key::PlanLabel) => "Plan",

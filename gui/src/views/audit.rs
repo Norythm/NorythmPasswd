@@ -1,15 +1,13 @@
-use iced::widget::{
-    button, column, container, progress_bar, row, rule, scrollable, space,
-};
+use iced::widget::{button, column, container, progress_bar, row, scrollable, space, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::audit::{AuditReport, BreachedEntry};
 
-use crate::i18n::{t, tr, txt, txt_lang, Key, Lang};
+use crate::i18n::{t, tr, txt, txt_block, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    card_style, primary_btn, progress_style, secondary_btn, surface_style, ThemeTokens,
+    ghost_btn, primary_btn, progress_style, secondary_btn, subtle_tile_style, ThemeTokens,
 };
-use crate::views::badge;
+use crate::views::{badge, centered_sheet, hairline};
 use crate::Message;
 
 #[allow(clippy::too_many_arguments)]
@@ -24,7 +22,7 @@ pub fn audit_view<'a>(
 ) -> Element<'a, Message> {
     let Some(report) = report else {
         return container(t(lang, Key::NoMatches).color(tokens.text_muted))
-            .padding(16)
+            .padding(24)
             .into();
     };
 
@@ -40,7 +38,7 @@ pub fn audit_view<'a>(
         row![
             badge(tr(lang, Key::ProRequired), tokens.warning),
             button(t(lang, Key::RunHibp).size(12))
-                .padding(Padding::from([8, 12]))
+                .padding(Padding::from([7, 12]))
                 .style(secondary_btn(tokens)),
         ]
         .spacing(6)
@@ -48,57 +46,64 @@ pub fn audit_view<'a>(
         .into()
     } else if hibp_running {
         button(t(lang, Key::ScanningHibp).size(12))
-            .padding(Padding::from([8, 14]))
+            .padding(Padding::from([7, 12]))
             .style(secondary_btn(tokens))
             .into()
     } else {
         button(
             row![
-                icon(Icon::Shield, 14.0, tokens.accent_text),
+                icon(Icon::Shield, 13.0, tokens.accent_text),
                 t(lang, Key::RunHibp).size(12),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
         .on_press(Message::RunHibpCheck)
-        .padding(Padding::from([8, 14]))
+        .padding(Padding::from([7, 12]))
         .style(primary_btn(tokens))
         .into()
     };
 
-    let header_card = container(
-        column![
-            row![
-                column![
-                    t(lang, Key::HealthScore)
-                        .size(11)
-                        .color(tokens.text_muted),
-                    txt(format!("{}/100", report.score))
-                        .size(34)
-                        .color(score_color),
-                ]
-                .spacing(2),
-                space::horizontal(),
-                button(t(lang, Key::Refresh).size(12))
-                    .on_press(Message::RefreshAudit)
-                    .padding(Padding::from([8, 12]))
-                    .style(secondary_btn(tokens)),
-                hibp_btn,
+    let header = column![
+        row![
+            icon(Icon::Shield, 18.0, tokens.accent),
+            t(lang, Key::TabAudit).size(20),
+            space::horizontal(),
+            button(t(lang, Key::Refresh).size(12))
+                .on_press(Message::RefreshAudit)
+                .padding(Padding::from([7, 10]))
+                .style(ghost_btn(tokens)),
+            hibp_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(tokens),
+        row![
+            column![
+                t(lang, Key::HealthScore)
+                    .size(11)
+                    .color(tokens.text_muted),
+                txt(format!("{}/100", report.score))
+                    .size(32)
+                    .color(score_color),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            .spacing(2),
+            Space::new().width(16),
             progress_bar(0.0..=100.0, report.score as f32)
-                .girth(6.0)
+                .girth(5.0)
                 .style(progress_style(tokens, score_color)),
         ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(card_style(tokens));
+        .align_y(Alignment::Center),
+    ]
+    .spacing(12);
 
     let summary_row = row![
-        metric_tile(tr(lang, Key::Weak), report.weak_entries.len(), tokens.danger, tokens),
+        metric_tile(
+            tr(lang, Key::Weak),
+            report.weak_entries.len(),
+            tokens.danger,
+            tokens
+        ),
         metric_tile(
             tr(lang, Key::Reused),
             report.reused_groups.len(),
@@ -121,7 +126,7 @@ pub fn audit_view<'a>(
     .spacing(10);
 
     let mut weak_col = column![row![
-        t(lang, Key::Weak).size(14),
+        t(lang, Key::Weak).size(13),
         space::horizontal(),
         badge(report.weak_entries.len().to_string(), tokens.danger),
     ]
@@ -135,7 +140,9 @@ pub fn audit_view<'a>(
                 row![
                     txt_lang(&w.platform, lang).size(13),
                     space::horizontal(),
-                    badge(format!("{} · {:.0}b", w.tier, w.entropy_bits), tokens.danger),
+                    txt(format!("{} · {:.0}b", w.tier, w.entropy_bits))
+                        .size(11)
+                        .color(tokens.danger),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -143,7 +150,7 @@ pub fn audit_view<'a>(
     }
 
     let mut reused_col = column![row![
-        t(lang, Key::Reused).size(14),
+        t(lang, Key::Reused).size(13),
         space::horizontal(),
         badge(report.reused_groups.len().to_string(), tokens.warning),
     ]
@@ -162,7 +169,7 @@ pub fn audit_view<'a>(
     }
 
     let mut stale_col = column![row![
-        t(lang, Key::Stale).size(14),
+        t(lang, Key::Stale).size(13),
         space::horizontal(),
         badge(report.stale_entries.len().to_string(), tokens.warning),
     ]
@@ -176,7 +183,9 @@ pub fn audit_view<'a>(
                 row![
                     txt_lang(&s.platform, lang).size(13),
                     space::horizontal(),
-                    badge(format!("{}d", s.age_days), tokens.warning),
+                    txt(format!("{}d", s.age_days))
+                        .size(11)
+                        .color(tokens.warning),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -184,7 +193,7 @@ pub fn audit_view<'a>(
     }
 
     let mut totp_col = column![row![
-        t(lang, Key::No2fa).size(14),
+        t(lang, Key::No2fa).size(13),
         space::horizontal(),
         badge(report.missing_totp.len().to_string(), tokens.accent),
     ]
@@ -201,44 +210,26 @@ pub fn audit_view<'a>(
     }
 
     let mut content = column![
-        row![
-            icon(Icon::Shield, 18.0, tokens.accent),
-            t(lang, Key::TabAudit).size(20),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        rule::horizontal(1),
-        header_card,
+        header,
         summary_row,
-        container(weak_col)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
-        container(reused_col)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
-        container(stale_col)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
-        container(totp_col)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
+        hairline(tokens),
+        container(weak_col).padding(Padding::from([6, 0])).width(Length::Fill),
+        hairline(tokens),
+        container(reused_col).padding(Padding::from([6, 0])).width(Length::Fill),
+        hairline(tokens),
+        container(stale_col).padding(Padding::from([6, 0])).width(Length::Fill),
+        hairline(tokens),
+        container(totp_col).padding(Padding::from([6, 0])).width(Length::Fill),
     ]
     .spacing(10);
 
     if let Some(err) = hibp_error {
-        content = content.push(
-            container(txt_lang(err, lang).size(13).color(tokens.danger))
-                .padding(12)
-                .width(Length::Fill)
-                .style(card_style(tokens)),
-        );
+        content = content
+            .push(hairline(tokens))
+            .push(txt_block(err, lang).size(12).color(tokens.danger));
     } else if let Some(breached) = hibp_results {
         let mut hibp_col = column![row![
-            t(lang, Key::Breached).size(14),
+            t(lang, Key::Breached).size(13),
             space::horizontal(),
             badge(
                 breached.len().to_string(),
@@ -259,21 +250,25 @@ pub fn audit_view<'a>(
                     row![
                         txt_lang(&b.platform, lang).size(13),
                         space::horizontal(),
-                        badge(format!("{}x", b.breach_count), tokens.danger),
+                        txt(format!("{}x", b.breach_count))
+                            .size(11)
+                            .color(tokens.danger),
                     ]
                     .align_y(Alignment::Center),
                 );
             }
         }
-        content = content.push(
+        content = content.push(hairline(tokens)).push(
             container(hibp_col)
-                .padding(14)
-                .width(Length::Fill)
-                .style(card_style(tokens)),
+                .padding(Padding::from([6, 0]))
+                .width(Length::Fill),
         );
     }
 
-    scrollable(content).height(Length::Fill).into()
+    scrollable(centered_sheet(content, 760.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn metric_tile<'a>(
@@ -285,16 +280,16 @@ fn metric_tile<'a>(
     container(
         column![
             txt(label.to_string()).size(11).color(tokens.text_muted),
-            txt(count.to_string()).size(22).color(if count == 0 {
+            txt(count.to_string()).size(20).color(if count == 0 {
                 tokens.success
             } else {
                 color
             }),
         ]
-        .spacing(4),
+        .spacing(3),
     )
-    .padding(12)
+    .padding(Padding::from([10, 12]))
     .width(Length::Fill)
-    .style(surface_style(tokens))
+    .style(subtle_tile_style(tokens))
     .into()
 }

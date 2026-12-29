@@ -313,6 +313,39 @@ pub async fn export_all_granular_backups(
     Ok(written)
 }
 
+pub async fn export_encrypted_backup_with_password(
+    target_dir: &Path,
+    payload: &VaultPayload,
+    scope: BackupScope,
+    backup_password: &str,
+) -> Result<PathBuf, VaultError> {
+    if backup_password.is_empty() {
+        return Err(VaultError::WeakPassword(
+            "backup password cannot be empty".to_string(),
+        ));
+    }
+    let salt = crypto::generate_salt();
+    let params = Argon2Params::default();
+    let key = crypto::derive_key_argon2id_with_params(backup_password.as_bytes(), &salt, params)?;
+    export_encrypted_backup(target_dir, payload, scope, &key, salt, params).await
+}
+
+pub async fn export_all_granular_backups_with_password(
+    target_dir: &Path,
+    payload: &VaultPayload,
+    backup_password: &str,
+) -> Result<Vec<PathBuf>, VaultError> {
+    if backup_password.is_empty() {
+        return Err(VaultError::WeakPassword(
+            "backup password cannot be empty".to_string(),
+        ));
+    }
+    let salt = crypto::generate_salt();
+    let params = Argon2Params::default();
+    let key = crypto::derive_key_argon2id_with_params(backup_password.as_bytes(), &salt, params)?;
+    export_all_granular_backups(target_dir, payload, &key, salt, params).await
+}
+
 pub async fn restore_encrypted_backup(
     file_path: &Path,
     password: &str,
@@ -648,6 +681,47 @@ mod tests {
         let codes_stats = merge_backup_into_vault(&mut codes_target, env_codes, false);
         assert_eq!(codes_stats.backup_codes_added, 2);
         assert_eq!(codes_target.backups["GitHub"].len(), 2);
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn export_with_separate_backup_password_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("mp-backup-sep-pw-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+
+        let payload = sample_payload();
+        let vault_pw = "vault-master-password";
+        let custom_pw = "separate-backup-passphrase";
+
+        let path = export_encrypted_backup_with_password(
+            &dir,
+            &payload,
+            BackupScope::FullVault,
+            custom_pw,
+        )
+        .await
+        .expect("export with separate password");
+        assert!(path.exists());
+
+        // Vault password must NOT decrypt backup encrypted with separate password
+        assert!(restore_encrypted_backup(&path, vault_pw).await.is_err());
+
+        // Separate backup password decrypts cleanly
+        let env = restore_encrypted_backup(&path, custom_pw)
+            .await
+            .expect("restore with separate password");
+        assert_eq!(env.scope, BackupScope::FullVault);
+
+        let all_dir = dir.join("granular");
+        let files = export_all_granular_backups_with_password(&all_dir, &payload, custom_pw)
+            .await
+            .expect("granular with separate password");
+        assert_eq!(files.len(), 6);
+        let env_totp = restore_encrypted_backup(&all_dir.join("2fa/totp_secrets.npbak"), custom_pw)
+            .await
+            .expect("restore totp with separate password");
+        assert_eq!(env_totp.scope, BackupScope::TotpSecrets);
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }

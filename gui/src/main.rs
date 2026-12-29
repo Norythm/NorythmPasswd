@@ -10,17 +10,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iced::widget::{button, column, container, row, rule, space};
-use iced::{Alignment, Element, Length, Padding, Subscription, Task, Theme};
+use iced::widget::{button, column, container, row, space, Space};
+use iced::{Alignment, Color, Element, Length, Padding, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
-use masterpasswd_core::crypto::{self, Argon2Params};
 use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
 use masterpasswd_core::vault::{
-    self, LoadedVault, SafeFileMeta, VaultEntry, VaultPayload, Wallet, WalletField,
+    self, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet, WalletField,
 };
 use zeroize::Zeroize;
 
@@ -28,10 +27,10 @@ use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::paths::AppConfig;
 use crate::theme::{
-    card_style, danger_btn, input_style, nav_btn, primary_btn, secondary_btn, sidebar_style,
-    toast_style, AppTheme,
+    accent_bar_style, ghost_danger_btn, input_style, nav_rail_btn, primary_btn, rail_style,
+    secondary_btn, sheet_style, toast_style, AppTheme,
 };
-use crate::views::badge;
+use crate::views::{hairline, v_hairline};
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 4;
@@ -232,6 +231,7 @@ pub enum Message {
 
     // Backups & Restore
     BackupDirChanged(String),
+    ExportBackupPasswordChanged(String),
     PickBackupDir,
     BackupDirPicked(Option<PathBuf>),
     RunFullBackup,
@@ -323,6 +323,7 @@ struct App {
 
     // Backups
     backup_dir_input: String,
+    export_backup_password: String,
     last_exported_backups: Vec<PathBuf>,
     backup_busy: bool,
     restore_file_input: String,
@@ -407,6 +408,7 @@ impl App {
             hibp_error: None,
 
             backup_dir_input: default_backup_dir.to_string_lossy().to_string(),
+            export_backup_password: String::new(),
             last_exported_backups: Vec::new(),
             backup_busy: false,
             restore_file_input: String::new(),
@@ -502,6 +504,7 @@ impl App {
         self.app_state.lock();
         self.master_password.zeroize();
         self.confirm_password.zeroize();
+        self.export_backup_password.zeroize();
         self.restore_password.zeroize();
         self.backup_codes_input.zeroize();
         self.pw_current.zeroize();
@@ -615,7 +618,6 @@ impl App {
             }
 
             Message::VaultPathChanged(path) => {
-                self.create_mode = !PathBuf::from(path.trim()).exists();
                 self.vault_path_input = path;
                 self.unlock_error = None;
                 Task::none()
@@ -647,7 +649,9 @@ impl App {
             ),
 
             Message::VaultPathPicked(Some(path)) => {
-                self.create_mode = !path.exists();
+                if !self.create_mode {
+                    self.create_mode = !path.exists();
+                }
                 self.vault_path_input = path.to_string_lossy().to_string();
                 if let Some(parent) = path.parent() {
                     self.backup_dir_input = parent
@@ -694,7 +698,14 @@ impl App {
                 }
 
                 let vault_path = PathBuf::from(&path_str);
-                let is_create = self.create_mode || !vault_path.exists();
+                let is_create = self.create_mode;
+
+                if is_create && vault_path.exists() {
+                    self.unlock_error =
+                        Some(tr(self.lang, Key::ErrVaultAlreadyExists).to_string());
+                    return Task::none();
+                }
+
                 if is_create && self.master_password != self.confirm_password {
                     self.unlock_error = Some(tr(self.lang, Key::ErrPasswordMismatch).to_string());
                     return Task::none();
@@ -705,33 +716,20 @@ impl App {
                 self.unlock_busy = true;
                 self.unlock_error = None;
                 let invalid_msg = tr(self.lang, Key::ErrInvalidPassword).to_string();
+                let exists_msg = tr(self.lang, Key::ErrVaultAlreadyExists).to_string();
 
                 Task::perform(
                     async move {
                         let res = if is_create {
-                            let salt = crypto::generate_salt();
-                            let params = Argon2Params::default();
-                            let key = crypto::derive_key_argon2id_with_params(
-                                password.as_bytes(),
-                                &salt,
-                                params,
-                            )
-                            .map_err(|e| e.to_string())?;
-                            let payload = VaultPayload::default();
-                            vault::save_vault(&vault_path, key.as_ref(), salt, params, &payload)
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            Ok((
-                                vault_path,
-                                Arc::new(Mutex::new(Some(LoadedVault {
-                                    payload,
-                                    key,
-                                    salt,
-                                    params,
-                                    upgraded: false,
-                                }))),
-                                true,
-                            ))
+                            match vault::create_new_vault(&vault_path, &password).await {
+                                Ok(loaded) => Ok((
+                                    vault_path,
+                                    Arc::new(Mutex::new(Some(loaded))),
+                                    true,
+                                )),
+                                Err(VaultError::AlreadyExists(_)) => Err(exists_msg),
+                                Err(e) => Err(e.to_string()),
+                            }
                         } else {
                             let legacy_salt = paths::read_legacy_salt_for_vault(&vault_path);
                             let mut loaded = vault::load_vault_with_password(
@@ -1114,6 +1112,11 @@ impl App {
 
             Message::BackupDirChanged(d) => {
                 self.backup_dir_input = d;
+                Task::none()
+            }
+
+            Message::ExportBackupPasswordChanged(p) => {
+                self.export_backup_password = p;
                 Task::none()
             }
 
@@ -1798,11 +1801,32 @@ impl App {
         };
         let params = self.app_state.argon2_params().unwrap_or_default();
         let target_dir = PathBuf::from(dir_str);
+        let mut custom_pw = std::mem::take(&mut self.export_backup_password);
 
         self.backup_busy = true;
         Task::perform(
             async move {
-                if granular {
+                let res = if !custom_pw.is_empty() {
+                    if granular {
+                        backup::export_all_granular_backups_with_password(
+                            &target_dir,
+                            &payload,
+                            &custom_pw,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    } else {
+                        let p = backup::export_encrypted_backup_with_password(
+                            &target_dir,
+                            &payload,
+                            BackupScope::FullVault,
+                            &custom_pw,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        Ok(vec![p])
+                    }
+                } else if granular {
                     backup::export_all_granular_backups(&target_dir, &payload, &key, salt, params)
                         .await
                         .map_err(|e| e.to_string())
@@ -1818,7 +1842,9 @@ impl App {
                     .await
                     .map_err(|e| e.to_string())?;
                     Ok(vec![p])
-                }
+                };
+                custom_pw.zeroize();
+                res
             },
             Message::BackupCompleted,
         )
@@ -1876,6 +1902,7 @@ impl App {
             ),
             NavTab::Backups => views::backups::backups_view(
                 &self.backup_dir_input,
+                &self.export_backup_password,
                 &self.last_exported_backups,
                 self.backup_busy,
                 self.is_pro_enabled(ProFeature::GranularBackups),
@@ -1929,31 +1956,34 @@ impl App {
                 &self.pw_new,
                 &self.pw_confirm,
                 self.pw_change_busy,
-                cfg!(feature = "dev-pro"),
                 tokens,
             ),
         };
 
-        let mut workspace = column![].spacing(10).padding(14).height(Length::Fill);
+        let mut workspace = column![].height(Length::Fill);
         if let Some((ref msg, is_err, _)) = self.toast {
             workspace = workspace.push(
-                row![
-                    space::horizontal(),
-                    container(txt(msg).size(12).color(if is_err {
-                        tokens.danger
-                    } else {
-                        tokens.success
-                    }))
-                    .padding(Padding::from([6, 12]))
-                    .style(toast_style(tokens, is_err)),
-                ]
-                .width(Length::Fill),
+                container(
+                    row![
+                        space::horizontal(),
+                        container(txt(msg).size(12).color(if is_err {
+                            tokens.danger
+                        } else {
+                            tokens.success
+                        }))
+                        .padding(Padding::from([5, 12]))
+                        .style(toast_style(tokens, is_err)),
+                    ]
+                    .width(Length::Fill),
+                )
+                .padding(Padding::from([8, 16])),
             );
         }
         workspace = workspace.push(main_content);
 
         row![
             sidebar,
+            v_hairline(tokens),
             container(workspace).width(Length::Fill).height(Length::Fill)
         ]
         .height(Length::Fill)
@@ -1971,36 +2001,43 @@ impl App {
             (NavTab::Settings, Icon::Settings, Key::TabSettings),
         ];
 
-        let tier_badge = if cfg!(feature = "dev-pro") {
-            badge(tr(self.lang, Key::DevProBadge), tokens.success)
-        } else if self.is_pro_enabled(ProFeature::Themes) {
-            badge(tr(self.lang, Key::ProTier), tokens.success)
-        } else {
-            badge(tr(self.lang, Key::FreeTier), tokens.text_muted)
-        };
-
         let mut nav = column![
-            row![
-                icon(Icon::Lock, 17.0, tokens.accent),
-                txt(tr(self.lang, Key::AppName)).size(16),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            row![
-                badge(tr(self.lang, Key::OfflineBadge), tokens.accent),
-                tier_badge,
-            ]
-            .spacing(6),
-            rule::horizontal(1),
+            container(
+                row![
+                    icon(Icon::Lock, 16.0, tokens.accent),
+                    txt(tr(self.lang, Key::AppName)).size(15),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([6, 8])),
+            Space::new().height(4),
+            hairline(tokens),
+            Space::new().height(4),
         ]
-        .spacing(8);
+        .spacing(2);
 
         for (tab, ic, key) in tabs {
             let active = self.active_tab == tab;
-            let ic_color = if active { tokens.accent } else { tokens.text_muted };
+            let ic_color = if active {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            };
+            let bar_color = if active {
+                tokens.accent
+            } else {
+                Color::TRANSPARENT
+            };
+            let accent_bar = container(Space::new())
+                .width(Length::Fixed(2.0))
+                .height(Length::Fixed(18.0))
+                .style(accent_bar_style(bar_color));
+
             nav = nav.push(
                 button(
                     row![
+                        accent_bar,
                         icon(ic, 15.0, ic_color),
                         t(self.lang, key).size(13),
                     ]
@@ -2009,8 +2046,8 @@ impl App {
                 )
                 .on_press(Message::SelectTab(tab))
                 .width(Length::Fill)
-                .padding(Padding::from([9, 10]))
-                .style(nav_btn(tokens, active)),
+                .padding(Padding::from([8, 8]))
+                .style(nav_rail_btn(tokens, active)),
             );
         }
 
@@ -2032,8 +2069,10 @@ impl App {
         };
 
         let footer = column![
-            rule::horizontal(1),
-            txt(timer_text).size(11).color(tokens.text_muted),
+            hairline(tokens),
+            Space::new().height(4),
+            container(txt(timer_text).size(11).color(tokens.text_muted))
+                .padding(Padding::from([0, 8])),
             button(
                 row![
                     icon(Icon::Lock, 14.0, tokens.danger),
@@ -2044,24 +2083,23 @@ impl App {
             )
             .on_press(Message::LockVault)
             .width(Length::Fill)
-            .padding(Padding::from([9, 10]))
-            .style(danger_btn(tokens)),
+            .padding(Padding::from([8, 10]))
+            .style(ghost_danger_btn(tokens)),
         ]
-        .spacing(8);
+        .spacing(6);
 
         container(
             column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
         )
         .width(Length::Fixed(210.0))
         .height(Length::Fill)
-        .padding(12)
-        .style(sidebar_style(tokens))
+        .padding(10)
+        .style(rail_style(tokens))
         .into()
     }
 
     fn unlock_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
-        let vault_exists = PathBuf::from(self.vault_path_input.trim()).exists();
-        let is_create = self.create_mode || !vault_exists;
+        let is_create = self.create_mode;
 
         let action_key = if self.unlock_busy {
             if is_create {
@@ -2078,13 +2116,13 @@ impl App {
         let submit_btn = if self.unlock_busy {
             button(t(self.lang, action_key).size(14))
                 .width(Length::Fill)
-                .padding(Padding::from([11, 16]))
+                .padding(Padding::from([10, 16]))
                 .style(primary_btn(tokens))
         } else {
             button(t(self.lang, action_key).size(14))
                 .on_press(Message::SubmitUnlockOrCreate)
                 .width(Length::Fill)
-                .padding(Padding::from([11, 16]))
+                .padding(Padding::from([10, 16]))
                 .style(primary_btn(tokens))
         };
 
@@ -2113,8 +2151,8 @@ impl App {
         let mut card = column![
             row![
                 row![
-                    icon(Icon::Lock, 20.0, tokens.accent),
-                    txt(tr(self.lang, Key::AppName)).size(22),
+                    icon(Icon::Lock, 19.0, tokens.accent),
+                    txt(tr(self.lang, Key::AppName)).size(20),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -2122,12 +2160,11 @@ impl App {
                 lang_toggle,
             ]
             .align_y(Alignment::Center),
-            row![badge(tr(self.lang, Key::OfflineBadge), tokens.accent)],
-            rule::horizontal(1),
+            hairline(tokens),
             row![
                 button(t(self.lang, Key::OpenVault).size(12))
                     .on_press(Message::ToggleCreateMode(false))
-                    .padding(Padding::from([7, 14]))
+                    .padding(Padding::from([6, 14]))
                     .style(if !is_create {
                         primary_btn(tokens)
                     } else {
@@ -2135,7 +2172,7 @@ impl App {
                     }),
                 button(t(self.lang, Key::NewVault).size(12))
                     .on_press(Message::ToggleCreateMode(true))
-                    .padding(Padding::from([7, 14]))
+                    .padding(Padding::from([6, 14]))
                     .style(if is_create {
                         primary_btn(tokens)
                     } else {
@@ -2207,9 +2244,9 @@ impl App {
 
         container(
             container(card)
-                .width(Length::Fixed(480.0))
+                .width(Length::Fixed(460.0))
                 .padding(24)
-                .style(card_style(tokens)),
+                .style(sheet_style(tokens)),
         )
         .width(Length::Fill)
         .height(Length::Fill)

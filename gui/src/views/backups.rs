@@ -1,17 +1,18 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, row, rule, scrollable, text};
+use iced::widget::{button, checkbox, column, container, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
+use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
-use crate::theme::{card_style, input_style, primary_btn, secondary_btn, surface_style, ThemeTokens};
-use crate::views::badge;
+use crate::theme::{input_style, primary_btn, secondary_btn, ThemeTokens};
+use crate::views::{badge, centered_sheet, hairline};
 use crate::Message;
 
 #[allow(clippy::too_many_arguments)]
 pub fn backups_view<'a>(
     backup_dir: &'a str,
+    export_password: &'a str,
     last_exported: &'a [PathBuf],
     backup_busy: bool,
     granular_enabled: bool,
@@ -24,27 +25,27 @@ pub fn backups_view<'a>(
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let full_btn = if backup_busy {
-        button(t(lang, Key::Exporting).size(13))
-            .padding(Padding::from([9, 14]))
+        button(t(lang, Key::Exporting).size(12))
+            .padding(Padding::from([8, 14]))
             .style(secondary_btn(tokens))
     } else {
         button(
             row![
-                icon(Icon::Backup, 14.0, tokens.text),
-                t(lang, Key::FullBackup).size(13),
+                icon(Icon::Backup, 13.0, tokens.text),
+                t(lang, Key::FullBackup).size(12),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
         .on_press(Message::RunFullBackup)
-        .padding(Padding::from([9, 14]))
+        .padding(Padding::from([8, 14]))
         .style(secondary_btn(tokens))
     };
 
     let granular_btn: Element<'a, Message> = if !granular_enabled {
         row![
-            button(t(lang, Key::GranularSync).size(13))
-                .padding(Padding::from([9, 14]))
+            button(t(lang, Key::GranularSync).size(12))
+                .padding(Padding::from([8, 14]))
                 .style(secondary_btn(tokens)),
             badge(tr(lang, Key::ProRequired), tokens.warning),
         ]
@@ -52,27 +53,27 @@ pub fn backups_view<'a>(
         .align_y(Alignment::Center)
         .into()
     } else if backup_busy {
-        button(t(lang, Key::Exporting).size(13))
-            .padding(Padding::from([9, 14]))
+        button(t(lang, Key::Exporting).size(12))
+            .padding(Padding::from([8, 14]))
             .style(primary_btn(tokens))
             .into()
     } else {
         button(
             row![
-                icon(Icon::Backup, 14.0, tokens.accent_text),
-                t(lang, Key::GranularSync).size(13),
+                icon(Icon::Backup, 13.0, tokens.accent_text),
+                t(lang, Key::GranularSync).size(12),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
         )
         .on_press(Message::RunGranularBackup)
-        .padding(Padding::from([9, 14]))
+        .padding(Padding::from([8, 14]))
         .style(primary_btn(tokens))
         .into()
     };
 
-    let mut export_card = column![
-        t(lang, Key::TargetFolder).size(12).color(tokens.text_muted),
+    let mut export_section = column![
+        t(lang, Key::TargetFolder).size(11).color(tokens.text_muted),
         row![
             input(tr(lang, Key::TargetFolder), backup_dir, lang)
                 .on_input(Message::BackupDirChanged)
@@ -86,18 +87,26 @@ pub fn backups_view<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
+        t(lang, Key::ExportBackupPassword)
+            .size(11)
+            .color(tokens.text_muted),
+        input(tr(lang, Key::ExportBackupPassword), export_password, lang)
+            .on_input(Message::ExportBackupPasswordChanged)
+            .secure(true)
+            .padding(8)
+            .style(input_style(tokens)),
         row![full_btn, granular_btn]
-            .spacing(10)
+            .spacing(8)
             .align_y(Alignment::Center),
     ]
-    .spacing(10);
+    .spacing(9);
 
     if !last_exported.is_empty() {
         let mut files_col = column![badge(
             format!("{} {}", tr(lang, Key::ExportedFiles), last_exported.len()),
             tokens.success
         )]
-        .spacing(4);
+        .spacing(3);
         for p in last_exported {
             files_col = files_col.push(
                 txt(p.display().to_string())
@@ -105,27 +114,27 @@ pub fn backups_view<'a>(
                     .color(tokens.text_muted),
             );
         }
-        export_card = export_card.push(
+        export_section = export_section.push(
             container(files_col)
-                .padding(10)
-                .width(Length::Fill)
-                .style(surface_style(tokens)),
+                .padding(Padding::from([6, 0]))
+                .width(Length::Fill),
         );
     }
 
     let restore_btn = if restore_busy {
-        button(t(lang, Key::Restoring).size(13))
-            .padding(Padding::from([9, 14]))
+        button(t(lang, Key::Restoring).size(12))
+            .padding(Padding::from([8, 14]))
             .style(primary_btn(tokens))
     } else {
-        button(t(lang, Key::RestoreBackup).size(13))
+        button(t(lang, Key::RestoreBackup).size(12))
             .on_press(Message::RunRestoreBackup)
-            .padding(Padding::from([9, 14]))
+            .padding(Padding::from([8, 14]))
             .style(primary_btn(tokens))
     };
 
-    let mut restore_card = column![
-        t(lang, Key::BackupFile).size(12).color(tokens.text_muted),
+    let mut restore_section = column![
+        t(lang, Key::RestoreBackup).size(15),
+        t(lang, Key::BackupFile).size(11).color(tokens.text_muted),
         row![
             input(tr(lang, Key::BackupFile), restore_file, lang)
                 .on_input(Message::RestoreFileChanged)
@@ -139,6 +148,9 @@ pub fn backups_view<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
+        t(lang, Key::BackupPassword)
+            .size(11)
+            .color(tokens.text_muted),
         input(tr(lang, Key::BackupPassword), restore_password, lang)
             .on_input(Message::RestorePasswordChanged)
             .secure(true)
@@ -150,15 +162,10 @@ pub fn backups_view<'a>(
             .on_toggle(Message::RestoreOverwriteToggled),
         restore_btn,
     ]
-    .spacing(10);
+    .spacing(9);
 
     if let Some(summary) = restore_summary {
-        restore_card = restore_card.push(
-            container(txt_lang(summary, lang).size(12).color(tokens.accent))
-                .padding(10)
-                .width(Length::Fill)
-                .style(surface_style(tokens)),
-        );
+        restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
     }
 
     let content = column![
@@ -168,17 +175,16 @@ pub fn backups_view<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        rule::horizontal(1),
-        container(export_card)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
-        container(restore_card)
-            .padding(14)
-            .width(Length::Fill)
-            .style(card_style(tokens)),
+        hairline(tokens),
+        export_section,
+        Space::new().height(8),
+        hairline(tokens),
+        restore_section,
     ]
     .spacing(12);
 
-    scrollable(content).height(Length::Fill).into()
+    scrollable(centered_sheet(content, 720.0))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }

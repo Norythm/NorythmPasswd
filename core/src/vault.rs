@@ -224,6 +224,7 @@ pub enum VaultError {
     Json(serde_json::Error),
     WeakPassword(String),
     Safe(String),
+    AlreadyExists(PathBuf),
 }
 
 impl std::fmt::Display for VaultError {
@@ -234,6 +235,7 @@ impl std::fmt::Display for VaultError {
             Self::Json(e) => write!(f, "vault JSON error: {e}"),
             Self::WeakPassword(e) => write!(f, "weak password: {e}"),
             Self::Safe(e) => write!(f, "digital safe error: {e}"),
+            Self::AlreadyExists(p) => write!(f, "vault already exists at {}", p.display()),
         }
     }
 }
@@ -244,7 +246,7 @@ impl std::error::Error for VaultError {
             Self::Io(e) => Some(e),
             Self::Crypto(e) => Some(e),
             Self::Json(e) => Some(e),
-            Self::WeakPassword(_) | Self::Safe(_) => None,
+            Self::WeakPassword(_) | Self::Safe(_) | Self::AlreadyExists(_) => None,
         }
     }
 }
@@ -370,6 +372,32 @@ pub async fn save_vault(
 
     tokio::fs::rename(&tmp_path, path).await?;
     Ok(())
+}
+
+/// Create a brand-new NPV3 vault at `path`. Refuses to overwrite if a file already exists.
+pub async fn create_new_vault(path: &Path, password: &str) -> Result<LoadedVault, VaultError> {
+    if tokio::fs::try_exists(path).await? {
+        return Err(VaultError::AlreadyExists(path.to_path_buf()));
+    }
+    if password.is_empty() {
+        return Err(VaultError::WeakPassword(
+            "master password cannot be empty".to_string(),
+        ));
+    }
+
+    let salt = crypto::generate_salt();
+    let params = Argon2Params::default();
+    let key = crypto::derive_key_argon2id_with_params(password.as_bytes(), &salt, params)?;
+    let payload = VaultPayload::default();
+    save_vault(path, key.as_ref(), salt, params, &payload).await?;
+
+    Ok(LoadedVault {
+        payload,
+        key,
+        salt,
+        params,
+        upgraded: false,
+    })
 }
 
 pub type PasswordChangeResult = (
@@ -910,6 +938,30 @@ mod tests {
             .await
             .expect("new key reads safe file with matching SHA-256");
         assert_eq!(safe_after.as_slice(), doc_bytes);
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn create_new_vault_refuses_to_overwrite_existing_file() {
+        let dir = std::env::temp_dir().join(format!("mp-no-overwrite-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
+
+        let vault_path = dir.join("vault.enc");
+        let original = b"EXISTING-VAULT-BYTES-DO-NOT-TOUCH";
+        tokio::fs::write(&vault_path, original)
+            .await
+            .expect("seed existing file");
+
+        let err = create_new_vault(&vault_path, "SomeMasterPassword!1")
+            .await
+            .expect_err("must refuse overwrite");
+        assert!(matches!(err, VaultError::AlreadyExists(_)));
+        assert_eq!(
+            tokio::fs::read(&vault_path).await.expect("read"),
+            original
+        );
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
