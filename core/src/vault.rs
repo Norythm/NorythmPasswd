@@ -250,6 +250,38 @@ impl VaultPayload {
         Some(self.wallets.remove(idx))
     }
 
+    /// Move/merge any top-level backup codes bucket when a login entry is renamed.
+    pub fn rename_backup_codes_key(&mut self, old_service: &str, new_service: &str) {
+        let old_trimmed = old_service.trim();
+        let new_trimmed = new_service.trim();
+        if old_trimmed.is_empty()
+            || new_trimmed.is_empty()
+            || old_trimmed.eq_ignore_ascii_case(new_trimmed)
+        {
+            return;
+        }
+        let existing_key = if self.backups.contains_key(old_trimmed) {
+            Some(old_trimmed.to_string())
+        } else {
+            self.find_backup_codes_key(old_trimmed)
+        };
+        if let Some(old_key) = existing_key {
+            if !old_key.eq_ignore_ascii_case(new_trimmed) {
+                if let Some(codes) = self.backups.remove(&old_key) {
+                    if !codes.is_empty() {
+                        let dest = self.backups.entry(new_trimmed.to_string()).or_default();
+                        for code in codes {
+                            let t = code.trim();
+                            if !t.is_empty() && !dest.iter().any(|c| c == t) {
+                                dest.push(t.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Resolve a platform name to an existing key in `self.backups`:
     /// 1. Exact match
     /// 2. Case-insensitive + trimmed match
@@ -826,6 +858,33 @@ pub async fn load_vault_with_password(
     })
 }
 
+pub async fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        builder.mode(0o700);
+    }
+    builder.create(dir).await
+}
+
+pub fn ensure_private_dir_sync(dir: &Path) -> std::io::Result<()> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 fn unique_sibling_path(dest: &Path, suffix: &str) -> PathBuf {
     use rand::{rngs::OsRng, RngCore};
 
@@ -842,15 +901,21 @@ fn unique_sibling_path(dest: &Path, suffix: &str) -> PathBuf {
     }
 }
 
-async fn write_temp_file_exclusive(tmp_path: &Path, data: &[u8]) -> std::io::Result<()> {
+async fn write_temp_file_exclusive(
+    tmp_path: &Path,
+    data: &[u8],
+    executable: bool,
+) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
 
     let mut opts = tokio::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        opts.mode(0o600);
+        opts.mode(if executable { 0o700 } else { 0o600 });
     }
+    #[cfg(not(unix))]
+    let _ = executable;
 
     let mut file = opts.open(tmp_path).await?;
     let write_res: std::io::Result<()> = async {
@@ -868,6 +933,67 @@ async fn write_temp_file_exclusive(tmp_path: &Path, data: &[u8]) -> std::io::Res
     Ok(())
 }
 
+/// Atomically write `data` to `dest` via a randomized `O_EXCL` temp file with private owner-only
+/// permissions (`0o600` or `0o700` on Unix) and `0o700` on newly created parent directories.
+pub async fn write_file_atomic_private(
+    dest: &Path,
+    data: &[u8],
+    executable: bool,
+) -> std::io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            ensure_private_dir(parent).await?;
+        }
+    }
+
+    let tmp_path = unique_sibling_path(dest, "tmp");
+    write_temp_file_exclusive(&tmp_path, data, executable).await?;
+
+    if let Err(err) = tokio::fs::rename(&tmp_path, dest).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Synchronous version of `write_file_atomic_private` for config, license, and CLI export files.
+pub fn write_file_atomic_private_sync(dest: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            ensure_private_dir_sync(parent)?;
+        }
+    }
+
+    let tmp_path = unique_sibling_path(dest, "tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(&tmp_path)?;
+    let write_res: std::io::Result<()> = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub async fn save_vault(
     path: &Path,
     key: &[u8],
@@ -878,19 +1004,7 @@ pub async fn save_vault(
     debug_assert_eq!(key.len(), KEY_LEN);
     let json = Zeroizing::new(serde_json::to_vec(payload)?);
     let enc = crypto::encrypt_vault_v3_with_key(&json, key, salt, params)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-    }
-
-    let tmp_path = unique_sibling_path(path, "tmp");
-    write_temp_file_exclusive(&tmp_path, &enc).await?;
-
-    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(VaultError::Io(err));
-    }
+    write_file_atomic_private(path, &enc, false).await?;
     Ok(())
 }
 
@@ -1033,7 +1147,7 @@ pub async fn change_master_password(
             )?;
 
             let tmp_path = unique_sibling_path(&dest_path, "tmp");
-            write_temp_file_exclusive(&tmp_path, &encrypted).await?;
+            write_temp_file_exclusive(&tmp_path, &encrypted, false).await?;
 
             staged_renames.push((tmp_path, dest_path));
         }
@@ -1798,7 +1912,7 @@ mod tests {
             )
             .expect("encrypt new");
             let tmp_path = unique_sibling_path(&dest_path, "tmp");
-            write_temp_file_exclusive(&tmp_path, &enc)
+            write_temp_file_exclusive(&tmp_path, &enc, false)
                 .await
                 .expect("write staged tmp");
             staged.push((tmp_path, dest_path));
@@ -1864,5 +1978,52 @@ mod tests {
         assert!(payload.section_settings.auto_lock_time.is_none());
         assert!(payload.section_settings.custom_font.is_none());
         assert!(payload.section_settings.sections.is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_atomic_writes_and_rename_backup_codes_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "mp-test-priv-write-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let nested_async = dir.join("sub_async").join("secret.bin");
+        let nested_sync = dir.join("sub_sync").join("secret.txt");
+
+        write_file_atomic_private(&nested_async, b"async-secret", false)
+            .await
+            .expect("async private write");
+        write_file_atomic_private_sync(&nested_sync, b"sync-secret")
+            .expect("sync private write");
+
+        assert_eq!(tokio::fs::read(&nested_async).await.unwrap(), b"async-secret");
+        assert_eq!(std::fs::read(&nested_sync).unwrap(), b"sync-secret");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f_mode_a = std::fs::metadata(&nested_async).unwrap().permissions().mode() & 0o777;
+            let f_mode_s = std::fs::metadata(&nested_sync).unwrap().permissions().mode() & 0o777;
+            let d_mode_a = std::fs::metadata(nested_async.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(f_mode_a, 0o600);
+            assert_eq!(f_mode_s, 0o600);
+            assert_eq!(d_mode_a, 0o700);
+        }
+
+        // Renaming a login migrates its top-level backup codes bucket
+        let mut payload = mock_payload();
+        payload.rename_backup_codes_key("GitHub", "GitHub Work");
+        assert!(!payload.backups.contains_key("GitHub"));
+        assert_eq!(
+            payload.backups.get("GitHub Work").unwrap(),
+            &vec!["code-1".to_string(), "code-2".to_string()]
+        );
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

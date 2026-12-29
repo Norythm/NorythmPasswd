@@ -1,7 +1,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::{Algorithm, TOTP};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +63,22 @@ impl fmt::Display for TotpError {
 impl std::error::Error for TotpError {}
 
 fn build_totp_from_uri(uri: &str) -> Result<TOTP, TotpError> {
-    TOTP::from_url(uri)
+    let t = TOTP::from_url(uri)
         .or_else(|_| TOTP::from_url_unchecked(uri))
-        .map_err(|e| TotpError::InvalidUri(e.to_string()))
+        .map_err(|e| TotpError::InvalidUri(e.to_string()))?;
+    if t.step == 0 {
+        return Err(TotpError::InvalidUri("period must be at least 1 second".to_string()));
+    }
+    if !(6..=8).contains(&t.digits) {
+        return Err(TotpError::InvalidUri(format!(
+            "unsupported digits count: {} (expected 6..=8)",
+            t.digits
+        )));
+    }
+    if t.secret.is_empty() {
+        return Err(TotpError::InvalidUri("secret cannot be empty".to_string()));
+    }
+    Ok(t)
 }
 
 pub fn parse_otpauth_uri(uri: &str) -> Result<ParsedOtpAuth, TotpError> {
@@ -107,9 +120,10 @@ fn build_totp(secret_or_uri: &str) -> Result<TOTP, TotpError> {
 
     let bytes = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, clean.as_str())
         .or_else(|| base32::decode(base32::Alphabet::Rfc4648 { padding: true }, s))
-        .or_else(|| base32::decode(base32::Alphabet::Crockford, clean.as_str()))
-        .or_else(|| Secret::Encoded((*clean).clone()).to_bytes().ok())
         .ok_or(TotpError::InvalidSecret)?;
+    if bytes.is_empty() {
+        return Err(TotpError::InvalidSecret);
+    }
 
     Ok(TOTP::new_unchecked(
         Algorithm::SHA1,
@@ -187,5 +201,42 @@ mod tests {
             parse_otpauth_uri("https://example.com"),
             Err(TotpError::InvalidUri(_))
         ));
+    }
+
+    #[test]
+    fn rejects_zero_period_bad_digits_and_crockford_typos() {
+        // period=0 must return Err instead of panicking with divide-by-zero
+        let zero_period =
+            "otpauth://totp/Test:a@b.c?secret=JBSWY3DPEHPK3PXP&period=0&digits=6";
+        assert!(matches!(
+            generate_totp_at(zero_period, 59),
+            Err(TotpError::InvalidUri(_))
+        ));
+
+        // digits=0 and digits=10 must be rejected cleanly
+        let zero_digits =
+            "otpauth://totp/Test:a@b.c?secret=JBSWY3DPEHPK3PXP&period=30&digits=0";
+        assert!(matches!(
+            generate_totp_at(zero_digits, 59),
+            Err(TotpError::InvalidUri(_))
+        ));
+        let huge_digits =
+            "otpauth://totp/Test:a@b.c?secret=JBSWY3DPEHPK3PXP&period=30&digits=10";
+        assert!(matches!(
+            generate_totp_at(huge_digits, 59),
+            Err(TotpError::InvalidUri(_))
+        ));
+
+        // Non-RFC4648 typos (0, 1, 8, 9) must fail instead of silently decoding as Crockford
+        assert_eq!(
+            generate_totp_at("JBSWY3DPEHPK3PX0", 59),
+            Err(TotpError::InvalidSecret)
+        );
+        assert_eq!(
+            generate_totp_at("JBSWY3DPEHPK3PX8", 59),
+            Err(TotpError::InvalidSecret)
+        );
+        // Single character decodes to 0 bytes -> rejected
+        assert_eq!(generate_totp_at("A", 59), Err(TotpError::InvalidSecret));
     }
 }

@@ -14,10 +14,10 @@ use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{
-    load_vault_with_password, save_vault, LoadedVault, VaultEntry, VaultPayload, Wallet,
+    self, load_vault_with_password, save_vault, LoadedVault, VaultEntry, VaultPayload, Wallet,
     WalletField,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 static PASSWORD_FROM_STDIN: AtomicBool = AtomicBool::new(false);
 
@@ -803,7 +803,7 @@ fn find_vault_account<'a>(
 
 async fn save_vault_and_sync(
     vault_path: &Path,
-    salt_path: &Path,
+    _salt_path: &Path,
     loaded: &LoadedVault,
 ) -> Result<(), String> {
     save_vault(
@@ -816,33 +816,19 @@ async fn save_vault_and_sync(
     .await
     .map_err(|e| format!("Failed to save vault: {e}"))?;
 
-    if let Some(b) = directories::BaseDirs::new() {
-        for dir_name in ["norythmpasswd", "masterpasswd"] {
-            let base = b.data_local_dir().join(dir_name);
-            let mirror_v = base.join("vault.enc");
-            let mirror_s = base.join("vault.salt");
-            if vault_path != mirror_v {
-                let _ = std::fs::create_dir_all(&base);
-                let _ = std::fs::copy(vault_path, &mirror_v);
-                if salt_path.exists() {
-                    let _ = std::fs::copy(salt_path, &mirror_s);
-                }
-            }
-        }
-    }
-
-    let parent_dir = match vault_path.parent() {
-        Some(p) => p.to_path_buf(),
-        None => PathBuf::from("."),
-    };
-    let _ = std::fs::create_dir_all(&parent_dir);
+    let parent_dir = vault_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _ = vault::ensure_private_dir_sync(&parent_dir);
 
     let enc_dir = parent_dir.join("ENCRYPTED-BACKUPS");
-    let _ = std::fs::create_dir_all(&enc_dir);
+    let _ = vault::ensure_private_dir_sync(&enc_dir);
 
     let salt_hex = hex::encode(loaded.salt);
     let enc_archive = enc_dir.join("1_VAULT_ALL_IN_ONE.vault");
-    if let Ok(raw_json_bytes) = serde_json::to_vec(&loaded.payload) {
+    if let Ok(raw_json_bytes) = serde_json::to_vec(&loaded.payload).map(Zeroizing::new) {
         if let Ok(enc_bytes) = crypto::encrypt_vault_v3_with_key(
             &raw_json_bytes,
             loaded.key.as_ref(),
@@ -854,7 +840,7 @@ async fn save_vault_and_sync(
     }
 
     let enc_codes_archive = enc_dir.join("2_BACKUP_CODES.vault");
-    if let Ok(raw_codes_bytes) = serde_json::to_vec(&loaded.payload.backups) {
+    if let Ok(raw_codes_bytes) = serde_json::to_vec(&loaded.payload.backups).map(Zeroizing::new) {
         if let Ok(enc_codes_bytes) = crypto::encrypt_vault_v3_with_key(
             &raw_codes_bytes,
             loaded.key.as_ref(),
@@ -863,24 +849,6 @@ async fn save_vault_and_sync(
         ) {
             let _ = create_vault_archive(&enc_codes_archive, &salt_hex, &enc_codes_bytes);
         }
-    }
-
-    if parent_dir.join(".git").exists() {
-        let _ = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&parent_dir)
-            .args(["add", "-A"])
-            .output();
-        let _ = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&parent_dir)
-            .args(["commit", "-m", "sync: auto-sync vault and backup codes"])
-            .output();
-        let _ = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&parent_dir)
-            .args(["push", "origin", "main"])
-            .output();
     }
 
     Ok(())
@@ -1760,17 +1728,18 @@ async fn main() {
                 }
             };
 
-            let default_dir = match vault_path.parent() {
-                Some(p) => p.join("ENCRYPTED-BACKUPS"),
-                None => PathBuf::from("ENCRYPTED-BACKUPS"),
-            };
+            let default_dir = vault_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.join("ENCRYPTED-BACKUPS"))
+                .unwrap_or_else(|| PathBuf::from("ENCRYPTED-BACKUPS"));
             let target_dir = match destination {
                 Some(p) => resolve_destination_path(&p),
                 None => default_dir,
             };
-            let _ = std::fs::create_dir_all(&target_dir);
+            let _ = vault::ensure_private_dir_sync(&target_dir);
 
-            let date_str = chrono_lite_date();
+            let date_str = format_backup_timestamp(audit::Utc::now());
 
             let enc_name = format!("VaultBackup_ENC_{}.vault", date_str);
             let enc_file = target_dir.join(&enc_name);
@@ -2049,41 +2018,41 @@ async fn main() {
 
             if let Some(p) = json {
                 let abs = resolve_destination_path(&p);
-                if let Some(parent) = abs.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                let out = Zeroizing::new(serde_json::to_string_pretty(payload).unwrap_or_default());
+                if let Err(e) = vault::write_file_atomic_private_sync(&abs, out.as_bytes()) {
+                    eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
+                    std::process::exit(1);
                 }
-                let out = serde_json::to_string_pretty(payload).unwrap_or_default();
-                let _ = std::fs::write(&abs, out);
                 println!("{} Exported JSON to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
 
             if let Some(p) = txt {
                 let abs = resolve_destination_path(&p);
-                if let Some(parent) = abs.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                let out = Zeroizing::new(format_txt_vault(payload));
+                if let Err(e) = vault::write_file_atomic_private_sync(&abs, out.as_bytes()) {
+                    eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
+                    std::process::exit(1);
                 }
-                let out = format_txt_vault(payload);
-                let _ = std::fs::write(&abs, out);
                 println!("{} Exported TXT to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
 
             if let Some(p) = md {
                 let abs = resolve_destination_path(&p);
-                if let Some(parent) = abs.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                let out = Zeroizing::new(format_md_vault(payload));
+                if let Err(e) = vault::write_file_atomic_private_sync(&abs, out.as_bytes()) {
+                    eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
+                    std::process::exit(1);
                 }
-                let out = format_md_vault(payload);
-                let _ = std::fs::write(&abs, out);
                 println!("{} Exported Markdown to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
 
             if let Some(p) = csv {
                 let abs = resolve_destination_path(&p);
-                if let Some(parent) = abs.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                let out = Zeroizing::new(format_csv_vault(payload));
+                if let Err(e) = vault::write_file_atomic_private_sync(&abs, out.as_bytes()) {
+                    eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
+                    std::process::exit(1);
                 }
-                let out = format_csv_vault(payload);
-                let _ = std::fs::write(&abs, out);
                 println!("{} Exported CSV to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
         }
@@ -2946,7 +2915,7 @@ async fn main() {
                         }
                     };
 
-                    let filename = format!("vault_{}.npbak", chrono_lite_date());
+                    let filename = format!("vault_{}.npbak", format_backup_timestamp(audit::Utc::now()));
                     let push_cfg: EmailSyncConfig = cfg;
                     match email_sync::push_backup_to_imap(
                         &push_cfg,
@@ -3093,25 +3062,54 @@ fn chrono_lite_timestamp() -> String {
     format!("{now}")
 }
 
-fn chrono_lite_date() -> String {
-    use std::time::SystemTime;
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let z = (now / 86400) as i64 + 719468;
-    let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
-    let doe = (z - era * 146097) as u32;
-    let yoe = (doe - doe / 1024 + doe / 1461 - doe / 142401) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    let secs_of_day = now % 86400;
-    let h = secs_of_day / 3600;
-    let min = (secs_of_day % 3600) / 60;
-    format!("{:04}-{:02}-{:02}_{:02}{:02}", y, m, d, h, min)
+fn format_backup_timestamp(dt: audit::DateTime<audit::Utc>) -> String {
+    dt.format("%Y-%m-%d_%H%M").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use masterpasswd_core::audit::TimeZone;
+
+    #[test]
+    fn backup_timestamp_handles_late_february_and_leap_day() {
+        for (y, m, d, expected) in [
+            (2026, 2, 26, "2026-02-26_1430"),
+            (2026, 2, 27, "2026-02-27_1430"),
+            (2026, 2, 28, "2026-02-28_1430"),
+            (2024, 2, 29, "2024-02-29_1430"),
+            (2026, 12, 31, "2026-12-31_1430"),
+        ] {
+            let dt = audit::Utc.with_ymd_and_hms(y, m, d, 14, 30, 0).unwrap();
+            assert_eq!(format_backup_timestamp(dt), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn save_vault_and_sync_does_not_git_commit_or_touch_sibling_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "np-cli-no-auto-git-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).expect("fake .git dir");
+
+        let vault_path = dir.join("custom.enc");
+        let salt_path = dir.join("custom.salt");
+        let loaded = vault::create_new_vault(&vault_path, "test-cli-pass-123")
+            .await
+            .expect("create vault");
+
+        save_vault_and_sync(&vault_path, &salt_path, &loaded)
+            .await
+            .expect("save_vault_and_sync");
+
+        assert!(vault_path.exists());
+        assert!(dir.join("ENCRYPTED-BACKUPS").join("1_VAULT_ALL_IN_ONE.vault").exists());
+        // Must not have created any git objects inside the fake .git dir
+        assert_eq!(std::fs::read_dir(dir.join(".git")).unwrap().count(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

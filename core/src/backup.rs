@@ -146,8 +146,9 @@ fn build_envelope(payload: &VaultPayload, scope: BackupScope) -> BackupEnvelope 
             for (platform, entry) in &payload.vault {
                 if canonical_section(&entry.section).eq_ignore_ascii_case(target_norm) {
                     scoped.vault.insert(platform.clone(), entry.clone());
-                    if let Some(codes) = payload.backups.get(platform) {
-                        scoped.backups.insert(platform.clone(), codes.clone());
+                    let codes = payload.get_backup_codes_for(platform);
+                    if !codes.is_empty() {
+                        scoped.backups.insert(platform.clone(), codes);
                     }
                 }
             }
@@ -173,12 +174,19 @@ fn build_envelope(payload: &VaultPayload, scope: BackupScope) -> BackupEnvelope 
             BackupData::TotpSecrets(secrets)
         }
         BackupScope::BackupCodes => {
-            let codes: HashMap<String, Vec<String>> = payload
-                .backups
-                .iter()
-                .filter(|(_, list)| !list.is_empty())
-                .map(|(platform, list)| (platform.clone(), list.clone()))
-                .collect();
+            let mut codes: HashMap<String, Vec<String>> = HashMap::new();
+            for (group_key, list, matched_login) in payload.all_backup_code_groups() {
+                if list.is_empty() {
+                    continue;
+                }
+                let out_key = matched_login.unwrap_or(group_key);
+                let bucket = codes.entry(out_key).or_default();
+                for c in list {
+                    if !bucket.iter().any(|existing| existing == &c) {
+                        bucket.push(c);
+                    }
+                }
+            }
             BackupData::BackupCodes(codes)
         }
     };
@@ -198,32 +206,9 @@ async fn write_encrypted_envelope(
     salt: [u8; SALT_LEN],
     params: Argon2Params,
 ) -> Result<(), VaultError> {
-    use tokio::io::AsyncWriteExt;
-
     let json = Zeroizing::new(serde_json::to_vec(envelope)?);
     let enc = crypto::encrypt_vault_v3_with_key(&json, key, salt, params)?;
-
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-    }
-
-    let tmp_path = match dest_path.file_name() {
-        Some(name) => {
-            let mut tmp_name = name.to_os_string();
-            tmp_name.push(".tmp");
-            dest_path.with_file_name(tmp_name)
-        }
-        None => dest_path.with_extension("tmp"),
-    };
-
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
-    file.write_all(&enc).await?;
-    file.sync_all().await?;
-    drop(file);
-
-    tokio::fs::rename(&tmp_path, dest_path).await?;
+    crate::vault::write_file_atomic_private(dest_path, &enc, false).await?;
     Ok(())
 }
 
@@ -267,8 +252,12 @@ pub async fn export_all_granular_backups(
     );
 
     let mut sections: BTreeSet<String> = BTreeSet::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
     for entry in payload.vault.values() {
-        sections.insert(canonical_section(&entry.section).to_string());
+        let canon = canonical_section(&entry.section);
+        if seen_lower.insert(canon.to_ascii_lowercase()) {
+            sections.insert(canon.to_string());
+        }
     }
 
     let mut used_stems: HashSet<String> = HashSet::new();
@@ -443,25 +432,32 @@ pub fn merge_backup_into_vault(
         }
         BackupData::BackupCodes(codes_map) => {
             for (platform, codes) in codes_map.drain() {
-                match vault.backups.entry(platform) {
-                    Entry::Occupied(mut e) => {
-                        if overwrite_existing {
-                            e.insert(codes);
-                            stats.backup_codes_updated += 1;
-                        } else {
-                            stats.backup_codes_skipped += 1;
-                        }
-                    }
-                    Entry::Vacant(e) => {
-                        e.insert(codes);
-                        stats.backup_codes_added += 1;
-                    }
-                }
+                merge_backup_codes_bucket(vault, platform, codes, overwrite_existing, &mut stats);
             }
         }
     }
 
     stats
+}
+
+fn merge_backup_codes_bucket(
+    vault: &mut VaultPayload,
+    platform: String,
+    codes: Vec<String>,
+    overwrite_existing: bool,
+    stats: &mut MergeStats,
+) {
+    if let Some(existing_key) = vault.find_backup_codes_key(&platform) {
+        if overwrite_existing {
+            vault.backups.insert(existing_key, codes);
+            stats.backup_codes_updated += 1;
+        } else {
+            stats.backup_codes_skipped += 1;
+        }
+    } else {
+        vault.backups.insert(platform, codes);
+        stats.backup_codes_added += 1;
+    }
 }
 
 fn merge_vault_subset(
@@ -489,20 +485,7 @@ fn merge_vault_subset(
     }
 
     for (platform, codes) in src.backups.drain() {
-        match vault.backups.entry(platform) {
-            Entry::Occupied(mut e) => {
-                if overwrite_existing {
-                    e.insert(codes);
-                    stats.backup_codes_updated += 1;
-                } else {
-                    stats.backup_codes_skipped += 1;
-                }
-            }
-            Entry::Vacant(e) => {
-                e.insert(codes);
-                stats.backup_codes_added += 1;
-            }
-        }
+        merge_backup_codes_bucket(vault, platform, codes, overwrite_existing, stats);
     }
 
     for (sec_name, cfg) in src.section_settings.sections.drain() {
@@ -512,6 +495,23 @@ fn merge_vault_subset(
     }
 
     if include_globals {
+        for cat in src.categories.drain(..) {
+            vault.add_category(&cat);
+        }
+
+        if src.email_sync.is_some() && (overwrite_existing || vault.email_sync.is_none()) {
+            vault.email_sync = src.email_sync.take();
+        }
+
+        for sf in src.safe_files.drain(..) {
+            if let Some(existing) = vault.safe_files.iter_mut().find(|f| f.id == sf.id) {
+                if overwrite_existing {
+                    *existing = sf;
+                }
+            } else {
+                vault.safe_files.push(sf);
+            }
+        }
         if src.section_settings.theme.is_some()
             && (overwrite_existing || vault.section_settings.theme.is_none())
         {
@@ -769,6 +769,97 @@ mod tests {
             .expect("restore totp with separate password");
         assert_eq!(env_totp.scope, BackupScope::TotpSecrets);
 
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn full_vault_restore_preserves_categories_email_sync_safe_files_and_fuzzy_codes() {
+        use crate::vault::{EmailSyncConfig, SafeFileMeta};
+
+        let mut src = VaultPayload::default();
+        src.add_category("Cloud");
+        src.add_category("Finance");
+
+        let mut chess = VaultEntry::default();
+        chess.section = "Gaming".to_string();
+        chess.password = "chess-pw".to_string();
+        chess.backup_codes = vec!["per-entry-code-1".to_string()];
+        src.vault.insert("Chess.com".to_string(), chess);
+        // Fuzzy-keyed top-level backup bucket ("Chess" for "Chess.com")
+        src.backups
+            .insert("Chess".to_string(), vec!["top-level-code-1".to_string()]);
+
+        // Case-variant section names should deduplicate to 1 section file
+        let mut g2 = VaultEntry::default();
+        g2.section = "gaming".to_string();
+        g2.password = "steam-pw".to_string();
+        src.vault.insert("Steam".to_string(), g2);
+
+        src.email_sync = Some(EmailSyncConfig {
+            host: "imap.gmail.com".to_string(),
+            port: 993,
+            email: "me@gmail.com".to_string(),
+            mailbox: "NorythmPasswd".to_string(),
+            app_password: None,
+        });
+        src.safe_files.push(SafeFileMeta {
+            id: "deadbeef01".to_string(),
+            original_name: "passport.pdf".to_string(),
+            size_bytes: 1234,
+            sha256: "a".repeat(64),
+            added_at: "2026-12-29T00:00:00Z".to_string(),
+            notes: "ID".to_string(),
+        });
+
+        // 1. Section export includes both fuzzy top-level + per-entry backup codes
+        let sec_env = build_envelope(&src, BackupScope::Section("Gaming".to_string()));
+        if let BackupData::Section(ref sec_payload) = sec_env.data {
+            let codes = sec_payload.backups.get("Chess.com").expect("chess codes");
+            assert!(codes.contains(&"top-level-code-1".to_string()));
+            assert!(codes.contains(&"per-entry-code-1".to_string()));
+        } else {
+            panic!("expected Section data");
+        }
+
+        // 2. BackupCodes export captures per-entry + top-level codes
+        let codes_env = build_envelope(&src, BackupScope::BackupCodes);
+        if let BackupData::BackupCodes(ref map) = codes_env.data {
+            let codes = map.get("Chess.com").expect("chess.com codes");
+            assert!(codes.contains(&"top-level-code-1".to_string()));
+            assert!(codes.contains(&"per-entry-code-1".to_string()));
+        } else {
+            panic!("expected BackupCodes data");
+        }
+
+        // 3. FullVault restore preserves categories, email_sync, safe_files, and doesn't split fuzzy keys
+        let mut dest = VaultPayload::default();
+        dest.backups
+            .insert("Chess.com".to_string(), vec!["old-code".to_string()]);
+        let full_env = build_envelope(&src, BackupScope::FullVault);
+        merge_backup_into_vault(&mut dest, full_env, true);
+
+        assert!(dest.categories.iter().any(|c| c == "Cloud"));
+        assert!(dest.categories.iter().any(|c| c == "Finance"));
+        assert_eq!(
+            dest.email_sync.as_ref().map(|e| e.email.as_str()),
+            Some("me@gmail.com")
+        );
+        assert_eq!(dest.safe_files.len(), 1);
+        assert_eq!(dest.safe_files[0].id, "deadbeef01");
+        assert_eq!(dest.backups.len(), 1, "fuzzy backup keys must not split into duplicate buckets");
+
+        // 4. Case-insensitive section deduplication produces 1 Gaming file, not 2
+        let dir = std::env::temp_dir().join(format!(
+            "mp-backup-dedup-sec-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        let files = export_all_granular_backups_with_password(&dir, &src, "backup-pass-123")
+            .await
+            .expect("granular export");
+        // full + 1 deduplicated section (Gaming) + totp + backup_codes = 4 files
+        assert_eq!(files.len(), 4);
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

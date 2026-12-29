@@ -553,6 +553,45 @@ fn should_auto_lock(
             || now_unix.saturating_sub(last_activity_unix) >= auto_lock_secs)
 }
 
+fn resolve_restart_exe_path(
+    captured_at_startup: Option<&std::path::Path>,
+    current_exe: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(p) = captured_at_startup {
+        if !p.as_os_str().is_empty() {
+            return Some(p.to_path_buf());
+        }
+    }
+    let cur = current_exe?;
+    let s = cur.to_string_lossy();
+    if let Some(stripped) = s.strip_suffix(" (deleted)") {
+        if !stripped.is_empty() {
+            return Some(PathBuf::from(stripped));
+        }
+    }
+    Some(cur.to_path_buf())
+}
+
+fn classify_unlock_error(err: &VaultError, invalid_password_msg: &str) -> (bool, String) {
+    match err {
+        VaultError::Crypto(_) => (true, invalid_password_msg.to_string()),
+        other => (false, other.to_string()),
+    }
+}
+
+fn has_service_name_collision(
+    vault: &HashMap<String, VaultEntry>,
+    original_service: Option<&str>,
+    target_service: &str,
+) -> bool {
+    vault.keys().any(|k| {
+        k.eq_ignore_ascii_case(target_service)
+            && original_service
+                .map(|orig| !k.eq_ignore_ascii_case(orig))
+                .unwrap_or(true)
+    })
+}
+
 struct App {
     app_state: AppState,
     lang: Lang,
@@ -588,6 +627,7 @@ struct App {
     selected_service: Option<String>,
     reveal_password: bool,
     editor: Option<EditorState>,
+    pending_editor_save: Option<String>,
     passgen: PasswordGenConfig,
     cat_mgr_open: bool,
     cat_mgr_new_name: String,
@@ -649,6 +689,7 @@ struct App {
     pw_change_failed_attempts: u8,
 
     // Verified Auto-Updater
+    original_exe_path: Option<PathBuf>,
     auto_check_updates: bool,
     update_checking: bool,
     update_installing: bool,
@@ -723,6 +764,7 @@ impl App {
             selected_service: None,
             reveal_password: false,
             editor: None,
+            pending_editor_save: None,
             passgen: PasswordGenConfig::default(),
             cat_mgr_open: false,
             cat_mgr_new_name: String::new(),
@@ -777,6 +819,7 @@ impl App {
             pw_change_error: None,
             pw_change_failed_attempts: 0,
 
+            original_exe_path: std::env::current_exe().ok(),
             auto_check_updates: cfg.auto_check_updates,
             update_checking: cfg.auto_check_updates,
             update_installing: false,
@@ -944,6 +987,7 @@ impl App {
         if let Some(mut ed) = self.editor.take() {
             ed.zeroize_secrets();
         }
+        self.pending_editor_save = None;
         if let Some(mut wed) = self.wallet_editor.take() {
             wed.zeroize_secrets();
         }
@@ -1205,6 +1249,7 @@ impl App {
             Message::VaultPathChanged(path) => {
                 self.vault_path_input = path;
                 self.unlock_error = None;
+                self.unlock_failed_attempts = 0;
                 Task::none()
             }
 
@@ -1245,6 +1290,7 @@ impl App {
                         .to_string();
                 }
                 self.unlock_error = None;
+                self.unlock_failed_attempts = 0;
                 Task::none()
             }
 
@@ -1321,7 +1367,7 @@ impl App {
                                 legacy_salt.as_deref(),
                             )
                             .await
-                            .map_err(|_| (true, invalid_msg))?;
+                            .map_err(|e| classify_unlock_error(&e, &invalid_msg))?;
                             if loaded.upgraded {
                                 let _ = vault::save_vault(
                                     &vault_path,
@@ -1482,6 +1528,7 @@ impl App {
                         ed.section = sec.clone();
                     }
                 }
+                self.pending_editor_save = None;
                 self.editor = Some(ed);
                 Task::none()
             }
@@ -1492,12 +1539,14 @@ impl App {
                     .as_ref()
                     .and_then(|v| v.vault.get(&service))
                 {
+                    self.pending_editor_save = None;
                     self.editor = Some(EditorState::from_entry(&service, entry));
                 }
                 Task::none()
             }
 
             Message::CancelEdit => {
+                self.pending_editor_save = None;
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
@@ -1746,6 +1795,13 @@ impl App {
                 };
                 let service_name = ed.service.trim().to_string();
                 if service_name.is_empty() {
+                    self.show_toast(
+                        match self.lang {
+                            Lang::En => "Account name is required",
+                            Lang::Ar => "اسم الحساب مطلوب",
+                        },
+                        true,
+                    );
                     return Task::none();
                 }
                 let email_trimmed = ed.email.trim().to_string();
@@ -1756,6 +1812,19 @@ impl App {
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
+
+                if has_service_name_collision(
+                    &next_payload.vault,
+                    ed.original_service.as_deref(),
+                    &service_name,
+                ) {
+                    let msg = match self.lang {
+                        Lang::En => format!("An account named '{service_name}' already exists"),
+                        Lang::Ar => format!("يوجد حساب باسم '{service_name}' بالفعل"),
+                    };
+                    self.show_toast(msg, true);
+                    return Task::none();
+                }
 
                 let notes_text = ed.notes_content.text().trim_end_matches('\n').to_string();
                 let phone_combined = combine_phone_dial(&ed.phone_country, &ed.phone_digits);
@@ -1770,6 +1839,10 @@ impl App {
                     .and_then(|old| next_payload.vault.remove(old))
                     .unwrap_or_default();
 
+                if let Some(ref old_service) = ed.original_service {
+                    next_payload.rename_backup_codes_key(old_service, &service_name);
+                }
+
                 entry.email = email_trimmed;
                 entry.username = ed.username.trim().to_string();
                 entry.password = ed.password.clone();
@@ -1781,11 +1854,8 @@ impl App {
                 entry.last_modified = audit::Utc::now().to_rfc3339();
 
                 next_payload.vault.insert(service_name.clone(), entry);
-                self.selected_service = Some(service_name);
-                if let Some(mut old_ed) = self.editor.take() {
-                    old_ed.zeroize_secrets();
-                }
-                self.passgen.expanded_login = false;
+                // Keep editor draft alive until VaultSaved(Ok) confirms persistence.
+                self.pending_editor_save = Some(service_name);
                 self.persist_payload(next_payload)
             }
 
@@ -1975,6 +2045,13 @@ impl App {
                 self.saving = false;
                 match result {
                     Ok(saved_payload) => {
+                        if let Some(saved_service) = self.pending_editor_save.take() {
+                            self.selected_service = Some(saved_service);
+                            if let Some(mut old_ed) = self.editor.take() {
+                                old_ed.zeroize_secrets();
+                            }
+                            self.passgen.expanded_login = false;
+                        }
                         self.app_state.set_vault(saved_payload.clone());
                         self.vault_snapshot = Some(saved_payload);
                         self.refresh_audit();
@@ -1983,6 +2060,7 @@ impl App {
                         }
                     }
                     Err(e) => {
+                        self.pending_editor_save = None;
                         self.show_toast(e, true);
                     }
                 }
@@ -3229,7 +3307,12 @@ impl App {
                         let verified_path = updater::download_and_verify_update(&info)
                             .await
                             .map_err(|e| e.to_string())?;
-                        let replace_res = self_replace::self_replace(&verified_path);
+                        let replace_path = verified_path.clone();
+                        let replace_res = tokio::task::spawn_blocking(move || {
+                            self_replace::self_replace(&replace_path)
+                        })
+                        .await
+                        .map_err(|e| format!("failed to join update replace task: {e}"))?;
                         let _ = tokio::fs::remove_file(&verified_path).await;
                         replace_res.map_err(|e| format!("failed to replace executable: {e}"))?;
                         Ok(info.version)
@@ -3257,11 +3340,40 @@ impl App {
             }
 
             Message::RestartApp => {
-                self.lock_and_clear(None);
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
+                if self.vault_write_busy() {
+                    self.show_toast(
+                        match self.lang {
+                            Lang::En => "Wait for the current save to finish before restarting",
+                            Lang::Ar => "انتظر اكتمال الحفظ قبل إعادة التشغيل",
+                        },
+                        true,
+                    );
+                    return Task::none();
                 }
-                iced::exit()
+                let exe = resolve_restart_exe_path(
+                    self.original_exe_path.as_deref(),
+                    std::env::current_exe().ok().as_deref(),
+                );
+                self.lock_and_clear(None);
+                match exe {
+                    Some(path) => match std::process::Command::new(&path).spawn() {
+                        Ok(_) => iced::exit(),
+                        Err(e) => {
+                            self.show_toast(
+                                format!("Updated, but auto-relaunch failed ({e}). Please reopen the app."),
+                                true,
+                            );
+                            Task::none()
+                        }
+                    },
+                    None => {
+                        self.show_toast(
+                            "Updated, but executable path could not be resolved. Please reopen the app.",
+                            true,
+                        );
+                        Task::none()
+                    }
+                }
             }
         }
     }
@@ -4136,5 +4248,53 @@ mod tests {
         wed.fields[1].value = "twelve word seed phrase".into();
         wed.zeroize_secrets();
         assert!(wed.fields.iter().all(|f| f.value.is_empty() && f.name.is_empty()));
+    }
+
+    #[test]
+    fn restart_exe_path_prefers_captured_and_strips_linux_deleted_suffix() {
+        let captured = PathBuf::from("/usr/local/bin/norythmpasswd-gui");
+        let deleted = PathBuf::from("/usr/local/bin/norythmpasswd-gui (deleted)");
+
+        assert_eq!(
+            resolve_restart_exe_path(Some(&captured), Some(&deleted)),
+            Some(captured.clone())
+        );
+        assert_eq!(
+            resolve_restart_exe_path(None, Some(&deleted)),
+            Some(captured)
+        );
+    }
+
+    #[test]
+    fn unlock_error_distinguishes_crypto_from_io() {
+        let crypto_err = VaultError::Crypto(masterpasswd_core::crypto::CryptoError::DecryptionFailed);
+        let (is_auth, msg) = classify_unlock_error(&crypto_err, "Invalid password");
+        assert!(is_auth);
+        assert_eq!(msg, "Invalid password");
+
+        let io_err = VaultError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "vault missing",
+        ));
+        let (is_auth_io, io_msg) = classify_unlock_error(&io_err, "Invalid password");
+        assert!(!is_auth_io);
+        assert!(io_msg.contains("vault missing"));
+    }
+
+    #[test]
+    fn service_name_collision_prevents_silent_overwrite() {
+        let mut map = HashMap::new();
+        map.insert("GitHub".to_string(), VaultEntry::default());
+        map.insert("GitLab".to_string(), VaultEntry::default());
+
+        // New entry colliding case-insensitively is blocked
+        assert!(has_service_name_collision(&map, None, "github"));
+        // New distinct entry is allowed
+        assert!(!has_service_name_collision(&map, None, "Bitbucket"));
+        // Renaming GitHub -> GitLab collides with existing GitLab
+        assert!(has_service_name_collision(&map, Some("GitHub"), "gitlab"));
+        // Editing GitHub in place (or changing case GitHub -> github) is allowed
+        assert!(!has_service_name_collision(&map, Some("GitHub"), "GitHub"));
+        assert!(!has_service_name_collision(&map, Some("GitHub"), "github"));
     }
 }

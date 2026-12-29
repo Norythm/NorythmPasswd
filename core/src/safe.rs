@@ -76,29 +76,7 @@ pub fn safe_file_path(vault_dir: &Path, id: &str) -> Result<PathBuf, SafeError> 
 }
 
 async fn atomic_write(dest_path: &Path, bytes: &[u8]) -> Result<(), SafeError> {
-    use tokio::io::AsyncWriteExt;
-
-    if let Some(parent) = dest_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-    }
-
-    let tmp_path = match dest_path.file_name() {
-        Some(name) => {
-            let mut tmp_name = name.to_os_string();
-            tmp_name.push(".tmp");
-            dest_path.with_file_name(tmp_name)
-        }
-        None => dest_path.with_extension("tmp"),
-    };
-
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
-    file.write_all(bytes).await?;
-    file.sync_all().await?;
-    drop(file);
-
-    tokio::fs::rename(&tmp_path, dest_path).await?;
+    crate::vault::write_file_atomic_private(dest_path, bytes, false).await?;
     Ok(())
 }
 

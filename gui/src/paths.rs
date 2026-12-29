@@ -111,7 +111,7 @@ pub fn save_app_config(cfg: &AppConfig) {
     );
 
     if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
-        let _ = std::fs::write(&path, serialized);
+        let _ = vault::write_file_atomic_private_sync(&path, serialized.as_bytes());
     }
 }
 
@@ -134,10 +134,8 @@ pub fn load_license_key() -> Option<String> {
 
 pub fn save_license_key(token: &str) -> Result<(), String> {
     let path = license_key_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, token.trim()).map_err(|e| e.to_string())
+    vault::write_file_atomic_private_sync(&path, token.trim().as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 pub fn remove_license_key() -> Result<(), String> {
@@ -171,10 +169,8 @@ pub fn load_license_ref() -> Option<String> {
 
 pub fn save_license_ref(activation_key: &str) -> Result<(), String> {
     let path = license_ref_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, activation_key.trim()).map_err(|e| e.to_string())
+    vault::write_file_atomic_private_sync(&path, activation_key.trim().as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 fn resolve_abs(p: &Path) -> PathBuf {

@@ -28,6 +28,56 @@ pub fn is_no_releases_status(status_code: u16) -> bool {
     status_code == 404
 }
 
+const ALLOWED_UPDATE_HOSTS: &[&str] = &[
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+/// Validate that a release asset filename is a clean single path component (no traversal).
+pub fn validate_asset_name(name: &str) -> Result<&str, UpdaterError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return Err(UpdaterError::AssetNotFound(format!(
+            "unsafe asset filename: {name}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Validate that an update URL uses HTTPS and points to an allowlisted GitHub release host.
+pub fn validate_update_url(raw_url: &str) -> Result<(), UpdaterError> {
+    let rest = raw_url
+        .trim()
+        .strip_prefix("https://")
+        .ok_or_else(|| UpdaterError::Http(format!("update URL must use HTTPS: {raw_url}")))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(UpdaterError::Http(format!(
+            "invalid update URL authority: {raw_url}"
+        )));
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !ALLOWED_UPDATE_HOSTS.iter().any(|allowed| *allowed == host) {
+        return Err(UpdaterError::Http(format!(
+            "disallowed update host: {host}"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub enum UpdaterError {
     InvalidRepo(String),
@@ -168,8 +218,18 @@ struct GithubRelease {
 
 #[cfg(feature = "updater")]
 fn build_http_client() -> Result<reqwest::Client, UpdaterError> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        if let Err(err) = validate_update_url(attempt.url().as_str()) {
+            return attempt.error(err);
+        }
+        attempt.follow()
+    });
     reqwest::Client::builder()
         .user_agent("NorythmPasswd")
+        .redirect(redirect_policy)
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| UpdaterError::Http(e.to_string()))
@@ -255,10 +315,26 @@ pub async fn check_for_update(
     }))
 }
 
-/// Download `SHA256SUMS.txt` and the release binary to a temporary file, strictly verifying
-/// SHA-256 before returning the verified executable path. Deletes the temp file on any mismatch.
+#[cfg(feature = "updater")]
+fn private_update_staging_dir() -> PathBuf {
+    if let Some(base) = directories::BaseDirs::new() {
+        return base.cache_dir().join("norythmpasswd").join("updates");
+    }
+    std::env::temp_dir().join(format!("norythmpasswd-updates-{}", std::process::id()))
+}
+
+/// Download `SHA256SUMS.txt` and the release binary to a private staging file (`0o700` on Unix),
+/// strictly verifying HTTPS GitHub hosts, safe asset names, and SHA-256 before returning the
+/// verified executable path. Deletes the staged file on any mismatch.
 #[cfg(feature = "updater")]
 pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, UpdaterError> {
+    use rand::{rngs::OsRng, RngCore};
+    use tokio::io::AsyncWriteExt;
+
+    let clean_asset = validate_asset_name(&info.asset_name)?;
+    validate_update_url(&info.checksum_url)?;
+    validate_update_url(&info.download_url)?;
+
     let client = build_http_client()?;
 
     // 1. Fetch & parse SHA256SUMS.txt
@@ -277,8 +353,8 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
         .text()
         .await
         .map_err(|e| UpdaterError::Http(e.to_string()))?;
-    let expected_hash = parse_sha256sums(&sums_text, &info.asset_name)
-        .ok_or_else(|| UpdaterError::ChecksumMissing(info.asset_name.clone()))?;
+    let expected_hash = parse_sha256sums(&sums_text, clean_asset)
+        .ok_or_else(|| UpdaterError::ChecksumMissing(clean_asset.to_string()))?;
 
     // 2. Download binary bytes
     let bin_resp = client
@@ -288,8 +364,7 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
         .map_err(|e| UpdaterError::Http(e.to_string()))?;
     if !bin_resp.status().is_success() {
         return Err(UpdaterError::Http(format!(
-            "failed to download {}: HTTP {}",
-            info.asset_name,
+            "failed to download {clean_asset}: HTTP {}",
             bin_resp.status()
         )));
     }
@@ -298,17 +373,33 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
         .await
         .map_err(|e| UpdaterError::Http(e.to_string()))?;
 
-    // 3. Write to temp file and strictly verify SHA-256 (delete temp file on mismatch)
-    let tmp_path = std::env::temp_dir().join(format!(
-        "norythmpasswd-update-{}-{}",
-        std::process::id(),
-        info.asset_name
-    ));
-    tokio::fs::write(&tmp_path, &bytes).await?;
+    verify_bytes_sha256(&bytes, &expected_hash)?;
 
-    if let Err(err) = verify_bytes_sha256(&bytes, &expected_hash) {
+    // 3. Stage exclusively inside a private 0o700 directory using an unpredictable random name
+    let stage_dir = private_update_staging_dir();
+    crate::vault::ensure_private_dir(&stage_dir).await?;
+
+    let mut rand_bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut rand_bytes);
+    let tmp_path = stage_dir.join(format!("update-{}-{clean_asset}", hex::encode(rand_bytes)));
+
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o700);
+    }
+    let mut file = opts.open(&tmp_path).await?;
+    let write_res: std::io::Result<()> = async {
+        file.write_all(&bytes).await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if let Err(err) = write_res {
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(err);
+        return Err(UpdaterError::Io(err));
     }
 
     // Re-read from disk to guarantee on-disk bytes match expected SHA-256
@@ -316,13 +407,6 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
     if let Err(err) = verify_bytes_sha256(&on_disk, &expected_hash) {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(err);
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o755);
-        tokio::fs::set_permissions(&tmp_path, perms).await?;
     }
 
     Ok(tmp_path)
@@ -389,5 +473,29 @@ mod tests {
         assert!(is_no_releases_status(404));
         assert!(!is_no_releases_status(200));
         assert!(!is_no_releases_status(500));
+    }
+
+    #[test]
+    fn validates_update_urls_and_asset_names() {
+        assert!(validate_update_url(
+            "https://github.com/Norythm/NorythmPasswd/releases/download/v1.0.0/SHA256SUMS.txt"
+        )
+        .is_ok());
+        assert!(validate_update_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/bin"
+        )
+        .is_ok());
+        assert!(validate_update_url("http://github.com/Norythm/NorythmPasswd").is_err());
+        assert!(validate_update_url("https://evil.example.com/payload").is_err());
+        assert!(validate_update_url("https://github.com@evil.example.com/payload").is_err());
+
+        assert_eq!(
+            validate_asset_name("norythmpasswd-linux-x86_64").unwrap(),
+            "norythmpasswd-linux-x86_64"
+        );
+        assert!(validate_asset_name("../evil").is_err());
+        assert!(validate_asset_name("dir/bin").is_err());
+        assert!(validate_asset_name(r"dir\bin.exe").is_err());
+        assert!(validate_asset_name("").is_err());
     }
 }
