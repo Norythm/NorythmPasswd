@@ -10,6 +10,7 @@ use crate::theme::{
     ghost_danger_btn, input_style, parse_hex_color, primary_btn, secondary_btn, AppTheme,
     CustomColors, FontPreference, ThemeTokens, ACCENT_SWATCHES,
 };
+use crate::views::backups::EmailSyncViewData;
 use crate::views::{backups, badge, centered_sheet, hairline};
 use crate::{Message, SettingsTab};
 
@@ -46,6 +47,7 @@ pub fn settings_view<'a>(
     restore_overwrite: bool,
     restore_busy: bool,
     restore_summary: Option<&'a str>,
+    email_sync: EmailSyncViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let subtabs: [(SettingsTab, Key); 4] = [
@@ -94,6 +96,7 @@ pub fn settings_view<'a>(
             restore_overwrite,
             restore_busy,
             restore_summary,
+            email_sync,
             lang,
             tokens,
         ),

@@ -1,13 +1,27 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, text, Space};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, Space};
 use iced::{Alignment, Element, Length, Padding};
+use masterpasswd_core::email_sync::EmailBackupInfo;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
-use crate::theme::{input_style, primary_btn, secondary_btn, ThemeTokens};
-use crate::views::{badge, centered_sheet, hairline};
+use crate::theme::{ghost_btn, input_style, primary_btn, secondary_btn, ThemeTokens};
+use crate::views::{badge, centered_sheet, format_bytes, hairline};
 use crate::Message;
+
+pub struct EmailSyncViewData<'a> {
+    pub host: &'a str,
+    pub port: &'a str,
+    pub email: &'a str,
+    pub mailbox: &'a str,
+    pub app_password: &'a str,
+    pub save_in_vault: bool,
+    pub backup_password: &'a str,
+    pub busy: bool,
+    pub list: &'a [EmailBackupInfo],
+    pub error: Option<&'a str>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn backups_sections<'a>(
@@ -21,6 +35,7 @@ pub fn backups_sections<'a>(
     restore_overwrite: bool,
     restore_busy: bool,
     restore_summary: Option<&'a str>,
+    email_sync: EmailSyncViewData<'a>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -168,14 +183,194 @@ pub fn backups_sections<'a>(
         restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
     }
 
+    let email_section = email_sync_section(email_sync, restore_overwrite, lang, tokens);
+
     column![
         export_section,
         Space::new().height(8),
         hairline(tokens),
         restore_section,
+        Space::new().height(8),
+        hairline(tokens),
+        email_section,
     ]
     .spacing(12)
     .into()
+}
+
+fn email_sync_section<'a>(
+    es: EmailSyncViewData<'a>,
+    restore_overwrite: bool,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let push_btn = if es.busy {
+        button(t(lang, Key::Pushing).size(12))
+            .padding(Padding::from([8, 14]))
+            .style(primary_btn(tokens))
+    } else {
+        button(
+            row![
+                icon(Icon::Upload, 13.0, tokens.accent_text),
+                t(lang, Key::PushEmailBackup).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::EmailPushBackup)
+        .padding(Padding::from([8, 14]))
+        .style(primary_btn(tokens))
+    };
+
+    let refresh_btn = if es.busy {
+        button(t(lang, Key::RefreshEmailBackups).size(12))
+            .padding(Padding::from([8, 12]))
+            .style(secondary_btn(tokens))
+    } else {
+        button(t(lang, Key::RefreshEmailBackups).size(12))
+            .on_press(Message::EmailRefreshList)
+            .padding(Padding::from([8, 12]))
+            .style(secondary_btn(tokens))
+    };
+
+    let mut sec = column![
+        row![
+            t(lang, Key::EmailSyncTitle).size(15),
+            space::horizontal(),
+            button(t(lang, Key::GmailPreset).size(11))
+                .on_press(Message::EmailApplyGmailPreset)
+                .padding(Padding::from([5, 10]))
+                .style(ghost_btn(tokens)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            column![
+                t(lang, Key::ImapHost).size(11).color(tokens.text_muted),
+                input("imap.gmail.com", es.host, lang)
+                    .on_input(Message::EmailHostChanged)
+                    .padding(8)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                t(lang, Key::ImapPort).size(11).color(tokens.text_muted),
+                input("993", es.port, lang)
+                    .on_input(Message::EmailPortChanged)
+                    .padding(8)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fixed(78.0)),
+            column![
+                t(lang, Key::ImapMailbox).size(11).color(tokens.text_muted),
+                input("NorythmPasswd", es.mailbox, lang)
+                    .on_input(Message::EmailMailboxChanged)
+                    .padding(8)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fixed(160.0)),
+        ]
+        .spacing(8),
+        row![
+            column![
+                t(lang, Key::ImapEmail).size(11).color(tokens.text_muted),
+                input("you@gmail.com", es.email, lang)
+                    .on_input(Message::EmailAddressChanged)
+                    .padding(8)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                t(lang, Key::ImapAppPassword)
+                    .size(11)
+                    .color(tokens.text_muted),
+                input("xxxx xxxx xxxx xxxx", es.app_password, lang)
+                    .on_input(Message::EmailAppPasswordChanged)
+                    .secure(true)
+                    .padding(8)
+                    .style(input_style(tokens)),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(8),
+        checkbox(es.save_in_vault)
+            .label(tr(lang, Key::SaveInVault))
+            .text_shaping(text::Shaping::Advanced)
+            .on_toggle(Message::EmailSaveInVaultToggled),
+        t(lang, Key::ExportBackupPassword)
+            .size(11)
+            .color(tokens.text_muted),
+        input(
+            tr(lang, Key::ExportBackupPassword),
+            es.backup_password,
+            lang
+        )
+        .on_input(Message::EmailBackupPasswordChanged)
+        .secure(true)
+        .padding(8)
+        .style(input_style(tokens)),
+        row![push_btn, refresh_btn]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    ]
+    .spacing(9);
+
+    if let Some(err) = es.error {
+        sec = sec.push(txt_block(err, lang).size(12).color(tokens.danger));
+    }
+
+    if es.list.is_empty() {
+        sec = sec.push(
+            t(lang, Key::NoEmailBackups)
+                .size(12)
+                .color(tokens.text_muted),
+        );
+    } else {
+        let mut list_col = column![].spacing(6);
+        for item in es.list {
+            let restore_item_btn = if es.busy {
+                button(t(lang, Key::Restoring).size(11))
+                    .padding(Padding::from([5, 10]))
+                    .style(secondary_btn(tokens))
+            } else {
+                button(t(lang, Key::RestoreAndMerge).size(11))
+                    .on_press(Message::EmailPullAndRestore {
+                        uid: item.uid,
+                        overwrite: restore_overwrite,
+                    })
+                    .padding(Padding::from([5, 10]))
+                    .style(secondary_btn(tokens))
+            };
+            list_col = list_col.push(hairline(tokens)).push(
+                row![
+                    column![
+                        txt(&item.filename).size(13),
+                        txt(format!(
+                            "UID {} · {} · {}",
+                            item.uid,
+                            format_bytes(item.size_bytes as u64),
+                            item.date
+                        ))
+                        .size(11)
+                        .color(tokens.text_muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    restore_item_btn,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        sec = sec.push(list_col);
+    }
+
+    sec.into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -190,6 +385,7 @@ pub fn backups_view<'a>(
     restore_overwrite: bool,
     restore_busy: bool,
     restore_summary: Option<&'a str>,
+    email_sync: EmailSyncViewData<'a>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -204,6 +400,7 @@ pub fn backups_view<'a>(
         restore_overwrite,
         restore_busy,
         restore_summary,
+        email_sync,
         lang,
         tokens,
     );

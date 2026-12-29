@@ -16,12 +16,14 @@ use iced::{Alignment, Color, Element, Length, Padding, Size, Subscription, Task,
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
+use masterpasswd_core::email_sync::{self, EmailBackupInfo};
 use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
 use masterpasswd_core::vault::{
-    self, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet, WalletField,
+    self, EmailSyncConfig, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet,
+    WalletField,
 };
 use zeroize::Zeroize;
 
@@ -308,6 +310,21 @@ pub enum Message {
     RunRestoreBackup,
     RestoreCompleted(Result<(VaultPayload, String, MergeStats), String>),
 
+    // Gmail / IMAP Email Sync
+    EmailApplyGmailPreset,
+    EmailHostChanged(String),
+    EmailPortChanged(String),
+    EmailMailboxChanged(String),
+    EmailAddressChanged(String),
+    EmailAppPasswordChanged(String),
+    EmailSaveInVaultToggled(bool),
+    EmailBackupPasswordChanged(String),
+    EmailPushBackup,
+    EmailPushCompleted(Result<EmailBackupInfo, String>),
+    EmailRefreshList,
+    EmailListCompleted(Result<Vec<EmailBackupInfo>, String>),
+    EmailPullAndRestore { uid: u32, overwrite: bool },
+
     // Wallets
     SelectWallet(String),
     ToggleWalletFieldReveal(String, usize),
@@ -403,6 +420,18 @@ struct App {
     restore_busy: bool,
     restore_summary: Option<String>,
 
+    // Gmail / IMAP Email Sync
+    email_host: String,
+    email_port: String,
+    email_mailbox: String,
+    email_address: String,
+    email_app_password: String,
+    email_save_in_vault: bool,
+    email_backup_password: String,
+    email_sync_busy: bool,
+    email_backups: Vec<EmailBackupInfo>,
+    email_sync_error: Option<String>,
+
     // Wallets
     selected_wallet_id: Option<String>,
     revealed_wallet_fields: HashSet<(String, usize)>,
@@ -487,6 +516,17 @@ impl App {
             restore_overwrite: false,
             restore_busy: false,
             restore_summary: None,
+
+            email_host: "imap.gmail.com".to_string(),
+            email_port: "993".to_string(),
+            email_mailbox: "NorythmPasswd".to_string(),
+            email_address: String::new(),
+            email_app_password: String::new(),
+            email_save_in_vault: false,
+            email_backup_password: String::new(),
+            email_sync_busy: false,
+            email_backups: Vec::new(),
+            email_sync_error: None,
 
             selected_wallet_id: None,
             revealed_wallet_fields: HashSet::new(),
@@ -586,6 +626,11 @@ impl App {
         self.confirm_password.zeroize();
         self.export_backup_password.zeroize();
         self.restore_password.zeroize();
+        self.email_app_password.zeroize();
+        self.email_backup_password.zeroize();
+        self.email_backups.clear();
+        self.email_sync_error = None;
+        self.email_sync_busy = false;
         self.backup_codes_input.zeroize();
         self.pw_current.zeroize();
         self.pw_new.zeroize();
@@ -974,6 +1019,23 @@ impl App {
                 }
                 self.app_state
                     .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
+                if let Some(ref es) = loaded.payload.email_sync {
+                    self.email_host = es.host.clone();
+                    self.email_port = es.port.to_string();
+                    self.email_mailbox = es.mailbox.clone();
+                    self.email_address = es.email.clone();
+                    self.email_app_password = es.app_password.clone().unwrap_or_default();
+                    self.email_save_in_vault = true;
+                } else {
+                    self.email_host = "imap.gmail.com".to_string();
+                    self.email_port = "993".to_string();
+                    self.email_mailbox = "NorythmPasswd".to_string();
+                    self.email_address.clear();
+                    self.email_app_password.zeroize();
+                    self.email_save_in_vault = false;
+                }
+                self.email_backups.clear();
+                self.email_sync_error = None;
                 self.app_state.set_vault(loaded.payload.clone());
                 self.vault_snapshot = Some(loaded.payload);
                 self.refresh_audit();
@@ -1536,6 +1598,7 @@ impl App {
 
             Message::RestoreCompleted(Ok((merged_payload, scope, stats))) => {
                 self.restore_busy = false;
+                self.email_sync_busy = false;
                 self.app_state.set_vault(merged_payload.clone());
                 self.vault_snapshot = Some(merged_payload);
                 self.refresh_audit();
@@ -1554,8 +1617,255 @@ impl App {
 
             Message::RestoreCompleted(Err(e)) => {
                 self.restore_busy = false;
+                self.email_sync_busy = false;
                 self.show_toast(e, true);
                 Task::none()
+            }
+
+            // Gmail / IMAP Email Sync
+            Message::EmailApplyGmailPreset => {
+                self.email_host = "imap.gmail.com".to_string();
+                self.email_port = "993".to_string();
+                if self.email_mailbox.trim().is_empty() {
+                    self.email_mailbox = "NorythmPasswd".to_string();
+                }
+                Task::none()
+            }
+
+            Message::EmailHostChanged(v) => {
+                self.email_host = v;
+                Task::none()
+            }
+
+            Message::EmailPortChanged(v) => {
+                self.email_port = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                Task::none()
+            }
+
+            Message::EmailMailboxChanged(v) => {
+                self.email_mailbox = v;
+                Task::none()
+            }
+
+            Message::EmailAddressChanged(v) => {
+                self.email_address = v;
+                Task::none()
+            }
+
+            Message::EmailAppPasswordChanged(v) => {
+                self.email_app_password = v;
+                Task::none()
+            }
+
+            Message::EmailSaveInVaultToggled(v) => {
+                self.email_save_in_vault = v;
+                if !v {
+                    if let Some(mut next_payload) = self.vault_snapshot.clone() {
+                        if next_payload.email_sync.is_some() {
+                            next_payload.email_sync = None;
+                            return self.persist_payload(next_payload);
+                        }
+                    }
+                }
+                Task::none()
+            }
+
+            Message::EmailBackupPasswordChanged(v) => {
+                self.email_backup_password = v;
+                Task::none()
+            }
+
+            Message::EmailPushBackup => {
+                if self.email_sync_busy {
+                    return Task::none();
+                }
+                let Some(mut payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let key_opt = self
+                    .app_state
+                    .master_key
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
+                    return Task::none();
+                };
+                let params = self.app_state.argon2_params().unwrap_or_default();
+                let cfg = self.current_email_sync_config(false);
+                let mut app_pw = self.email_app_password.clone();
+                let mut custom_bpw = self.email_backup_password.clone();
+                let save_cfg = self.email_save_in_vault;
+                let vault_path = PathBuf::from(self.vault_path_input.trim());
+
+                let mut save_task = Task::none();
+                if save_cfg {
+                    payload.email_sync = Some(self.current_email_sync_config(true));
+                    save_task = self.persist_payload(payload.clone());
+                } else if payload.email_sync.is_some() {
+                    payload.email_sync = None;
+                    save_task = self.persist_payload(payload.clone());
+                }
+                let _ = vault_path;
+
+                self.email_sync_busy = true;
+                self.email_sync_error = None;
+                let filename = format!(
+                    "vault_{}.npbak",
+                    masterpasswd_core::audit::Utc::now().format("%Y%m%d_%H%M%S")
+                );
+
+                let push_task = Task::perform(
+                    async move {
+                        let npbak = if custom_bpw.trim().is_empty() {
+                            backup::encode_encrypted_backup(
+                                &payload,
+                                BackupScope::FullVault,
+                                &key,
+                                salt,
+                                params,
+                            )
+                        } else {
+                            backup::encode_encrypted_backup_with_password(
+                                &payload,
+                                BackupScope::FullVault,
+                                &custom_bpw,
+                            )
+                        };
+                        custom_bpw.zeroize();
+                        let npbak_bytes = npbak.map_err(|e| e.to_string())?;
+                        let res = email_sync::push_backup_to_imap(
+                            &cfg,
+                            &app_pw,
+                            &filename,
+                            &npbak_bytes,
+                        )
+                        .await
+                        .map_err(|e| e.to_string());
+                        app_pw.zeroize();
+                        res
+                    },
+                    Message::EmailPushCompleted,
+                );
+                Task::batch([save_task, push_task])
+            }
+
+            Message::EmailPushCompleted(Ok(info)) => {
+                self.email_sync_busy = false;
+                self.email_sync_error = None;
+                self.email_backups.retain(|b| b.uid != info.uid || info.uid == 0);
+                self.email_backups.insert(0, info);
+                self.show_toast(tr(self.lang, Key::ToastEmailPushed), false);
+                Task::none()
+            }
+
+            Message::EmailPushCompleted(Err(e)) => {
+                self.email_sync_busy = false;
+                self.email_sync_error = Some(e.clone());
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            Message::EmailRefreshList => {
+                if self.email_sync_busy {
+                    return Task::none();
+                }
+                let cfg = self.current_email_sync_config(false);
+                let mut app_pw = self.email_app_password.clone();
+                let mut save_task = Task::none();
+                if self.email_save_in_vault {
+                    if let Some(mut next_payload) = self.vault_snapshot.clone() {
+                        next_payload.email_sync = Some(self.current_email_sync_config(true));
+                        save_task = self.persist_payload(next_payload);
+                    }
+                }
+                self.email_sync_busy = true;
+                self.email_sync_error = None;
+                let list_task = Task::perform(
+                    async move {
+                        let res = email_sync::list_imap_backups(&cfg, &app_pw)
+                            .await
+                            .map_err(|e| e.to_string());
+                        app_pw.zeroize();
+                        res
+                    },
+                    Message::EmailListCompleted,
+                );
+                Task::batch([save_task, list_task])
+            }
+
+            Message::EmailListCompleted(Ok(list)) => {
+                self.email_sync_busy = false;
+                self.email_sync_error = None;
+                self.email_backups = list;
+                Task::none()
+            }
+
+            Message::EmailListCompleted(Err(e)) => {
+                self.email_sync_busy = false;
+                self.email_sync_error = Some(e.clone());
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            Message::EmailPullAndRestore { uid, overwrite } => {
+                if self.email_sync_busy || self.restore_busy {
+                    return Task::none();
+                }
+                let Some(mut payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let key_opt = self
+                    .app_state
+                    .master_key
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
+                    return Task::none();
+                };
+                let params = self.app_state.argon2_params().unwrap_or_default();
+                let vault_path = PathBuf::from(self.vault_path_input.trim());
+                let cfg = self.current_email_sync_config(false);
+                let mut app_pw = self.email_app_password.clone();
+                let mut decrypt_pw = if !self.email_backup_password.is_empty() {
+                    self.email_backup_password.clone()
+                } else {
+                    self.restore_password.clone()
+                };
+
+                self.email_sync_busy = true;
+                self.restore_busy = true;
+                self.email_sync_error = None;
+
+                Task::perform(
+                    async move {
+                        let (_fname, npbak_bytes) =
+                            email_sync::pull_imap_backup(&cfg, &app_pw, uid)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        app_pw.zeroize();
+
+                        let env = if decrypt_pw.is_empty() {
+                            backup::restore_encrypted_backup_bytes_with_key(
+                                &npbak_bytes,
+                                &key,
+                            )
+                        } else {
+                            backup::restore_encrypted_backup_bytes(&npbak_bytes, &decrypt_pw)
+                        }
+                        .map_err(|e| e.to_string())?;
+                        decrypt_pw.zeroize();
+
+                        let scope = env.scope.to_string();
+                        let stats = backup::merge_backup_into_vault(&mut payload, env, overwrite);
+                        vault::save_vault(&vault_path, key.as_ref(), salt, params, &payload)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok((payload, scope, stats))
+                    },
+                    Message::RestoreCompleted,
+                )
             }
 
             // Wallets
@@ -2057,6 +2367,46 @@ impl App {
         self.persist_payload(next_payload)
     }
 
+    fn current_email_sync_config(&self, include_password: bool) -> EmailSyncConfig {
+        let port = self.email_port.trim().parse::<u16>().unwrap_or(993);
+        let host = if self.email_host.trim().is_empty() {
+            "imap.gmail.com".to_string()
+        } else {
+            self.email_host.trim().to_string()
+        };
+        let mailbox = if self.email_mailbox.trim().is_empty() {
+            "NorythmPasswd".to_string()
+        } else {
+            self.email_mailbox.trim().to_string()
+        };
+        EmailSyncConfig {
+            host,
+            port,
+            email: self.email_address.trim().to_string(),
+            mailbox,
+            app_password: if include_password && !self.email_app_password.trim().is_empty() {
+                Some(self.email_app_password.clone())
+            } else {
+                None
+            },
+        }
+    }
+
+    fn email_sync_view_data(&self) -> views::backups::EmailSyncViewData<'_> {
+        views::backups::EmailSyncViewData {
+            host: &self.email_host,
+            port: &self.email_port,
+            email: &self.email_address,
+            mailbox: &self.email_mailbox,
+            app_password: &self.email_app_password,
+            save_in_vault: self.email_save_in_vault,
+            backup_password: &self.email_backup_password,
+            busy: self.email_sync_busy,
+            list: &self.email_backups,
+            error: self.email_sync_error.as_deref(),
+        }
+    }
+
     fn trigger_backup(&mut self, granular: bool) -> Task<Message> {
         if self.backup_busy {
             return Task::none();
@@ -2207,6 +2557,7 @@ impl App {
                 self.restore_overwrite,
                 self.restore_busy,
                 self.restore_summary.as_deref(),
+                self.email_sync_view_data(),
                 self.lang,
                 tokens,
             ),
@@ -2264,6 +2615,7 @@ impl App {
                 self.restore_overwrite,
                 self.restore_busy,
                 self.restore_summary.as_deref(),
+                self.email_sync_view_data(),
                 tokens,
             ),
         };

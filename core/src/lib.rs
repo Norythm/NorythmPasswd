@@ -5,6 +5,7 @@ pub mod audit;
 pub mod backup;
 pub mod backup_codes;
 pub mod crypto;
+pub mod email_sync;
 pub mod license;
 pub mod passgen;
 pub mod safe;

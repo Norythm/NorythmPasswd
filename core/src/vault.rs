@@ -143,6 +143,44 @@ where
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub struct EmailSyncConfig {
+    #[serde(default = "default_imap_host")]
+    pub host: String,
+    #[serde(default = "default_imap_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default = "default_imap_mailbox")]
+    pub mailbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_password: Option<String>,
+}
+
+fn default_imap_host() -> String {
+    "imap.gmail.com".to_string()
+}
+
+fn default_imap_port() -> u16 {
+    993
+}
+
+fn default_imap_mailbox() -> String {
+    "NorythmPasswd".to_string()
+}
+
+impl Default for EmailSyncConfig {
+    fn default() -> Self {
+        Self {
+            host: default_imap_host(),
+            port: default_imap_port(),
+            email: String::new(),
+            mailbox: default_imap_mailbox(),
+            app_password: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct VaultPayload {
     #[serde(deserialize_with = "map_or_legacy_array", default)]
@@ -155,6 +193,8 @@ pub struct VaultPayload {
     pub wallets: Vec<Wallet>,
     #[serde(default)]
     pub safe_files: Vec<SafeFileMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_sync: Option<EmailSyncConfig>,
 }
 
 impl VaultPayload {
@@ -505,6 +545,9 @@ impl Zeroize for VaultPayload {
         self.wallets.zeroize();
         self.safe_files.zeroize();
         self.section_settings.zeroize();
+        if let Some(mut es) = self.email_sync.take() {
+            es.zeroize();
+        }
     }
 }
 

@@ -227,6 +227,34 @@ enum Commands {
     /// Change the vault master password (re-encrypts vault.enc and Digital Safe files)
     #[command(alias = "change-password")]
     Passwd,
+
+    /// Push, list, or pull encrypted .npbak backups via Gmail / IMAP
+    #[command(name = "email-backup")]
+    EmailBackup {
+        #[command(subcommand)]
+        action: EmailBackupAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum EmailBackupAction {
+    /// Encrypt and push a full vault backup (.npbak) to Gmail / IMAP
+    Push {
+        /// Encrypt with a separate backup password (Authy-style)
+        #[arg(long = "backup-password")]
+        backup_password: bool,
+    },
+    /// List encrypted backups stored in the configured IMAP mailbox
+    #[command(alias = "ls")]
+    List,
+    /// Pull, decrypt, and merge an encrypted backup by IMAP UID
+    Pull {
+        /// IMAP UID reported by `np email-backup list`
+        uid: u32,
+        /// Overwrite existing entries, TOTP secrets, or backup codes on conflict
+        #[arg(long)]
+        overwrite: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2729,6 +2757,264 @@ async fn main() {
                         e
                     );
                     std::process::exit(1);
+                }
+            }
+        }
+
+        Commands::EmailBackup { action } => {
+            use masterpasswd_core::email_sync;
+            use masterpasswd_core::vault::EmailSyncConfig;
+            use zeroize::Zeroizing;
+
+            let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{}: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
+
+            let (cfg, app_pw, config_changed) = {
+                let existing = loaded.payload.email_sync.clone();
+                let mut cfg = existing.clone().unwrap_or_default();
+                let mut prompted = false;
+
+                if cfg.email.trim().is_empty() {
+                    prompted = true;
+                    let host_in = prompt_line(&format!("IMAP Host [{}]: ", cfg.host));
+                    if !host_in.is_empty() {
+                        cfg.host = host_in;
+                    }
+                    let port_in = prompt_line(&format!("IMAP Port [{}]: ", cfg.port));
+                    if let Ok(p) = port_in.parse::<u16>() {
+                        if p > 0 {
+                            cfg.port = p;
+                        }
+                    }
+                    let box_in = prompt_line(&format!("Mailbox [{}]: ", cfg.mailbox));
+                    if !box_in.is_empty() {
+                        cfg.mailbox = box_in;
+                    }
+                    let email_in = prompt_line("Email address: ");
+                    if email_in.is_empty() {
+                        eprintln!("{}: Email address is required.", "Error".red().bold());
+                        std::process::exit(1);
+                    }
+                    cfg.email = email_in;
+                }
+
+                let app_pw = match cfg.app_password.as_deref().filter(|p| !p.trim().is_empty()) {
+                    Some(saved) => Zeroizing::new(saved.to_string()),
+                    None => {
+                        prompted = true;
+                        let pw = prompt_password("IMAP App Password: ");
+                        if pw.trim().is_empty() {
+                            eprintln!("{}: IMAP App Password is required.", "Error".red().bold());
+                            std::process::exit(1);
+                        }
+                        Zeroizing::new(pw)
+                    }
+                };
+
+                let mut changed = false;
+                if prompted && !PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+                    let save_ans = prompt_line("Save IMAP config inside encrypted vault? (y/N): ");
+                    if save_ans.eq_ignore_ascii_case("y") || save_ans.eq_ignore_ascii_case("yes") {
+                        let mut to_save = cfg.clone();
+                        to_save.app_password = Some(app_pw.to_string());
+                        loaded.payload.email_sync = Some(to_save);
+                        changed = true;
+                    }
+                }
+                (cfg, app_pw, changed)
+            };
+
+            if config_changed {
+                if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                    eprintln!(
+                        "{}: Failed to save IMAP config to vault: {}",
+                        "Error".red().bold(),
+                        e
+                    );
+                    std::process::exit(1);
+                }
+            }
+
+            match action {
+                EmailBackupAction::Push { backup_password } => {
+                    let npbak = if backup_password {
+                        let mut bpw = prompt_password("Backup Password: ");
+                        if bpw.is_empty() {
+                            eprintln!("{}: Backup password cannot be empty.", "Error".red().bold());
+                            std::process::exit(1);
+                        }
+                        if !PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+                            let mut confirm = prompt_password("Confirm Backup Password: ");
+                            if bpw != confirm {
+                                bpw.zeroize();
+                                confirm.zeroize();
+                                eprintln!("{}: Passwords do not match.", "Error".red().bold());
+                                std::process::exit(1);
+                            }
+                            confirm.zeroize();
+                        }
+                        let encoded = backup::encode_encrypted_backup_with_password(
+                            &loaded.payload,
+                            BackupScope::FullVault,
+                            &bpw,
+                        );
+                        bpw.zeroize();
+                        encoded
+                    } else {
+                        backup::encode_encrypted_backup(
+                            &loaded.payload,
+                            BackupScope::FullVault,
+                            &loaded.key,
+                            loaded.salt,
+                            loaded.params,
+                        )
+                    };
+
+                    let npbak_bytes = match npbak {
+                        Ok(b) => b,
+                        Err(e) => {
+                            eprintln!("{}: Failed to encrypt backup: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+
+                    let filename = format!("vault_{}.npbak", chrono_lite_date());
+                    let push_cfg: EmailSyncConfig = cfg;
+                    match email_sync::push_backup_to_imap(
+                        &push_cfg,
+                        &app_pw,
+                        &filename,
+                        &npbak_bytes,
+                    )
+                    .await
+                    {
+                        Ok(info) => {
+                            println!(
+                                "\n{} Pushed encrypted backup '{}' ({} bytes, UID {}) to {}/{}.\n",
+                                "✔".green().bold(),
+                                info.filename.cyan(),
+                                info.size_bytes,
+                                info.uid,
+                                push_cfg.email.bold(),
+                                push_cfg.mailbox.bold(),
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("{}: Email push failed: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+
+                EmailBackupAction::List => {
+                    match email_sync::list_imap_backups(&cfg, &app_pw).await {
+                        Ok(list) => {
+                            if list.is_empty() {
+                                println!(
+                                    "{}",
+                                    format!("No backups found in mailbox '{}'.", cfg.mailbox)
+                                        .yellow()
+                                );
+                            } else {
+                                println!(
+                                    "\n{} Encrypted backups in {}/{} ({}):",
+                                    "📧".bold(),
+                                    cfg.email.bold(),
+                                    cfg.mailbox.bold(),
+                                    list.len()
+                                );
+                                for item in list {
+                                    println!(
+                                        "  UID {:<6}  {:<28}  {:>8} B  {}",
+                                        item.uid.to_string().cyan(),
+                                        item.filename.green(),
+                                        item.size_bytes,
+                                        item.date.dimmed()
+                                    );
+                                }
+                                println!();
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("{}: Failed to list email backups: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+
+                EmailBackupAction::Pull { uid, overwrite } => {
+                    let (filename, npbak_bytes) =
+                        match email_sync::pull_imap_backup(&cfg, &app_pw, uid).await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                eprintln!(
+                                    "{}: Failed to pull backup UID {}: {}",
+                                    "Error".red().bold(),
+                                    uid,
+                                    e
+                                );
+                                std::process::exit(1);
+                            }
+                        };
+
+                    let mut backup_pass = prompt_password("Backup Master Password: ");
+                    let envelope =
+                        match backup::restore_encrypted_backup_bytes(&npbak_bytes, &backup_pass) {
+                            Ok(env) => {
+                                backup_pass.zeroize();
+                                env
+                            }
+                            Err(e) => {
+                                backup_pass.zeroize();
+                                eprintln!(
+                                    "{}: Failed to decrypt '{}': {}",
+                                    "Error".red().bold(),
+                                    filename,
+                                    e
+                                );
+                                std::process::exit(1);
+                            }
+                        };
+
+                    let scope_label = envelope.scope.to_string();
+                    let created_at = envelope.created_at.clone();
+                    let stats =
+                        backup::merge_backup_into_vault(&mut loaded.payload, envelope, overwrite);
+                    if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                        eprintln!(
+                            "{}: Failed to save restored vault: {}",
+                            "Error".red().bold(),
+                            e
+                        );
+                        std::process::exit(1);
+                    }
+
+                    println!(
+                        "\n{} Restored '{}' ({}, created {})",
+                        "✔".green().bold(),
+                        filename.cyan(),
+                        scope_label.cyan(),
+                        created_at.dimmed()
+                    );
+                    println!(
+                        "  Entries      : +{} added, ~{} updated, {} skipped",
+                        stats.entries_added, stats.entries_updated, stats.entries_skipped
+                    );
+                    println!(
+                        "  TOTP Secrets : ~{} updated, {} skipped",
+                        stats.totp_updated, stats.totp_skipped
+                    );
+                    println!(
+                        "  Backup Codes : +{} added, ~{} updated, {} skipped\n",
+                        stats.backup_codes_added,
+                        stats.backup_codes_updated,
+                        stats.backup_codes_skipped
+                    );
                 }
             }
         }

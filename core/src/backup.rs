@@ -346,13 +346,52 @@ pub async fn export_all_granular_backups_with_password(
     export_all_granular_backups(target_dir, payload, &key, salt, params).await
 }
 
-pub async fn restore_encrypted_backup(
-    file_path: &Path,
+pub fn encode_encrypted_backup(
+    payload: &VaultPayload,
+    scope: BackupScope,
+    key: &[u8; KEY_LEN],
+    salt: [u8; SALT_LEN],
+    params: Argon2Params,
+) -> Result<Vec<u8>, VaultError> {
+    let envelope = build_envelope(payload, scope);
+    let json = Zeroizing::new(serde_json::to_vec(&envelope)?);
+    Ok(crypto::encrypt_vault_v3_with_key(&json, key, salt, params)?)
+}
+
+pub fn encode_encrypted_backup_with_password(
+    payload: &VaultPayload,
+    scope: BackupScope,
+    backup_password: &str,
+) -> Result<Vec<u8>, VaultError> {
+    if backup_password.is_empty() {
+        return Err(VaultError::WeakPassword(
+            "backup password cannot be empty".to_string(),
+        ));
+    }
+    let salt = crypto::generate_salt();
+    let params = Argon2Params::default();
+    let key = crypto::derive_key_argon2id_with_params(backup_password.as_bytes(), &salt, params)?;
+    encode_encrypted_backup(payload, scope, &key, salt, params)
+}
+
+pub fn restore_encrypted_backup_bytes(
+    raw: &[u8],
     password: &str,
 ) -> Result<BackupEnvelope, VaultError> {
-    let raw = tokio::fs::read(file_path).await?;
-    let (plain, _key, _salt, _params) = crypto::decrypt_vault_v3(&raw, password.as_bytes())?;
-    let plain = Zeroizing::new(plain);
+    let (plain, _key, _salt, _params) = crypto::decrypt_vault_v3(raw, password.as_bytes())?;
+    decode_backup_envelope(&plain)
+}
+
+pub fn restore_encrypted_backup_bytes_with_key(
+    raw: &[u8],
+    key: &[u8; KEY_LEN],
+) -> Result<BackupEnvelope, VaultError> {
+    let (plain, _salt, _params) = crypto::decrypt_vault_v3_with_key(raw, key)?;
+    decode_backup_envelope(&plain)
+}
+
+fn decode_backup_envelope(plain: &[u8]) -> Result<BackupEnvelope, VaultError> {
+    let plain = Zeroizing::new(plain.to_vec());
     let envelope: BackupEnvelope = serde_json::from_slice(&plain)?;
     if envelope.version != BACKUP_ENVELOPE_VERSION {
         return Err(VaultError::Crypto(CryptoError::InvalidHeader(format!(
@@ -361,6 +400,14 @@ pub async fn restore_encrypted_backup(
         ))));
     }
     Ok(envelope)
+}
+
+pub async fn restore_encrypted_backup(
+    file_path: &Path,
+    password: &str,
+) -> Result<BackupEnvelope, VaultError> {
+    let raw = tokio::fs::read(file_path).await?;
+    restore_encrypted_backup_bytes(&raw, password)
 }
 
 pub fn merge_backup_into_vault(

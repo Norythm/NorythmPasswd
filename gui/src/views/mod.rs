@@ -42,6 +42,19 @@ pub fn centered_sheet<'a>(
     .into()
 }
 
+/// Format a byte count into a human-readable size string (`512 B`, `4.2 KB`, `1.8 MB`).
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes >= MB as u64 {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else if bytes >= KB as u64 {
+        format!("{:.1} KB", bytes as f64 / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// Format a 6- or 8-digit ASCII TOTP code with clean spacing (`514 564` / `1234 5678`).
 pub fn format_totp_code(code: &str) -> String {
     let bytes = code.as_bytes();
