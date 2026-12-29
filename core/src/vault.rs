@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use rand::{rngs::OsRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -60,6 +61,22 @@ pub struct Wallet {
     pub color: String,
     #[serde(default)]
     pub fields: Vec<WalletField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Zeroize, ZeroizeOnDrop)]
+pub struct SafeFileMeta {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub original_name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub added_at: String,
+    #[serde(default)]
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -129,6 +146,51 @@ pub struct VaultPayload {
     pub section_settings: SectionSettings,
     #[serde(default)]
     pub wallets: Vec<Wallet>,
+    #[serde(default)]
+    pub safe_files: Vec<SafeFileMeta>,
+}
+
+impl VaultPayload {
+    pub fn add_wallet(&mut self, mut wallet: Wallet) -> String {
+        if wallet.id.trim().is_empty() {
+            let mut rnd = [0u8; 8];
+            OsRng.fill_bytes(&mut rnd);
+            wallet.id = format!("WALLET_{}", hex::encode_upper(rnd));
+        }
+        let id = wallet.id.clone();
+        if let Some(existing) = self.wallets.iter_mut().find(|w| w.id == id) {
+            *existing = wallet;
+        } else {
+            self.wallets.push(wallet);
+        }
+        id
+    }
+
+    pub fn get_wallet(&self, id_or_name: &str) -> Option<&Wallet> {
+        let q = id_or_name.trim();
+        self.wallets
+            .iter()
+            .find(|w| w.id == q)
+            .or_else(|| {
+                self.wallets
+                    .iter()
+                    .find(|w| w.id.eq_ignore_ascii_case(q) || w.name.eq_ignore_ascii_case(q))
+            })
+    }
+
+    pub fn remove_wallet(&mut self, id_or_name: &str) -> Option<Wallet> {
+        let q = id_or_name.trim();
+        let idx = self
+            .wallets
+            .iter()
+            .position(|w| w.id == q)
+            .or_else(|| {
+                self.wallets
+                    .iter()
+                    .position(|w| w.id.eq_ignore_ascii_case(q) || w.name.eq_ignore_ascii_case(q))
+            })?;
+        Some(self.wallets.remove(idx))
+    }
 }
 
 impl Zeroize for VaultPayload {
@@ -142,6 +204,7 @@ impl Zeroize for VaultPayload {
             }
         }
         self.wallets.zeroize();
+        self.safe_files.zeroize();
         self.section_settings.zeroize();
     }
 }
@@ -625,5 +688,29 @@ mod tests {
         assert_eq!(parsed.section_settings.sections["Work"].order, Some(2));
         let serialized = serde_json::to_string(&parsed).expect("serialize");
         assert!(serialized.contains("\"order\":2"));
+    }
+
+    #[test]
+    fn wallet_helpers_add_get_remove() {
+        let mut payload = VaultPayload::default();
+
+        let mut w = Wallet::default();
+        w.wallet_type = "CRYPTO".to_string();
+        w.name = "Hardware Cold".to_string();
+        let assigned_id = payload.add_wallet(w);
+        assert!(assigned_id.starts_with("WALLET_"));
+
+        assert_eq!(
+            payload.get_wallet(&assigned_id).map(|x| x.name.as_str()),
+            Some("Hardware Cold")
+        );
+        assert_eq!(
+            payload.get_wallet("hardware cold").map(|x| x.id.as_str()),
+            Some(assigned_id.as_str())
+        );
+
+        let removed = payload.remove_wallet(&assigned_id).expect("remove wallet");
+        assert_eq!(removed.name, "Hardware Cold");
+        assert!(payload.get_wallet(&assigned_id).is_none());
     }
 }

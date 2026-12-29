@@ -11,9 +11,11 @@ use masterpasswd_core::audit;
 use masterpasswd_core::backup::{self, BackupScope};
 use masterpasswd_core::crypto::{self, Argon2Params, SALT_LEN};
 use masterpasswd_core::passgen::{self, PasswordOptions};
+use masterpasswd_core::safe;
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{
-    load_vault_with_password, save_vault, LoadedVault, VaultEntry, VaultPayload,
+    load_vault_with_password, save_vault, LoadedVault, VaultEntry, VaultPayload, Wallet,
+    WalletField,
 };
 use zeroize::Zeroize;
 
@@ -208,6 +210,87 @@ enum Commands {
         /// Overwrite existing entries, TOTP secrets, or backup codes on conflict
         #[arg(long)]
         overwrite: bool,
+    },
+
+    /// Manage encrypted wallets (crypto, bank cards, identities)
+    Wallet {
+        #[command(subcommand)]
+        action: WalletAction,
+    },
+
+    /// Manage Encrypted Digital Safe files (.npsafe)
+    Safe {
+        #[command(subcommand)]
+        action: SafeAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum WalletAction {
+    /// List all wallets in the vault
+    #[command(alias = "ls")]
+    List,
+    /// Add a new wallet
+    Add {
+        /// Wallet display name
+        #[arg(long)]
+        name: Option<String>,
+        /// Wallet type (e.g. CRYPTO, CARD, BANK, ID)
+        #[arg(long = "type")]
+        wallet_type: Option<String>,
+        /// Optional hex/named color tag
+        #[arg(long)]
+        color: Option<String>,
+    },
+    /// View wallet details
+    Get {
+        /// Wallet ID or name
+        #[arg(num_args = 1..)]
+        query: Vec<String>,
+        /// Reveal secret fields instead of masking them
+        #[arg(short, long)]
+        show: bool,
+    },
+    /// Remove a wallet
+    #[command(alias = "delete")]
+    Rm {
+        /// Wallet ID or name
+        #[arg(num_args = 1..)]
+        query: Vec<String>,
+        /// Skip confirmation prompt
+        #[arg(short, long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SafeAction {
+    /// List all encrypted files stored in the Digital Safe
+    #[command(alias = "ls")]
+    List,
+    /// Encrypt and add a file to the Digital Safe
+    Add {
+        /// Path to file to encrypt into the safe
+        file: PathBuf,
+        /// Optional description / notes
+        #[arg(short, long)]
+        notes: Option<String>,
+    },
+    /// Decrypt and export a safe file to disk (verifies SHA-256)
+    Export {
+        /// Safe file ID (or unique prefix) or original filename
+        id_or_name: String,
+        /// Destination file path or directory
+        dest: PathBuf,
+    },
+    /// Delete a file from the Digital Safe
+    #[command(alias = "delete")]
+    Rm {
+        /// Safe file ID (or unique prefix) or original filename
+        id_or_name: String,
+        /// Skip confirmation prompt
+        #[arg(short, long)]
+        force: bool,
     },
 }
 
@@ -2204,6 +2287,381 @@ async fn main() {
                 );
             }
             println!();
+        }
+
+        Commands::Wallet { action } => match action {
+            WalletAction::List => {
+                let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{}: {}", "Error".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                };
+                if loaded.payload.wallets.is_empty() {
+                    println!("{}", "No wallets stored in the vault.".yellow());
+                    return;
+                }
+                println!(
+                    "\n{} ({} total)\n",
+                    "ENCRYPTED WALLETS".bold().underline(),
+                    loaded.payload.wallets.len().to_string().cyan()
+                );
+                for w in &loaded.payload.wallets {
+                    let wtype = if w.wallet_type.is_empty() {
+                        "GENERIC"
+                    } else {
+                        w.wallet_type.as_str()
+                    };
+                    println!(
+                        "  [{}] {} ({}) - {} field(s)",
+                        w.id.dimmed(),
+                        w.name.bold().cyan(),
+                        wtype.magenta(),
+                        w.fields.len()
+                    );
+                }
+                println!();
+            }
+
+            WalletAction::Add {
+                name,
+                wallet_type,
+                color,
+            } => {
+                let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{}: {}", "Error".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                };
+                let w_name = match name {
+                    Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+                    _ => {
+                        let n = prompt_line("Wallet Name: ");
+                        if n.is_empty() {
+                            eprintln!("{}: Wallet name cannot be empty.", "Error".red().bold());
+                            return;
+                        }
+                        n
+                    }
+                };
+                let w_type = match wallet_type {
+                    Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+                    _ => {
+                        let t = prompt_line("Wallet Type [CRYPTO]: ");
+                        if t.is_empty() {
+                            "CRYPTO".to_string()
+                        } else {
+                            t
+                        }
+                    }
+                };
+                let w_color = color.unwrap_or_default();
+
+                let mut fields = Vec::new();
+                println!(
+                    "{}",
+                    "Add wallet fields (leave field name empty when done):".cyan()
+                );
+                loop {
+                    let f_name = prompt_line("Field Name: ");
+                    if f_name.is_empty() {
+                        break;
+                    }
+                    let f_val = prompt_line("Field Value: ");
+                    let sec_ans = prompt_line("Mark as secret? (y/N): ");
+                    let is_secret =
+                        sec_ans.eq_ignore_ascii_case("y") || sec_ans.eq_ignore_ascii_case("yes");
+                    let mut wf = WalletField::default();
+                    wf.name = f_name;
+                    wf.value = f_val;
+                    wf.is_secret = is_secret;
+                    fields.push(wf);
+                }
+
+                let mut wallet = Wallet::default();
+                wallet.name = w_name.clone();
+                wallet.wallet_type = w_type;
+                wallet.color = w_color;
+                wallet.fields = fields;
+
+                let assigned_id = loaded.payload.add_wallet(wallet);
+                if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                    eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
+                    std::process::exit(1);
+                }
+                println!(
+                    "{} Wallet '{}' added (ID: {}).",
+                    "✔".green().bold(),
+                    w_name.cyan(),
+                    assigned_id.bold()
+                );
+            }
+
+            WalletAction::Get { query, show } => {
+                let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{}: {}", "Error".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                };
+                let q = query.join(" ");
+                let Some(w) = loaded.payload.get_wallet(&q) else {
+                    eprintln!("{}: Wallet '{}' not found.", "Error".red().bold(), q);
+                    std::process::exit(1);
+                };
+                println!("\n{}", format!("=== {} ===", w.name).bold().cyan());
+                println!("{}: {}", "ID".dimmed(), w.id);
+                if !w.wallet_type.is_empty() {
+                    println!("{}: {}", "Type".dimmed(), w.wallet_type.magenta());
+                }
+                if !w.color.is_empty() {
+                    println!("{}: {}", "Color".dimmed(), w.color);
+                }
+                for f in &w.fields {
+                    if f.is_secret && !show {
+                        println!("{}: {}", f.name.bold(), "•••••••• (use --show)".dimmed());
+                    } else {
+                        println!("{}: {}", f.name.bold(), f.value);
+                    }
+                }
+                println!();
+            }
+
+            WalletAction::Rm { query, force } => {
+                let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("{}: {}", "Error".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                };
+                let q = query.join(" ");
+                let Some(target) = loaded.payload.get_wallet(&q) else {
+                    eprintln!("{}: Wallet '{}' not found.", "Error".red().bold(), q);
+                    std::process::exit(1);
+                };
+                let target_id = target.id.clone();
+                let target_name = target.name.clone();
+                if !force {
+                    let confirm = prompt_line(&format!(
+                        "Are you sure you want to delete wallet '{}' ({})? (y/N): ",
+                        target_name.red().bold(),
+                        target_id
+                    ));
+                    if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
+                        println!("Aborted.");
+                        return;
+                    }
+                }
+                loaded.payload.remove_wallet(&target_id);
+                if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                    eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
+                    std::process::exit(1);
+                }
+                println!(
+                    "{} Wallet '{}' deleted.",
+                    "✔".green().bold(),
+                    target_name.cyan()
+                );
+            }
+        },
+
+        Commands::Safe { action } => {
+            let vault_dir = vault_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("."));
+
+            match action {
+                SafeAction::List => {
+                    let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    if loaded.payload.safe_files.is_empty() {
+                        println!("{}", "No encrypted files stored in the Digital Safe.".yellow());
+                        return;
+                    }
+                    println!(
+                        "\n{} ({} total)\n",
+                        "ENCRYPTED DIGITAL SAFE".bold().underline(),
+                        loaded.payload.safe_files.len().to_string().cyan()
+                    );
+                    for sf in &loaded.payload.safe_files {
+                        let short_id = &sf.id[..sf.id.len().min(12)];
+                        println!(
+                            "  [{}] {} ({} bytes, added {})",
+                            short_id.dimmed(),
+                            sf.original_name.bold().cyan(),
+                            sf.size_bytes,
+                            sf.added_at.dimmed()
+                        );
+                        if !sf.notes.is_empty() {
+                            println!("      Notes: {}", sf.notes);
+                        }
+                    }
+                    println!();
+                }
+
+                SafeAction::Add { file, notes } => {
+                    let abs_src = resolve_destination_path(&file);
+                    if !abs_src.exists() {
+                        eprintln!(
+                            "{}: Source file '{}' not found.",
+                            "Error".red().bold(),
+                            abs_src.display()
+                        );
+                        std::process::exit(1);
+                    }
+                    let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let meta = match safe::add_safe_file(
+                        &vault_dir,
+                        &abs_src,
+                        notes.unwrap_or_default(),
+                        &loaded.key,
+                        loaded.salt,
+                        loaded.params,
+                    )
+                    .await
+                    {
+                        Ok(m) => m,
+                        Err(e) => {
+                            eprintln!("{}: Failed to encrypt safe file: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let id = meta.id.clone();
+                    let name = meta.original_name.clone();
+                    let size = meta.size_bytes;
+                    loaded.payload.safe_files.push(meta);
+                    if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                        eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "{} Encrypted '{}' ({} bytes) into Digital Safe (ID: {}).",
+                        "✔".green().bold(),
+                        name.cyan(),
+                        size,
+                        id.bold()
+                    );
+                }
+
+                SafeAction::Export { id_or_name, dest } => {
+                    let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let q = id_or_name.trim();
+                    let Some(meta) = loaded
+                        .payload
+                        .safe_files
+                        .iter()
+                        .find(|sf| sf.id == q)
+                        .or_else(|| {
+                            loaded.payload.safe_files.iter().find(|sf| {
+                                sf.id.starts_with(q) || sf.original_name.eq_ignore_ascii_case(q)
+                            })
+                        })
+                    else {
+                        eprintln!("{}: Safe file '{}' not found.", "Error".red().bold(), q);
+                        std::process::exit(1);
+                    };
+                    let abs_dest = resolve_destination_path(&dest);
+                    match safe::export_safe_file(&vault_dir, meta, &abs_dest, &loaded.key).await {
+                        Ok(out_path) => {
+                            println!(
+                                "{} Decrypted & verified '{}' -> {}",
+                                "✔".green().bold(),
+                                meta.original_name.cyan(),
+                                out_path.display().to_string().green()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("{}: Failed to export safe file: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+
+                SafeAction::Rm { id_or_name, force } => {
+                    let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    };
+                    let q = id_or_name.trim();
+                    let Some(idx) = loaded
+                        .payload
+                        .safe_files
+                        .iter()
+                        .position(|sf| sf.id == q)
+                        .or_else(|| {
+                            loaded.payload.safe_files.iter().position(|sf| {
+                                sf.id.starts_with(q) || sf.original_name.eq_ignore_ascii_case(q)
+                            })
+                        })
+                    else {
+                        eprintln!("{}: Safe file '{}' not found.", "Error".red().bold(), q);
+                        std::process::exit(1);
+                    };
+
+                    let target_id = loaded.payload.safe_files[idx].id.clone();
+                    let target_name = loaded.payload.safe_files[idx].original_name.clone();
+                    if !force {
+                        let confirm = prompt_line(&format!(
+                            "Are you sure you want to delete safe file '{}' ({})? (y/N): ",
+                            target_name.red().bold(),
+                            target_id
+                        ));
+                        if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes")
+                        {
+                            println!("Aborted.");
+                            return;
+                        }
+                    }
+
+                    if let Err(e) = safe::delete_safe_file(&vault_dir, &target_id).await {
+                        if !matches!(e, safe::SafeError::NotFound(_)) {
+                            eprintln!(
+                                "{}: Failed to delete safe file blob: {}",
+                                "Error".red().bold(),
+                                e
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                    loaded.payload.safe_files.remove(idx);
+                    if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
+                        eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "{} Safe file '{}' deleted.",
+                        "✔".green().bold(),
+                        target_name.cyan()
+                    );
+                }
+            }
         }
     }
 }
