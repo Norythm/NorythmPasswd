@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod audit;
+pub mod autofill;
 pub mod backup;
 pub mod backup_codes;
 pub mod crypto;

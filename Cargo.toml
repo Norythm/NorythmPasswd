@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "cli", "gui"]
+members = ["core", "cli", "gui", "mobile-core"]
 resolver = "2"
 
 [profile.release]

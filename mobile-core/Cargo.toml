@@ -1,0 +1,18 @@
+[package]
+name = "masterpasswd-mobile"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "masterpasswd_mobile"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+masterpasswd-core = { path = "../core" }
+uniffi = { version = "0.32", features = ["cli"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }
+zeroize = "1.8"
