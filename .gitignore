@@ -19,6 +19,12 @@ license-server/.wrangler/
 *.enc
 *.salt
 *.vault
+*.npbak
+*.npsafe
+license.ref
+.license.key
+.license.ref
+.np_config.json
 
 # Editor & OS files
 .DS_Store

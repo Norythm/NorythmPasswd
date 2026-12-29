@@ -1838,7 +1838,6 @@ impl App {
                 }
                 self.email_backups.clear();
                 self.email_sync_error = None;
-                self.app_state.set_vault(loaded.payload.clone());
                 self.vault_snapshot = Some(loaded.payload);
                 self.refresh_audit();
                 self.last_activity = Instant::now();
@@ -2579,7 +2578,6 @@ impl App {
                             }
                             self.passgen.expanded_login = false;
                         }
-                        self.app_state.set_vault(saved_payload.clone());
                         self.vault_snapshot = Some(saved_payload);
                         self.refresh_audit();
                         if !matches!(self.toast, Some((_, _, true, _))) {
@@ -2794,7 +2792,6 @@ impl App {
                         if from_email {
                             self.email_sync_error = None;
                         }
-                        self.app_state.set_vault(merged_payload.clone());
                         self.vault_snapshot = Some(merged_payload);
                         self.refresh_audit();
                         let summary = format!(
@@ -3330,7 +3327,6 @@ impl App {
                 self.safe_busy = false;
                 match result {
                     Ok((_meta, saved_payload)) => {
-                        self.app_state.set_vault(saved_payload.clone());
                         self.vault_snapshot = Some(saved_payload);
                         self.show_toast(tr(self.lang, Key::ToastFileAdded), false);
                     }
@@ -3462,7 +3458,6 @@ impl App {
                 self.safe_busy = false;
                 match result {
                     Ok(saved_payload) => {
-                        self.app_state.set_vault(saved_payload.clone());
                         self.vault_snapshot = Some(saved_payload);
                         self.show_toast(tr(self.lang, Key::ToastFileDeleted), false);
                     }
@@ -3794,7 +3789,6 @@ impl App {
                         {
                             self.app_state
                                 .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
-                            self.app_state.set_vault(loaded.payload.clone());
                             self.vault_snapshot = Some(loaded.payload);
                             self.refresh_audit();
                             self.show_toast(tr(self.lang, Key::ToastPasswordChanged), false);

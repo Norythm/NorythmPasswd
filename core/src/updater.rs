@@ -123,14 +123,25 @@ impl From<std::io::Error> for UpdaterError {
     }
 }
 
-/// Parse a `vX.Y.Z` or `X.Y.Z` semver tag (ignoring optional pre-release/build suffix).
-pub fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<String>,
+}
+
+fn parse_semver_full(tag: &str) -> Option<SemVer> {
     let trimmed = tag.trim();
     let stripped = trimmed
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
-    let core = stripped.split(['-', '+']).next()?.trim();
+    let without_build = stripped.split('+').next()?.trim();
+    let (core, pre_opt) = match without_build.split_once('-') {
+        Some((c, pre)) => (c.trim(), Some(pre.trim())),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -138,14 +149,62 @@ pub fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    let prerelease = match pre_opt {
+        Some(pre) if !pre.is_empty() => pre
+            .split('.')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
 }
 
-/// Returns `true` iff `latest` is strictly newer than `current`.
+fn cmp_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater, // 1.0.0 > 1.0.0-rc.1
+        (false, true) => return Ordering::Less,    // 1.0.0-rc.1 < 1.0.0
+        (false, false) => {}
+    }
+    for (ia, ib) in a.iter().zip(b.iter()) {
+        let ord = match (ia.parse::<u64>(), ib.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => na.cmp(&nb),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => ia.cmp(ib),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Parse a `vX.Y.Z` or `X.Y.Z` semver tag (ignoring optional pre-release/build suffix).
+pub fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
+    let v = parse_semver_full(tag)?;
+    Some((v.major, v.minor, v.patch))
+}
+
+/// Returns `true` iff `latest` is strictly newer than `current` (following SemVer 2.0
+/// including pre-release precedence, so `1.0.0 > 1.0.0-rc.1` and `1.0.0-rc.2 > 1.0.0-rc.1`).
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
-    match (parse_semver(current), parse_semver(latest)) {
-        (Some(cur), Some(lat)) => lat > cur,
-        _ => false,
+    let (Some(cur), Some(lat)) = (parse_semver_full(current), parse_semver_full(latest)) else {
+        return false;
+    };
+    match (lat.major, lat.minor, lat.patch).cmp(&(cur.major, cur.minor, cur.patch)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            cmp_prerelease(&lat.prerelease, &cur.prerelease) == std::cmp::Ordering::Greater
+        }
     }
 }
 
@@ -169,8 +228,9 @@ pub fn parse_sha256sums(content: &str, asset_name: &str) -> Option<String> {
             continue;
         }
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?;
+        let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
@@ -217,7 +277,10 @@ struct GithubRelease {
 }
 
 #[cfg(feature = "updater")]
-fn build_http_client() -> Result<reqwest::Client, UpdaterError> {
+const MAX_UPDATE_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+
+#[cfg(feature = "updater")]
+fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, UpdaterError> {
     let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 10 {
             return attempt.error("too many redirects");
@@ -230,7 +293,8 @@ fn build_http_client() -> Result<reqwest::Client, UpdaterError> {
     reqwest::Client::builder()
         .user_agent("NorythmPasswd")
         .redirect(redirect_policy)
-        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| UpdaterError::Http(e.to_string()))
 }
@@ -257,7 +321,7 @@ pub async fn check_for_update(
     }
 
     let url = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
-    let client = build_http_client()?;
+    let client = build_http_client(30)?;
     let resp = client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -335,10 +399,11 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
     validate_update_url(&info.checksum_url)?;
     validate_update_url(&info.download_url)?;
 
-    let client = build_http_client()?;
+    let meta_client = build_http_client(30)?;
+    let dl_client = build_http_client(300)?;
 
     // 1. Fetch & parse SHA256SUMS.txt
-    let sums_resp = client
+    let sums_resp = meta_client
         .get(&info.checksum_url)
         .send()
         .await
@@ -356,26 +421,7 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
     let expected_hash = parse_sha256sums(&sums_text, clean_asset)
         .ok_or_else(|| UpdaterError::ChecksumMissing(clean_asset.to_string()))?;
 
-    // 2. Download binary bytes
-    let bin_resp = client
-        .get(&info.download_url)
-        .send()
-        .await
-        .map_err(|e| UpdaterError::Http(e.to_string()))?;
-    if !bin_resp.status().is_success() {
-        return Err(UpdaterError::Http(format!(
-            "failed to download {clean_asset}: HTTP {}",
-            bin_resp.status()
-        )));
-    }
-    let bytes = bin_resp
-        .bytes()
-        .await
-        .map_err(|e| UpdaterError::Http(e.to_string()))?;
-
-    verify_bytes_sha256(&bytes, &expected_hash)?;
-
-    // 3. Stage exclusively inside a private 0o700 directory using an unpredictable random name
+    // 2. Prepare private 0o700 staging file before streaming download
     let stage_dir = private_update_staging_dir();
     crate::vault::ensure_private_dir(&stage_dir).await?;
 
@@ -390,23 +436,57 @@ pub async fn download_and_verify_update(info: &UpdateInfo) -> Result<PathBuf, Up
         opts.mode(0o700);
     }
     let mut file = opts.open(&tmp_path).await?;
-    let write_res: std::io::Result<()> = async {
-        file.write_all(&bytes).await?;
+
+    // 3. Stream binary chunks to disk while computing incremental SHA-256
+    let stream_res: Result<String, UpdaterError> = async {
+        let mut bin_resp = dl_client
+            .get(&info.download_url)
+            .send()
+            .await
+            .map_err(|e| UpdaterError::Http(e.to_string()))?;
+        if !bin_resp.status().is_success() {
+            return Err(UpdaterError::Http(format!(
+                "failed to download {clean_asset}: HTTP {}",
+                bin_resp.status()
+            )));
+        }
+        let mut hasher = Sha256::new();
+        let mut total_bytes: u64 = 0;
+        while let Some(chunk) = bin_resp
+            .chunk()
+            .await
+            .map_err(|e| UpdaterError::Http(e.to_string()))?
+        {
+            total_bytes = total_bytes.saturating_add(chunk.len() as u64);
+            if total_bytes > MAX_UPDATE_BINARY_BYTES {
+                return Err(UpdaterError::Http(format!(
+                    "update binary exceeds maximum allowed size ({MAX_UPDATE_BINARY_BYTES} bytes)"
+                )));
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk).await?;
+        }
         file.sync_all().await?;
-        Ok(())
+        Ok(hex::encode(hasher.finalize()))
     }
     .await;
     drop(file);
-    if let Err(err) = write_res {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(UpdaterError::Io(err));
-    }
 
-    // Re-read from disk to guarantee on-disk bytes match expected SHA-256
-    let on_disk = tokio::fs::read(&tmp_path).await?;
-    if let Err(err) = verify_bytes_sha256(&on_disk, &expected_hash) {
+    let actual_hash = match stream_res {
+        Ok(h) => h,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err);
+        }
+    };
+
+    let expected_lower = expected_hash.trim().to_ascii_lowercase();
+    if actual_hash != expected_lower {
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(err);
+        return Err(UpdaterError::ChecksumMismatch {
+            expected: expected_lower,
+            actual: actual_hash,
+        });
     }
 
     Ok(tmp_path)
@@ -430,6 +510,10 @@ mod tests {
         assert!(!is_newer_version("1.2.3", "v1.2.3"));
         assert!(!is_newer_version("1.2.4", "v1.2.3"));
         assert!(!is_newer_version("1.2.0", "invalid"));
+        // Pre-release SemVer precedence
+        assert!(is_newer_version("1.0.0-rc.1", "1.0.0"));
+        assert!(is_newer_version("1.0.0-rc.1", "1.0.0-rc.2"));
+        assert!(!is_newer_version("1.0.0", "1.0.0-rc.1"));
     }
 
     #[test]
@@ -438,6 +522,7 @@ mod tests {
         let hash_win = "B".repeat(64);
         let sums = format!(
             "# release checksums\n\
+             malformed-single-token-line\n\
              {hash_linux}  norythmpasswd-linux-x86_64\n\
              {hash_win} *./norythmpasswd-windows-x86_64.exe\n\
              invalidshort  bad-asset\n"

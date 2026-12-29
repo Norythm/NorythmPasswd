@@ -124,9 +124,49 @@ const KNOWN_ANDROID_PACKAGES: &[(&str, &[&str])] = &[
     ("com.azure.authenticator", &["microsoft"]),
 ];
 
+const MULTI_PART_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "gov.uk", "ac.uk", "com.au", "net.au", "org.au", "com.br", "co.jp",
+    "com.eg", "co.in", "com.tr", "com.sa", "com.mx", "co.nz", "co.za", "com.sg", "com.hk",
+    "com.tw", "co.kr",
+];
+
+fn extract_registrable_domain(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.len() <= 2 {
+        return labels.join(".");
+    }
+    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    if MULTI_PART_SUFFIXES.contains(&last_two.as_str()) && labels.len() >= 3 {
+        return format!(
+            "{}.{}.{}",
+            labels[labels.len() - 3],
+            labels[labels.len() - 2],
+            labels[labels.len() - 1]
+        );
+    }
+    last_two
+}
+
+fn brand_from_registrable(reg_domain: &str) -> String {
+    if !reg_domain.contains('.') {
+        return normalize_service_key(reg_domain);
+    }
+    let labels: Vec<&str> = reg_domain.split('.').filter(|l| !l.is_empty()).collect();
+    if labels.is_empty() {
+        return String::new();
+    }
+    // Registrable domain's leftmost label IS the owning brand (e.g. "evil" in "evil.com",
+    // "bank" in "bank.co.uk"), preventing "github.evil.com" from claiming brand "github".
+    labels[0]
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
 /// Normalize a web domain / URL by stripping scheme, userinfo, port, path, query, fragment,
-/// and common auth/mobile subdomain prefixes (`www.`, `m.`, `accounts.`, `login.`, `auth.`, etc.).
-/// Returns `(clean_host, normalized_brand)`.
+/// and extracting the registrable domain (eTLD+1) so phishing subdomains like
+/// `github.evil.com` or `paypal.com.attacker.org` resolve to `evil.com` / `attacker.org`.
+/// Returns `(registrable_host, normalized_brand)`.
 pub fn normalize_web_domain(raw: &str) -> (String, String) {
     let mut s = raw.trim().to_lowercase();
     for scheme in ["https://", "http://", "android://"] {
@@ -143,6 +183,7 @@ pub fn normalize_web_domain(raw: &str) -> (String, String) {
     if let Some((host, _port)) = s.split_once(':') {
         s = host.to_string();
     }
+    s = s.trim_end_matches('.').to_string();
     loop {
         let mut stripped = false;
         for prefix in SUBDOMAIN_PREFIXES {
@@ -158,8 +199,14 @@ pub fn normalize_web_domain(raw: &str) -> (String, String) {
             break;
         }
     }
-    let brand = normalize_service_key(&s);
-    (s, brand)
+    if s.contains('.') {
+        let reg = extract_registrable_domain(&s);
+        let brand = brand_from_registrable(&reg);
+        (reg, brand)
+    } else {
+        let brand = normalize_service_key(&s);
+        (s, brand)
+    }
 }
 
 /// Extract normalized candidate brand tokens from an Android package ID (e.g. `com.discord` ->
@@ -239,14 +286,20 @@ fn score_against_token(
         return 0;
     }
 
-    // Tier 1 (100): exact normalized brand/domain match
-    if !platform_norm.is_empty() && platform_norm == query_token {
-        return 100;
-    }
     if let Some(qh) = query_host {
+        // If the stored platform is itself a full domain (e.g. "chess.com"), require the
+        // registrable domain to match so "chess.evil.org" or "chess.attacker" cannot phish it.
+        if platform_host.contains('.') && qh.contains('.') && platform_host != qh {
+            return 0;
+        }
         if !qh.is_empty() && !platform_host.is_empty() && platform_host == qh {
             return 100;
         }
+    }
+
+    // Tier 1 (100): exact normalized brand/domain match
+    if !platform_norm.is_empty() && platform_norm == query_token {
+        return 100;
     }
 
     // Tier 2 (80): brand alias group match (e.g. gmail <-> google, x <-> twitter)
@@ -478,5 +531,22 @@ mod tests {
         let gmail = match_accounts_for_autofill(&vault, None, Some("com.google.android.gm"));
         assert_eq!(gmail[0].platform, "Google");
         assert!(gmail[0].score >= 80);
+    }
+
+    #[test]
+    fn rejects_phishing_subdomains_and_tld_spoofing() {
+        let vault = sample_vault();
+
+        // Subdomain phishing: attacker owns evil.com / attacker.org
+        assert!(match_accounts_for_autofill(&vault, Some("https://github.evil.com/login"), None).is_empty());
+        assert!(match_accounts_for_autofill(&vault, Some("https://google.com.attacker.org"), None).is_empty());
+        // TLD spoofing against stored domain platform "Chess.com"
+        assert!(match_accounts_for_autofill(&vault, Some("https://chess.evil"), None).is_empty());
+        assert!(match_accounts_for_autofill(&vault, Some("https://chess.attacker.net"), None).is_empty());
+
+        // Multi-part public suffixes resolve cleanly
+        let (reg, brand) = normalize_web_domain("https://login.mybank.co.uk/signin");
+        assert_eq!(reg, "mybank.co.uk");
+        assert_eq!(brand, "mybank");
     }
 }

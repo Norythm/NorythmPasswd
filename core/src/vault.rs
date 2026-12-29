@@ -552,6 +552,22 @@ impl VaultPayload {
                 changed = true;
             }
         }
+        // Keep section_settings.sections in sync
+        let sec_key = self
+            .section_settings
+            .sections
+            .keys()
+            .find(|k| k.trim().eq_ignore_ascii_case(old_t))
+            .cloned();
+        if let Some(k) = sec_key {
+            if let Some(cfg) = self.section_settings.sections.remove(&k) {
+                self.section_settings
+                    .sections
+                    .entry(new_t.to_string())
+                    .or_insert(cfg);
+                changed = true;
+            }
+        }
         if changed {
             let mut dedup: Vec<String> = Vec::new();
             for cat in self.categories.drain(..) {
@@ -578,6 +594,13 @@ impl VaultPayload {
         self.categories
             .retain(|c| !c.trim().eq_ignore_ascii_case(target));
         let mut changed = self.categories.len() != before;
+        let before_sec = self.section_settings.sections.len();
+        self.section_settings
+            .sections
+            .retain(|k, _| !k.trim().eq_ignore_ascii_case(target));
+        if self.section_settings.sections.len() != before_sec {
+            changed = true;
+        }
         for entry in self.vault.values_mut() {
             if entry.section.trim().eq_ignore_ascii_case(target) {
                 entry.section.clear();
@@ -1780,6 +1803,13 @@ mod tests {
         let mut e = VaultEntry::default();
         e.section = "Work".to_string();
         payload.vault.insert("GitHub".to_string(), e);
+        payload.section_settings.sections.insert(
+            "Work".to_string(),
+            SectionConfig {
+                color: "#5EA2FF".to_string(),
+                ..Default::default()
+            },
+        );
 
         assert!(payload.add_category("Finance"));
         assert!(!payload.add_category("finance"));
@@ -1788,10 +1818,13 @@ mod tests {
         assert!(payload.rename_category("Work", "Engineering"));
         assert_eq!(payload.vault["GitHub"].section, "Engineering");
         assert_eq!(payload.all_categories(), vec!["Engineering", "Finance"]);
+        assert!(payload.section_settings.sections.contains_key("Engineering"));
+        assert!(!payload.section_settings.sections.contains_key("Work"));
 
         assert!(payload.delete_category("Engineering"));
         assert!(payload.vault["GitHub"].section.is_empty());
         assert_eq!(payload.all_categories(), vec!["Finance"]);
+        assert!(!payload.section_settings.sections.contains_key("Engineering"));
 
         assert!(is_valid_email("alice@gmail.com"));
         assert!(is_valid_email("user+tag@10minutemail.net"));

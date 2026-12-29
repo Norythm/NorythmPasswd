@@ -29,14 +29,23 @@ npx wrangler deploy
 
 Issue a `NORY-XXXX-XXXX-XXXX` Lifetime key (or call from a Lemon Squeezy / Polar webhook):
 ```bash
-curl -X POST https://license.norythmpasswd.workers.dev/v1/admin/issue \
+curl -X POST https://norythmpasswd-license.hazemalgaml.workers.dev/v1/admin/issue \
   -H "Authorization: Bearer $ADMIN_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"sub":"customer@example.com","plan":"lifetime","max_devices":3}'
 ```
 
-## Local Testing Override
-Run `npm run dev` (starts on `http://127.0.0.1:8787`) and launch the app with:
+Revoke a license key (blocks further activations/deactivations):
 ```bash
-NP_LICENSE_API=http://127.0.0.1:8787 ./target/release/norythmpasswd-gui
+curl -X POST https://norythmpasswd-license.hazemalgaml.workers.dev/v1/admin/revoke \
+  -H "Authorization: Bearer $ADMIN_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"key":"NORY-XXXX-XXXX-XXXX"}'
 ```
+
+## Local Testing Override
+In debug builds, run `npm run dev` (starts on `http://127.0.0.1:8787`) and launch the app with:
+```bash
+NP_LICENSE_API=http://127.0.0.1:8787 ./target/debug/norythmpasswd-gui
+```
+(Release builds strictly enforce HTTPS endpoints.)

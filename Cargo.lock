@@ -2651,7 +2651,6 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
- "hmac",
  "pbkdf2",
  "rand 0.8.8",
  "reqwest",
@@ -2659,13 +2658,10 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "subtle",
  "tokio",
  "tokio-rustls",
  "totp-rs",
  "typenum",
- "uniffi",
- "uniffi_build",
  "webpki-roots",
  "winreg",
  "zeroize",
@@ -4805,7 +4801,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2 0.6.5",
@@ -5056,7 +5051,6 @@ dependencies = [
  "cargo_metadata",
  "clap",
  "uniffi_bindgen",
- "uniffi_build",
  "uniffi_core",
  "uniffi_macros",
  "uniffi_pipeline",
@@ -5086,17 +5080,6 @@ dependencies = [
  "uniffi_meta",
  "uniffi_pipeline",
  "uniffi_udl",
-]
-
-[[package]]
-name = "uniffi_build"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "763a19ad720fce8c9a98576e04c0ccc5d2d155aa6b953c864587073292c7ccfc"
-dependencies = [
- "anyhow",
- "camino",
- "uniffi_bindgen",
 ]
 
 [[package]]

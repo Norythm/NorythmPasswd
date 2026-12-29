@@ -11,6 +11,7 @@ use masterpasswd_core::audit;
 use masterpasswd_core::backup::{self, BackupScope};
 use masterpasswd_core::crypto::{self, Argon2Params, SALT_LEN};
 use masterpasswd_core::csv_import;
+use masterpasswd_core::license::{self, ActivationResult, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::totp;
@@ -164,6 +165,27 @@ enum Commands {
         /// Password length
         #[arg(short, long, default_value_t = 20)]
         length: usize,
+        /// Exclude uppercase letters
+        #[arg(long = "no-upper")]
+        no_upper: bool,
+        /// Exclude numeric digits
+        #[arg(long = "no-digits")]
+        no_digits: bool,
+        /// Exclude special symbols
+        #[arg(long = "no-symbols")]
+        no_symbols: bool,
+        /// Exclude visually ambiguous characters (0, O, 1, l, I)
+        #[arg(long = "exclude-ambiguous")]
+        exclude_ambiguous: bool,
+    },
+
+    /// Immediately clear the system clipboard
+    Clear,
+
+    /// View, activate, or deactivate a NorythmPasswd Pro license
+    License {
+        #[command(subcommand)]
+        action: LicenseAction,
     },
 
     /// View or change the persistent runtime vault location
@@ -236,6 +258,19 @@ enum Commands {
         #[command(subcommand)]
         action: EmailBackupAction,
     },
+}
+
+#[derive(Subcommand)]
+enum LicenseAction {
+    /// Display current Pro license status and device ID
+    Status,
+    /// Activate a NORY-XXXX-XXXX-XXXX key online or verify an offline signed token
+    Activate {
+        /// Activation key or offline signed token
+        key: String,
+    },
+    /// Deactivate this device and free its license slot
+    Deactivate,
 }
 
 #[derive(Subcommand)]
@@ -326,6 +361,139 @@ enum SafeAction {
         #[arg(short, long)]
         force: bool,
     },
+}
+
+fn license_key_path() -> PathBuf {
+    if let Some(b) = directories::BaseDirs::new() {
+        return b.config_dir().join("norythmpasswd").join("license.key");
+    }
+    PathBuf::from(".license.key")
+}
+
+fn legacy_license_key_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.config_dir().join("masterpasswd").join("license.key"))
+}
+
+fn license_ref_path() -> PathBuf {
+    if let Some(b) = directories::BaseDirs::new() {
+        return b.config_dir().join("norythmpasswd").join("license.ref");
+    }
+    PathBuf::from(".license.ref")
+}
+
+fn legacy_license_ref_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.config_dir().join("masterpasswd").join("license.ref"))
+}
+
+fn load_license_key_file() -> Option<String> {
+    let content = std::fs::read_to_string(license_key_path())
+        .ok()
+        .or_else(|| legacy_license_key_path().and_then(|p| std::fs::read_to_string(p).ok()))?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn load_license_ref_file() -> Option<String> {
+    let content = std::fs::read_to_string(license_ref_path())
+        .ok()
+        .or_else(|| legacy_license_ref_path().and_then(|p| std::fs::read_to_string(p).ok()))?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn remove_license_files() {
+    for p in [
+        Some(license_key_path()),
+        legacy_license_key_path(),
+        Some(license_ref_path()),
+        legacy_license_ref_path(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if p.exists() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn current_license_status() -> LicenseStatus {
+    let device_hash = license::compute_local_device_hash();
+    match load_license_key_file() {
+        Some(tok) => match license::verify_license_for_device(&tok, &device_hash) {
+            Ok(status) => status,
+            Err(e) => LicenseStatus::Invalid(e.to_string()),
+        },
+        None => LicenseStatus::Unlicensed,
+    }
+}
+
+fn require_pro_feature(feature: ProFeature, feature_label: &str) {
+    if cfg!(feature = "dev-pro") {
+        return;
+    }
+    let status = current_license_status();
+    if !license::is_feature_enabled(&status, feature) {
+        eprintln!(
+            "{}: {} requires an active NorythmPasswd Pro license. Run 'np license activate <KEY>'.",
+            "Pro Required".yellow().bold(),
+            feature_label
+        );
+        std::process::exit(1);
+    }
+}
+
+fn clear_clipboard_now() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("WAYLAND_DISPLAY").is_ok() {
+            if let Ok(status) = std::process::Command::new("wl-copy")
+                .arg("-c")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        if std::env::var("DISPLAY").is_ok() {
+            if let Ok(mut child) = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                if child.wait().map(|s| s.success()).unwrap_or(false) {
+                    return Ok(());
+                }
+            }
+            if let Ok(status) = std::process::Command::new("xsel")
+                .args(["--clipboard", "--clear"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let mut cb = Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+    cb.clear()
+        .or_else(|_| cb.set_text(""))
+        .map_err(|e| format!("Failed to clear clipboard: {e}"))
 }
 
 fn get_config_path() -> PathBuf {
@@ -980,13 +1148,38 @@ fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs
 
 #[tokio::main]
 async fn main() {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = colored::control::set_virtual_terminal(true);
+    }
+
     let cli = Cli::parse();
     PASSWORD_FROM_STDIN.store(cli.password_stdin, Ordering::Relaxed);
     let (vault_path, salt_path) = resolve_vault_paths(cli.vault.as_ref());
 
     match cli.command {
-        Commands::Passgen { length } => {
-            let pass = generate_random_password(length);
+        Commands::Passgen {
+            length,
+            no_upper,
+            no_digits,
+            no_symbols,
+            exclude_ambiguous,
+        } => {
+            let opts = PasswordOptions {
+                length: length.max(1),
+                uppercase: !no_upper,
+                lowercase: true,
+                digits: !no_digits,
+                symbols: !no_symbols,
+                exclude_ambiguous,
+            };
+            let pass = match passgen::generate_password(&opts) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{}: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
+                }
+            };
             let strength = passgen::evaluate_strength(&pass);
             println!(
                 "Generated Password: {} ({}, {:.1} bits)",
@@ -995,6 +1188,167 @@ async fn main() {
                 strength.entropy_bits
             );
         }
+
+        Commands::Clear => match clear_clipboard_now() {
+            Ok(()) => println!("{} Clipboard cleared.", "✔".green().bold()),
+            Err(e) => {
+                eprintln!("{}: {}", "Error".red().bold(), e);
+                std::process::exit(1);
+            }
+        },
+
+        Commands::License { action } => match action {
+            LicenseAction::Status => {
+                let device_name = license::local_device_name();
+                let status = current_license_status();
+                println!("\n{}", "=== NORYTHMPASSWD LICENSE ===".bold().cyan());
+                println!("Device : {}", device_name.cyan());
+                match status {
+                    LicenseStatus::Active(claims) => {
+                        println!("Status : {}", "Pro Active".green().bold());
+                        println!("Holder : {}", claims.sub);
+                        println!("Plan   : {:?}", claims.plan);
+                        if let Some(exp) = claims.expires_at {
+                            println!("Expires: {}", exp.format("%Y-%m-%d"));
+                        }
+                    }
+                    LicenseStatus::Expired(claims) => {
+                        println!("Status : {}", "Expired".yellow().bold());
+                        println!("Holder : {}", claims.sub);
+                    }
+                    LicenseStatus::Unlicensed => {
+                        println!("Status : {}", "Free (Unlicensed)".dimmed());
+                    }
+                    LicenseStatus::Invalid(reason) => {
+                        println!("Status : {} ({reason})", "Invalid".red().bold());
+                    }
+                }
+                println!();
+            }
+
+            LicenseAction::Activate { key } => {
+                let raw = key.trim();
+                if raw.is_empty() {
+                    eprintln!("{}: License key cannot be empty.", "Error".red().bold());
+                    std::process::exit(1);
+                }
+                let device_hash = license::compute_local_device_hash();
+                let device_name = license::local_device_name();
+
+                if raw.contains('.') {
+                    match license::verify_license_for_device(raw, &device_hash) {
+                        Ok(LicenseStatus::Active(claims)) => {
+                            if let Err(e) = vault::write_file_atomic_private_sync(
+                                &license_key_path(),
+                                raw.as_bytes(),
+                            ) {
+                                eprintln!("{}: Failed to save license: {}", "Error".red().bold(), e);
+                                std::process::exit(1);
+                            }
+                            for rp in [Some(license_ref_path()), legacy_license_ref_path()]
+                                .into_iter()
+                                .flatten()
+                            {
+                                let _ = std::fs::remove_file(rp);
+                            }
+                            println!(
+                                "{} Offline Pro license activated for {}!",
+                                "✔".green().bold(),
+                                claims.sub.cyan()
+                            );
+                        }
+                        Ok(other) => {
+                            eprintln!("{}: License not active ({other:?}).", "Error".red().bold());
+                            std::process::exit(1);
+                        }
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    let endpoint = license::resolved_activation_endpoint();
+                    match license::activate_license_online(
+                        &endpoint,
+                        raw,
+                        &device_hash,
+                        &device_name,
+                        None,
+                    )
+                    .await
+                    {
+                        Ok(ActivationResult::Activated { token, .. }) => {
+                            match license::verify_license_for_device(&token, &device_hash) {
+                                Ok(LicenseStatus::Active(claims)) => {
+                                    if let Err(e) = vault::write_file_atomic_private_sync(
+                                        &license_key_path(),
+                                        token.as_bytes(),
+                                    ) {
+                                        eprintln!("{}: Failed to save license: {}", "Error".red().bold(), e);
+                                        std::process::exit(1);
+                                    }
+                                    let _ = vault::write_file_atomic_private_sync(
+                                        &license_ref_path(),
+                                        raw.as_bytes(),
+                                    );
+                                    println!(
+                                        "{} Pro license activated for {}!",
+                                        "✔".green().bold(),
+                                        claims.sub.cyan()
+                                    );
+                                }
+                                Ok(other) => {
+                                    eprintln!("{}: Verified license is not active ({other:?}).", "Error".red().bold());
+                                    std::process::exit(1);
+                                }
+                                Err(e) => {
+                                    eprintln!("{}: {}", "Error".red().bold(), e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                        Ok(ActivationResult::SlotsFull {
+                            active_devices,
+                            max_devices,
+                            swaps_remaining,
+                            ..
+                        }) => {
+                            eprintln!(
+                                "{}: Device limit reached ({}/{} slots used, {} swaps remaining this month). Use the desktop app Settings -> Pro License to swap a slot.",
+                                "Error".red().bold(),
+                                active_devices.len(),
+                                max_devices,
+                                swaps_remaining
+                            );
+                            std::process::exit(1);
+                        }
+                        Err(e) => {
+                            eprintln!("{}: {}", "Error".red().bold(), e);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
+
+            LicenseAction::Deactivate => {
+                if let Some(ref_key) = load_license_ref_file() {
+                    let endpoint = license::resolved_activation_endpoint();
+                    let device_hash = license::compute_local_device_hash();
+                    if let Err(e) =
+                        license::deactivate_license_online(&endpoint, &ref_key, &device_hash).await
+                    {
+                        eprintln!(
+                            "{}: Online deactivation failed ({}). Local license was kept intact.",
+                            "Error".red().bold(),
+                            e
+                        );
+                        std::process::exit(1);
+                    }
+                }
+                remove_license_files();
+                println!("{} Device deactivated.", "✔".green().bold());
+            }
+        },
 
         Commands::Path { new_path, reset } => {
             let cfg_path = get_config_path();
@@ -2139,6 +2493,9 @@ async fn main() {
         }
 
         Commands::Audit { hibp } => {
+            if hibp {
+                require_pro_feature(ProFeature::HibpScanner, "HIBP breach scanning");
+            }
             let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -2259,6 +2616,7 @@ async fn main() {
             totp,
             codes,
         } => {
+            require_pro_feature(ProFeature::GranularBackups, "Granular encrypted backups");
             let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -2437,6 +2795,7 @@ async fn main() {
                 wallet_type,
                 color,
             } => {
+                require_pro_feature(ProFeature::Wallets, "Encrypted Wallets");
                 let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
                     Ok(v) => v,
                     Err(e) => {
@@ -2624,6 +2983,7 @@ async fn main() {
                 }
 
                 SafeAction::Add { file, notes } => {
+                    require_pro_feature(ProFeature::DigitalSafe, "Encrypted Digital Safe");
                     let abs_src = resolve_destination_path(&file);
                     if !abs_src.exists() {
                         eprintln!(

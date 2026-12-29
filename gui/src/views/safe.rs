@@ -7,7 +7,7 @@ use crate::icons::{icon, Icon};
 use crate::theme::{
     ghost_btn, ghost_danger_btn, input_style, primary_btn, secondary_btn, ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, hairline, pro_badge_btn};
+use crate::views::{badge, centered_sheet, format_bytes, hairline, pro_badge_btn};
 use crate::{Message, NavTab};
 
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +147,7 @@ pub fn safe_view<'a>(
             let mut meta_col = column![
                 txt_lang(&sf.original_name, lang).size(14),
                 row![
-                    txt(format_size(sf.size_bytes))
+                    txt(format_bytes(sf.size_bytes))
                         .size(11)
                         .color(tokens.accent),
                     txt(format!("{}: {short_sha}…", tr(lang, Key::Sha256Label)))
@@ -199,14 +199,4 @@ pub fn safe_view<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
-}
-
-fn format_size(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
 }
