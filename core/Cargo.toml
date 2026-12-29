@@ -14,11 +14,11 @@ updater = ["dep:reqwest"]
 license-online = ["dep:reqwest"]
 
 [dependencies]
-aes = "0.8"
-aes-gcm = "0.10"
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 pbkdf2 = "0.12"
 argon2 = "0.5"
-ed25519-dalek = { version = "2.1", features = ["std"] }
+ed25519-dalek = { version = "2.1", features = ["std", "zeroize"] }
 subtle = "2.6"
 zeroize = { version = "1.8", features = ["derive"] }
 sha2 = "0.10"

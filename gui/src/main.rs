@@ -30,7 +30,7 @@ use masterpasswd_core::vault::{
     self, EmailSyncConfig, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet,
     WalletField,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{combine_phone_dial, icon, split_phone_dial, Icon};
@@ -82,7 +82,9 @@ fn main() -> iced::Result {
         app = app.font(Cow::Owned(bytes));
     }
 
-    app.run()
+    let res = app.run();
+    clipboard::clear_if_matching_now();
+    res
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +110,14 @@ pub struct PendingCodesImport {
     pub filename: String,
     pub extracted: ExtractedBackupCodes,
     pub target_account: String,
+}
+
+impl Drop for PendingCodesImport {
+    fn drop(&mut self) {
+        self.filename.zeroize();
+        self.extracted.zeroize();
+        self.target_account.zeroize();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -200,11 +210,24 @@ impl EditorState {
     }
 }
 
+impl Drop for EditorState {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WalletFieldDraft {
     pub name: String,
     pub value: String,
     pub is_secret: bool,
+}
+
+impl Drop for WalletFieldDraft {
+    fn drop(&mut self) {
+        self.name.zeroize();
+        self.value.zeroize();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +285,12 @@ impl WalletEditorState {
             f.value.zeroize();
             f.name.zeroize();
         }
+    }
+}
+
+impl Drop for WalletEditorState {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -340,7 +369,10 @@ pub enum Message {
     DeleteCategory(String),
     SaveEntry,
     DeleteEntry(String),
-    VaultSaved(Result<VaultPayload, String>),
+    VaultSaved {
+        session_id: u64,
+        result: Result<VaultPayload, String>,
+    },
     BackupCodesInputChanged(String),
     TotpCodesServiceChanged(String),
     SelectTotpSubTab(TotpSubTab),
@@ -360,7 +392,10 @@ pub enum Message {
     // Audit & HIBP
     RefreshAudit,
     RunHibpCheck,
-    HibpCompleted(Result<Vec<BreachedEntry>, String>),
+    HibpCompleted {
+        session_id: u64,
+        result: Result<Vec<BreachedEntry>, String>,
+    },
 
     // Backups & Restore
     BackupDirChanged(String),
@@ -369,14 +404,20 @@ pub enum Message {
     BackupDirPicked(Option<PathBuf>),
     RunFullBackup,
     RunGranularBackup,
-    BackupCompleted(Result<Vec<PathBuf>, String>),
+    BackupCompleted {
+        session_id: u64,
+        result: Result<Vec<PathBuf>, String>,
+    },
     RestoreFileChanged(String),
     PickRestoreFile,
     RestoreFilePicked(Option<PathBuf>),
     RestorePasswordChanged(String),
     RestoreOverwriteToggled(bool),
     RunRestoreBackup,
-    RestoreCompleted(Result<(VaultPayload, String, MergeStats), String>),
+    RestoreCompleted {
+        session_id: u64,
+        result: Result<(VaultPayload, String, MergeStats), String>,
+    },
 
     // Gmail / IMAP Email Sync
     EmailApplyGmailPreset,
@@ -388,9 +429,15 @@ pub enum Message {
     EmailSaveInVaultToggled(bool),
     EmailBackupPasswordChanged(String),
     EmailPushBackup,
-    EmailPushCompleted(Result<EmailBackupInfo, String>),
+    EmailPushCompleted {
+        session_id: u64,
+        result: Result<EmailBackupInfo, String>,
+    },
     EmailRefreshList,
-    EmailListCompleted(Result<Vec<EmailBackupInfo>, String>),
+    EmailListCompleted {
+        session_id: u64,
+        result: Result<Vec<EmailBackupInfo>, String>,
+    },
     EmailPullAndRestore { uid: u32, overwrite: bool },
 
     // Wallets
@@ -413,14 +460,23 @@ pub enum Message {
     SafeNotesChanged(String),
     PickSafeFileToAdd,
     SafeFilePickedToAdd(Option<PathBuf>),
-    SafeFileAdded(Result<(SafeFileMeta, VaultPayload), String>),
+    SafeFileAdded {
+        session_id: u64,
+        result: Result<(SafeFileMeta, VaultPayload), String>,
+    },
     PickSafeExportDest(String),
     SafeExportDestPicked(String, Option<PathBuf>),
-    SafeFileExported(Result<PathBuf, String>),
+    SafeFileExported {
+        session_id: u64,
+        result: Result<PathBuf, String>,
+    },
     RequestDeleteSafeFile(String),
     CancelDeleteSafeFile,
     ConfirmDeleteSafeFile(String),
-    SafeFileDeleted(Result<VaultPayload, String>),
+    SafeFileDeleted {
+        session_id: u64,
+        result: Result<VaultPayload, String>,
+    },
 
     // License
     LicenseInputChanged(String),
@@ -439,7 +495,10 @@ pub enum Message {
     PwNewChanged(String),
     PwConfirmChanged(String),
     SubmitChangePassword,
-    PasswordChanged(Result<LoadedVaultSlot, (bool, String)>),
+    PasswordChanged {
+        session_id: u64,
+        result: Result<LoadedVaultSlot, (bool, String)>,
+    },
 
     // Verified Auto-Updater
     OpenUpdatesTab,
@@ -449,6 +508,49 @@ pub enum Message {
     DownloadAndInstallUpdate,
     UpdateInstallFinished(Result<String, String>),
     RestartApp,
+}
+
+impl Message {
+    fn is_user_activity(&self) -> bool {
+        !matches!(
+            self,
+            Message::Tick
+                | Message::VaultUnlocked(_)
+                | Message::VaultSaved { .. }
+                | Message::HibpCompleted { .. }
+                | Message::BackupCompleted { .. }
+                | Message::RestoreCompleted { .. }
+                | Message::EmailPushCompleted { .. }
+                | Message::EmailListCompleted { .. }
+                | Message::SafeFileAdded { .. }
+                | Message::SafeFileExported { .. }
+                | Message::SafeFileDeleted { .. }
+                | Message::LicenseActivationFinished { .. }
+                | Message::LicenseDeactivationFinished(_)
+                | Message::PasswordChanged { .. }
+                | Message::UpdateCheckFinished { .. }
+                | Message::UpdateInstallFinished(_)
+        )
+    }
+}
+
+fn is_session_completion_valid(
+    unlocked: bool,
+    current_session_id: u64,
+    msg_session_id: u64,
+) -> bool {
+    unlocked && current_session_id == msg_session_id
+}
+
+fn should_auto_lock(
+    auto_lock_secs: u64,
+    monotonic_elapsed_secs: u64,
+    last_activity_unix: u64,
+    now_unix: u64,
+) -> bool {
+    auto_lock_secs > 0
+        && (monotonic_elapsed_secs >= auto_lock_secs
+            || now_unix.saturating_sub(last_activity_unix) >= auto_lock_secs)
 }
 
 struct App {
@@ -477,6 +579,7 @@ struct App {
     unlock_failed_attempts: u8,
 
     // Session
+    session_id: u64,
     active_tab: NavTab,
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
@@ -558,6 +661,13 @@ struct App {
     // Timers
     now_unix: u64,
     last_activity: Instant,
+    last_activity_unix: u64,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.lock_and_clear(None);
+    }
 }
 
 impl App {
@@ -604,6 +714,7 @@ impl App {
             unlock_error: None,
             unlock_failed_attempts: 0,
 
+            session_id: 0,
             active_tab: NavTab::Logins,
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
@@ -677,6 +788,7 @@ impl App {
 
             now_unix: current_unix_secs(),
             last_activity: Instant::now(),
+            last_activity_unix: current_unix_secs(),
         };
 
         let init_task = if cfg.auto_check_updates {
@@ -786,18 +898,38 @@ impl App {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    fn is_active_session(&self, session_id: u64) -> bool {
+        is_session_completion_valid(self.app_state.is_unlocked(), self.session_id, session_id)
+    }
+
+    fn vault_write_busy(&self) -> bool {
+        self.saving || self.safe_busy || self.restore_busy || self.pw_change_busy
+    }
+
     fn lock_and_clear(&mut self, reason: Option<String>) {
+        self.session_id = self.session_id.wrapping_add(1);
+        clipboard::clear_if_matching_now();
         self.app_state.lock();
         self.master_password.zeroize();
         self.confirm_password.zeroize();
         self.export_backup_password.zeroize();
         self.restore_password.zeroize();
+        self.email_host = "imap.gmail.com".to_string();
+        self.email_port = "993".to_string();
+        self.email_mailbox = "NorythmPasswd".to_string();
+        self.email_address.zeroize();
         self.email_app_password.zeroize();
+        self.email_save_in_vault = false;
         self.email_backup_password.zeroize();
         self.email_backups.clear();
         self.email_sync_error = None;
         self.email_sync_busy = false;
         self.backup_codes_input.zeroize();
+        self.totp_codes_service.zeroize();
+        self.search_query.zeroize();
+        self.safe_notes_input.zeroize();
+        self.last_exported_backups.clear();
+        self.restore_file_input.clear();
         self.pw_current.zeroize();
         self.pw_new.zeroize();
         self.pw_confirm.zeroize();
@@ -848,6 +980,9 @@ impl App {
     }
 
     fn persist_payload(&mut self, next_payload: VaultPayload) -> Task<Message> {
+        if self.vault_write_busy() {
+            return Task::none();
+        }
         let vault_path = PathBuf::from(self.vault_path_input.trim());
         let key_opt = self
             .app_state
@@ -859,6 +994,7 @@ impl App {
             return Task::none();
         };
         let params = self.app_state.argon2_params().unwrap_or_default();
+        let session_id = self.session_id;
 
         self.saving = true;
         Task::perform(
@@ -868,7 +1004,7 @@ impl App {
                     .map_err(|e| e.to_string())?;
                 Ok(next_payload)
             },
-            Message::VaultSaved,
+            move |result| Message::VaultSaved { session_id, result },
         )
     }
 
@@ -923,8 +1059,9 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        if !matches!(message, Message::Tick) {
+        if message.is_user_activity() {
             self.last_activity = Instant::now();
+            self.last_activity_unix = current_unix_secs();
         }
 
         match message {
@@ -943,7 +1080,12 @@ impl App {
                 }
                 if self.app_state.is_unlocked() {
                     let secs = self.auto_lock_secs();
-                    if secs > 0 && self.last_activity.elapsed() >= Duration::from_secs(secs) {
+                    if should_auto_lock(
+                        secs,
+                        self.last_activity.elapsed().as_secs(),
+                        self.last_activity_unix,
+                        self.now_unix,
+                    ) {
                         let msg = tr(self.lang, Key::ErrAutoLocked).to_string();
                         self.lock_and_clear(Some(msg));
                     }
@@ -1048,11 +1190,15 @@ impl App {
             }
 
             Message::SetAutoLock(secs) => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
                 next_payload.section_settings.auto_lock_time = Some(secs);
                 self.last_activity = Instant::now();
+                self.last_activity_unix = current_unix_secs();
                 self.persist_payload(next_payload)
             }
 
@@ -1150,7 +1296,7 @@ impl App {
                     return Task::none();
                 }
 
-                let mut password = std::mem::take(&mut self.master_password);
+                let password = Zeroizing::new(std::mem::take(&mut self.master_password));
                 self.confirm_password.zeroize();
                 self.unlock_busy = true;
                 self.unlock_error = None;
@@ -1159,7 +1305,7 @@ impl App {
 
                 Task::perform(
                     async move {
-                        let res = if is_create {
+                        if is_create {
                             match vault::create_new_vault(&vault_path, &password).await {
                                 Ok(loaded) => {
                                     Ok((vault_path, Arc::new(Mutex::new(Some(loaded))), true))
@@ -1188,9 +1334,7 @@ impl App {
                                 loaded.upgraded = false;
                             }
                             Ok((vault_path, Arc::new(Mutex::new(Some(loaded))), false))
-                        };
-                        password.zeroize();
-                        res
+                        }
                     },
                     Message::VaultUnlocked,
                 )
@@ -1205,6 +1349,7 @@ impl App {
                 else {
                     return Task::none();
                 };
+                self.session_id = self.session_id.wrapping_add(1);
                 self.unlock_error = None;
                 self.unlock_failed_attempts = 0;
                 self.pw_change_failed_attempts = 0;
@@ -1245,6 +1390,7 @@ impl App {
                 self.vault_snapshot = Some(loaded.payload);
                 self.refresh_audit();
                 self.last_activity = Instant::now();
+                self.last_activity_unix = current_unix_secs();
                 let toast_key = if created {
                     Key::ToastVaultCreated
                 } else {
@@ -1395,6 +1541,9 @@ impl App {
                 Task::none()
             }
             Message::EditorAddNewCategory => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let new_cat = self
                     .editor
                     .as_mut()
@@ -1517,6 +1666,9 @@ impl App {
                 Task::none()
             }
             Message::CreateCategoryFromManager => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let name = std::mem::take(&mut self.cat_mgr_new_name);
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
@@ -1536,6 +1688,9 @@ impl App {
                 Task::none()
             }
             Message::CommitRenameCategory => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(old) = self.cat_mgr_rename_target.take() else {
                     return Task::none();
                 };
@@ -1562,6 +1717,9 @@ impl App {
                 Task::none()
             }
             Message::DeleteCategory(name) => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -1580,7 +1738,7 @@ impl App {
             }
 
             Message::SaveEntry => {
-                if self.saving {
+                if self.vault_write_busy() {
                     return Task::none();
                 }
                 let Some(ed) = self.editor.as_ref() else {
@@ -1632,7 +1790,7 @@ impl App {
             }
 
             Message::DeleteEntry(service) => {
-                if self.saving {
+                if self.vault_write_busy() {
                     return Task::none();
                 }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
@@ -1666,6 +1824,9 @@ impl App {
             }
 
             Message::AttachBackupGroup { from_key, to_login } => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -1678,6 +1839,9 @@ impl App {
             Message::AddBackupCodes(service) => self.append_backup_codes(service),
 
             Message::AddBackupCodesFromTotpTab => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let svc = self.totp_codes_service.trim().to_string();
                 if svc.is_empty() {
                     return Task::none();
@@ -1688,6 +1852,9 @@ impl App {
 
             // Hardened Copy & Use: MUST confirm clipboard copy succeeded BEFORE deleting code
             Message::UseBackupCode { service, index } => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -1716,6 +1883,9 @@ impl App {
             }
 
             Message::UndoBackupCode => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some((service, code)) = self.undo_backup_code.take() else {
                     return Task::none();
                 };
@@ -1728,6 +1898,9 @@ impl App {
             }
 
             Message::RemoveBackupCode { service, index } => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -1764,6 +1937,9 @@ impl App {
             }
 
             Message::ConfirmImportBackupCodes => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(imp) = self.pending_codes_import.take() else {
                     return Task::none();
                 };
@@ -1771,6 +1947,7 @@ impl App {
                 let target = if target.is_empty() {
                     imp.extracted
                         .detected_service
+                        .clone()
                         .unwrap_or_else(|| "Imported".to_string())
                 } else {
                     target
@@ -1791,20 +1968,24 @@ impl App {
                 Task::none()
             }
 
-            Message::VaultSaved(Ok(saved_payload)) => {
-                self.saving = false;
-                self.app_state.set_vault(saved_payload.clone());
-                self.vault_snapshot = Some(saved_payload);
-                self.refresh_audit();
-                if !matches!(self.toast, Some((_, _, true, _))) {
-                    self.show_toast(tr(self.lang, Key::ToastSaved), false);
+            Message::VaultSaved { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
                 }
-                Task::none()
-            }
-
-            Message::VaultSaved(Err(e)) => {
                 self.saving = false;
-                self.show_toast(e, true);
+                match result {
+                    Ok(saved_payload) => {
+                        self.app_state.set_vault(saved_payload.clone());
+                        self.vault_snapshot = Some(saved_payload);
+                        self.refresh_audit();
+                        if !matches!(self.toast, Some((_, _, true, _))) {
+                            self.show_toast(tr(self.lang, Key::ToastSaved), false);
+                        }
+                    }
+                    Err(e) => {
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
@@ -1820,6 +2001,7 @@ impl App {
                 let Some(payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
+                let session_id = self.session_id;
                 self.hibp_running = true;
                 self.hibp_error = None;
                 Task::perform(
@@ -1828,20 +2010,24 @@ impl App {
                             .await
                             .map_err(|e| e.to_string())
                     },
-                    Message::HibpCompleted,
+                    move |result| Message::HibpCompleted { session_id, result },
                 )
             }
 
-            Message::HibpCompleted(Ok(results)) => {
+            Message::HibpCompleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.hibp_running = false;
-                self.hibp_error = None;
-                self.hibp_results = Some(results);
-                Task::none()
-            }
-
-            Message::HibpCompleted(Err(e)) => {
-                self.hibp_running = false;
-                self.hibp_error = Some(e);
+                match result {
+                    Ok(results) => {
+                        self.hibp_error = None;
+                        self.hibp_results = Some(results);
+                    }
+                    Err(e) => {
+                        self.hibp_error = Some(e);
+                    }
+                }
                 Task::none()
             }
 
@@ -1882,20 +2068,24 @@ impl App {
                 self.trigger_backup(true)
             }
 
-            Message::BackupCompleted(Ok(paths)) => {
+            Message::BackupCompleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.backup_busy = false;
-                let count = paths.len();
-                self.last_exported_backups = paths;
-                self.show_toast(
-                    format!("{} ({count})", tr(self.lang, Key::ExportedFiles)),
-                    false,
-                );
-                Task::none()
-            }
-
-            Message::BackupCompleted(Err(e)) => {
-                self.backup_busy = false;
-                self.show_toast(e, true);
+                match result {
+                    Ok(paths) => {
+                        let count = paths.len();
+                        self.last_exported_backups = paths;
+                        self.show_toast(
+                            format!("{} ({count})", tr(self.lang, Key::ExportedFiles)),
+                            false,
+                        );
+                    }
+                    Err(e) => {
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
@@ -1934,7 +2124,7 @@ impl App {
             }
 
             Message::RunRestoreBackup => {
-                if self.restore_busy {
+                if self.vault_write_busy() {
                     return Task::none();
                 }
                 let file_str = self.restore_file_input.trim().to_string();
@@ -1956,8 +2146,9 @@ impl App {
                 let params = self.app_state.argon2_params().unwrap_or_default();
                 let vault_path = PathBuf::from(self.vault_path_input.trim());
                 let backup_path = PathBuf::from(file_str);
-                let mut password = std::mem::take(&mut self.restore_password);
+                let password = Zeroizing::new(std::mem::take(&mut self.restore_password));
                 let overwrite = self.restore_overwrite;
+                let session_id = self.session_id;
 
                 self.restore_busy = true;
                 self.restore_summary = None;
@@ -1967,7 +2158,7 @@ impl App {
                         let env = backup::restore_encrypted_backup(&backup_path, &password)
                             .await
                             .map_err(|e| e.to_string())?;
-                        password.zeroize();
+                        drop(password);
                         let scope = env.scope.to_string();
                         let stats = backup::merge_backup_into_vault(&mut payload, env, overwrite);
                         vault::save_vault(&vault_path, key.as_ref(), salt, params, &payload)
@@ -1975,33 +2166,36 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok((payload, scope, stats))
                     },
-                    Message::RestoreCompleted,
+                    move |result| Message::RestoreCompleted { session_id, result },
                 )
             }
 
-            Message::RestoreCompleted(Ok((merged_payload, scope, stats))) => {
+            Message::RestoreCompleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.restore_busy = false;
                 self.email_sync_busy = false;
-                self.app_state.set_vault(merged_payload.clone());
-                self.vault_snapshot = Some(merged_payload);
-                self.refresh_audit();
-                let summary = format!(
-                    "{scope}: +{} ~{} (skip {}) · TOTP ~{} · codes +{}",
-                    stats.entries_added,
-                    stats.entries_updated,
-                    stats.entries_skipped,
-                    stats.totp_updated,
-                    stats.backup_codes_added,
-                );
-                self.restore_summary = Some(summary.clone());
-                self.show_toast(summary, false);
-                Task::none()
-            }
-
-            Message::RestoreCompleted(Err(e)) => {
-                self.restore_busy = false;
-                self.email_sync_busy = false;
-                self.show_toast(e, true);
+                match result {
+                    Ok((merged_payload, scope, stats)) => {
+                        self.app_state.set_vault(merged_payload.clone());
+                        self.vault_snapshot = Some(merged_payload);
+                        self.refresh_audit();
+                        let summary = format!(
+                            "{scope}: +{} ~{} (skip {}) · TOTP ~{} · codes +{}",
+                            stats.entries_added,
+                            stats.entries_updated,
+                            stats.entries_skipped,
+                            stats.totp_updated,
+                            stats.backup_codes_added,
+                        );
+                        self.restore_summary = Some(summary.clone());
+                        self.show_toast(summary, false);
+                    }
+                    Err(e) => {
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
@@ -2042,7 +2236,7 @@ impl App {
 
             Message::EmailSaveInVaultToggled(v) => {
                 self.email_save_in_vault = v;
-                if !v {
+                if !v && !self.vault_write_busy() {
                     if let Some(mut next_payload) = self.vault_snapshot.clone() {
                         if next_payload.email_sync.is_some() {
                             next_payload.email_sync = None;
@@ -2059,7 +2253,7 @@ impl App {
             }
 
             Message::EmailPushBackup => {
-                if self.email_sync_busy {
+                if self.email_sync_busy || self.vault_write_busy() {
                     return Task::none();
                 }
                 let Some(mut payload) = self.vault_snapshot.clone() else {
@@ -2076,10 +2270,10 @@ impl App {
                 };
                 let params = self.app_state.argon2_params().unwrap_or_default();
                 let cfg = self.current_email_sync_config(false);
-                let mut app_pw = self.email_app_password.clone();
-                let mut custom_bpw = self.email_backup_password.clone();
+                let app_pw = Zeroizing::new(self.email_app_password.clone());
+                let custom_bpw = Zeroizing::new(self.email_backup_password.clone());
                 let save_cfg = self.email_save_in_vault;
-                let vault_path = PathBuf::from(self.vault_path_input.trim());
+                let session_id = self.session_id;
 
                 let mut save_task = Task::none();
                 if save_cfg {
@@ -2089,7 +2283,6 @@ impl App {
                     payload.email_sync = None;
                     save_task = self.persist_payload(payload.clone());
                 }
-                let _ = vault_path;
 
                 self.email_sync_busy = true;
                 self.email_sync_error = None;
@@ -2115,46 +2308,45 @@ impl App {
                                 &custom_bpw,
                             )
                         };
-                        custom_bpw.zeroize();
+                        drop(custom_bpw);
                         let npbak_bytes = npbak.map_err(|e| e.to_string())?;
-                        let res = email_sync::push_backup_to_imap(
-                            &cfg,
-                            &app_pw,
-                            &filename,
-                            &npbak_bytes,
-                        )
-                        .await
-                        .map_err(|e| e.to_string());
-                        app_pw.zeroize();
-                        res
+                        email_sync::push_backup_to_imap(&cfg, &app_pw, &filename, &npbak_bytes)
+                            .await
+                            .map_err(|e| e.to_string())
                     },
-                    Message::EmailPushCompleted,
+                    move |result| Message::EmailPushCompleted { session_id, result },
                 );
                 Task::batch([save_task, push_task])
             }
 
-            Message::EmailPushCompleted(Ok(info)) => {
+            Message::EmailPushCompleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.email_sync_busy = false;
-                self.email_sync_error = None;
-                self.email_backups.retain(|b| b.uid != info.uid || info.uid == 0);
-                self.email_backups.insert(0, info);
-                self.show_toast(tr(self.lang, Key::ToastEmailPushed), false);
-                Task::none()
-            }
-
-            Message::EmailPushCompleted(Err(e)) => {
-                self.email_sync_busy = false;
-                self.email_sync_error = Some(e.clone());
-                self.show_toast(e, true);
+                match result {
+                    Ok(info) => {
+                        self.email_sync_error = None;
+                        self.email_backups
+                            .retain(|b| b.uid != info.uid || info.uid == 0);
+                        self.email_backups.insert(0, info);
+                        self.show_toast(tr(self.lang, Key::ToastEmailPushed), false);
+                    }
+                    Err(e) => {
+                        self.email_sync_error = Some(e.clone());
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
             Message::EmailRefreshList => {
-                if self.email_sync_busy {
+                if self.email_sync_busy || (self.email_save_in_vault && self.vault_write_busy()) {
                     return Task::none();
                 }
                 let cfg = self.current_email_sync_config(false);
-                let mut app_pw = self.email_app_password.clone();
+                let app_pw = Zeroizing::new(self.email_app_password.clone());
+                let session_id = self.session_id;
                 let mut save_task = Task::none();
                 if self.email_save_in_vault {
                     if let Some(mut next_payload) = self.vault_snapshot.clone() {
@@ -2166,33 +2358,35 @@ impl App {
                 self.email_sync_error = None;
                 let list_task = Task::perform(
                     async move {
-                        let res = email_sync::list_imap_backups(&cfg, &app_pw)
+                        email_sync::list_imap_backups(&cfg, &app_pw)
                             .await
-                            .map_err(|e| e.to_string());
-                        app_pw.zeroize();
-                        res
+                            .map_err(|e| e.to_string())
                     },
-                    Message::EmailListCompleted,
+                    move |result| Message::EmailListCompleted { session_id, result },
                 );
                 Task::batch([save_task, list_task])
             }
 
-            Message::EmailListCompleted(Ok(list)) => {
+            Message::EmailListCompleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.email_sync_busy = false;
-                self.email_sync_error = None;
-                self.email_backups = list;
-                Task::none()
-            }
-
-            Message::EmailListCompleted(Err(e)) => {
-                self.email_sync_busy = false;
-                self.email_sync_error = Some(e.clone());
-                self.show_toast(e, true);
+                match result {
+                    Ok(list) => {
+                        self.email_sync_error = None;
+                        self.email_backups = list;
+                    }
+                    Err(e) => {
+                        self.email_sync_error = Some(e.clone());
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
             Message::EmailPullAndRestore { uid, overwrite } => {
-                if self.email_sync_busy || self.restore_busy {
+                if self.email_sync_busy || self.vault_write_busy() {
                     return Task::none();
                 }
                 let Some(mut payload) = self.vault_snapshot.clone() else {
@@ -2210,12 +2404,13 @@ impl App {
                 let params = self.app_state.argon2_params().unwrap_or_default();
                 let vault_path = PathBuf::from(self.vault_path_input.trim());
                 let cfg = self.current_email_sync_config(false);
-                let mut app_pw = self.email_app_password.clone();
-                let mut decrypt_pw = if !self.email_backup_password.is_empty() {
+                let app_pw = Zeroizing::new(self.email_app_password.clone());
+                let decrypt_pw = Zeroizing::new(if !self.email_backup_password.is_empty() {
                     self.email_backup_password.clone()
                 } else {
                     self.restore_password.clone()
-                };
+                });
+                let session_id = self.session_id;
 
                 self.email_sync_busy = true;
                 self.restore_busy = true;
@@ -2227,18 +2422,15 @@ impl App {
                             email_sync::pull_imap_backup(&cfg, &app_pw, uid)
                                 .await
                                 .map_err(|e| e.to_string())?;
-                        app_pw.zeroize();
+                        drop(app_pw);
 
                         let env = if decrypt_pw.is_empty() {
-                            backup::restore_encrypted_backup_bytes_with_key(
-                                &npbak_bytes,
-                                &key,
-                            )
+                            backup::restore_encrypted_backup_bytes_with_key(&npbak_bytes, &key)
                         } else {
                             backup::restore_encrypted_backup_bytes(&npbak_bytes, &decrypt_pw)
                         }
                         .map_err(|e| e.to_string())?;
-                        decrypt_pw.zeroize();
+                        drop(decrypt_pw);
 
                         let scope = env.scope.to_string();
                         let stats = backup::merge_backup_into_vault(&mut payload, env, overwrite);
@@ -2247,7 +2439,7 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok((payload, scope, stats))
                     },
-                    Message::RestoreCompleted,
+                    move |result| Message::RestoreCompleted { session_id, result },
                 )
             }
 
@@ -2359,7 +2551,7 @@ impl App {
             }
 
             Message::SaveWallet => {
-                if self.saving || !self.is_pro_enabled(ProFeature::Wallets) {
+                if self.vault_write_busy() || !self.is_pro_enabled(ProFeature::Wallets) {
                     return Task::none();
                 }
                 let Some(ed) = self.wallet_editor.clone() else {
@@ -2372,19 +2564,19 @@ impl App {
                     return Task::none();
                 };
                 let mut w = Wallet::default();
-                if let Some(id) = ed.id {
+                if let Some(id) = ed.id.clone() {
                     w.id = id;
                 }
                 w.name = ed.name.trim().to_string();
-                w.wallet_type = ed.wallet_type;
+                w.wallet_type = ed.wallet_type.clone();
                 w.fields = ed
                     .fields
-                    .into_iter()
+                    .iter()
                     .filter(|f| !f.name.trim().is_empty() || !f.value.is_empty())
                     .map(|f| {
                         let mut wf = WalletField::default();
                         wf.name = f.name.trim().to_string();
-                        wf.value = f.value;
+                        wf.value = f.value.clone();
                         wf.is_secret = f.is_secret;
                         wf
                     })
@@ -2399,7 +2591,7 @@ impl App {
             }
 
             Message::DeleteWallet(id) => {
-                if self.saving {
+                if self.vault_write_busy() {
                     return Task::none();
                 }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
@@ -2437,6 +2629,9 @@ impl App {
             Message::SafeFilePickedToAdd(None) => Task::none(),
 
             Message::SafeFilePickedToAdd(Some(src_path)) => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -2453,6 +2648,7 @@ impl App {
                 let vault_path = PathBuf::from(self.vault_path_input.trim());
                 let vault_dir = self.vault_dir();
                 let notes = std::mem::take(&mut self.safe_notes_input);
+                let session_id = self.session_id;
 
                 self.safe_busy = true;
                 Task::perform(
@@ -2467,21 +2663,25 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok((meta, next_payload))
                     },
-                    Message::SafeFileAdded,
+                    move |result| Message::SafeFileAdded { session_id, result },
                 )
             }
 
-            Message::SafeFileAdded(Ok((_meta, saved_payload))) => {
+            Message::SafeFileAdded { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.safe_busy = false;
-                self.app_state.set_vault(saved_payload.clone());
-                self.vault_snapshot = Some(saved_payload);
-                self.show_toast(tr(self.lang, Key::ToastFileAdded), false);
-                Task::none()
-            }
-
-            Message::SafeFileAdded(Err(e)) => {
-                self.safe_busy = false;
-                self.show_toast(e, true);
+                match result {
+                    Ok((_meta, saved_payload)) => {
+                        self.app_state.set_vault(saved_payload.clone());
+                        self.vault_snapshot = Some(saved_payload);
+                        self.show_toast(tr(self.lang, Key::ToastFileAdded), false);
+                    }
+                    Err(e) => {
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
@@ -2527,23 +2727,25 @@ impl App {
                     return Task::none();
                 };
                 let vault_dir = self.vault_dir();
+                let session_id = self.session_id;
                 Task::perform(
                     async move {
                         safe::export_safe_file(&vault_dir, &meta, &dest_path, &key)
                             .await
                             .map_err(|e| e.to_string())
                     },
-                    Message::SafeFileExported,
+                    move |result| Message::SafeFileExported { session_id, result },
                 )
             }
 
-            Message::SafeFileExported(Ok(_path)) => {
-                self.show_toast(tr(self.lang, Key::ToastFileExported), false);
-                Task::none()
-            }
-
-            Message::SafeFileExported(Err(e)) => {
-                self.show_toast(e, true);
+            Message::SafeFileExported { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(_path) => self.show_toast(tr(self.lang, Key::ToastFileExported), false),
+                    Err(e) => self.show_toast(e, true),
+                }
                 Task::none()
             }
 
@@ -2559,6 +2761,9 @@ impl App {
 
             Message::ConfirmDeleteSafeFile(id) => {
                 self.pending_safe_delete_id = None;
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -2574,6 +2779,7 @@ impl App {
                 let params = self.app_state.argon2_params().unwrap_or_default();
                 let vault_path = PathBuf::from(self.vault_path_input.trim());
                 let vault_dir = self.vault_dir();
+                let session_id = self.session_id;
 
                 self.safe_busy = true;
                 Task::perform(
@@ -2589,21 +2795,25 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok(next_payload)
                     },
-                    Message::SafeFileDeleted,
+                    move |result| Message::SafeFileDeleted { session_id, result },
                 )
             }
 
-            Message::SafeFileDeleted(Ok(saved_payload)) => {
+            Message::SafeFileDeleted { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
                 self.safe_busy = false;
-                self.app_state.set_vault(saved_payload.clone());
-                self.vault_snapshot = Some(saved_payload);
-                self.show_toast(tr(self.lang, Key::ToastFileDeleted), false);
-                Task::none()
-            }
-
-            Message::SafeFileDeleted(Err(e)) => {
-                self.safe_busy = false;
-                self.show_toast(e, true);
+                match result {
+                    Ok(saved_payload) => {
+                        self.app_state.set_vault(saved_payload.clone());
+                        self.vault_snapshot = Some(saved_payload);
+                        self.show_toast(tr(self.lang, Key::ToastFileDeleted), false);
+                    }
+                    Err(e) => {
+                        self.show_toast(e, true);
+                    }
+                }
                 Task::none()
             }
 
@@ -2847,7 +3057,7 @@ impl App {
                 Task::none()
             }
             Message::SubmitChangePassword => {
-                if self.pw_change_busy {
+                if self.vault_write_busy() {
                     return Task::none();
                 }
                 if self.pw_current.is_empty() {
@@ -2864,16 +3074,17 @@ impl App {
                 }
 
                 let vault_path = PathBuf::from(self.vault_path_input.trim());
-                let mut cur_pw = std::mem::take(&mut self.pw_current);
-                let mut new_pw = std::mem::take(&mut self.pw_new);
+                let cur_pw = Zeroizing::new(std::mem::take(&mut self.pw_current));
+                let new_pw = Zeroizing::new(std::mem::take(&mut self.pw_new));
                 self.pw_confirm.zeroize();
+                let session_id = self.session_id;
                 self.pw_change_busy = true;
                 self.pw_change_error = None;
 
                 Task::perform(
                     async move {
                         let legacy_salt = paths::read_legacy_salt_for_vault(&vault_path);
-                        let res = vault::change_master_password(
+                        vault::change_master_password(
                             &vault_path,
                             &cur_pw,
                             &new_pw,
@@ -2892,45 +3103,51 @@ impl App {
                         .map_err(|e| {
                             let is_auth = matches!(e, VaultError::Crypto(_));
                             (is_auth, e.to_string())
-                        });
-                        cur_pw.zeroize();
-                        new_pw.zeroize();
-                        res
+                        })
                     },
-                    Message::PasswordChanged,
+                    move |result| Message::PasswordChanged { session_id, result },
                 )
             }
-            Message::PasswordChanged(Ok(slot)) => {
-                self.pw_change_busy = false;
-                self.pw_change_error = None;
-                self.pw_change_failed_attempts = 0;
-                self.passgen.expanded_change_pw = false;
-                if let Some(loaded) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    self.app_state
-                        .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
-                    self.app_state.set_vault(loaded.payload.clone());
-                    self.vault_snapshot = Some(loaded.payload);
-                    self.refresh_audit();
-                    self.show_toast(tr(self.lang, Key::ToastPasswordChanged), false);
-                }
-                Task::none()
-            }
-            Message::PasswordChanged(Err((is_auth_err, e))) => {
-                self.pw_change_busy = false;
-                if is_auth_err {
-                    self.pw_change_failed_attempts =
-                        self.pw_change_failed_attempts.saturating_add(1);
-                    if self.pw_change_failed_attempts >= MAX_PASSWORD_ATTEMPTS {
-                        self.lock_and_clear(None);
-                        return iced::exit();
+            Message::PasswordChanged { session_id, result } => {
+                if !self.is_active_session(session_id) {
+                    if let Ok(slot) = result {
+                        let _ = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                     }
-                    let remaining = MAX_PASSWORD_ATTEMPTS - self.pw_change_failed_attempts;
-                    let msg = format_attempts_left(self.lang, remaining);
-                    self.pw_change_error = Some(msg.clone());
-                    self.show_toast(msg, true);
-                } else {
-                    self.pw_change_error = Some(e.clone());
-                    self.show_toast(e, true);
+                    return Task::none();
+                }
+                self.pw_change_busy = false;
+                match result {
+                    Ok(slot) => {
+                        self.pw_change_error = None;
+                        self.pw_change_failed_attempts = 0;
+                        self.passgen.expanded_change_pw = false;
+                        if let Some(loaded) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+                        {
+                            self.app_state
+                                .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
+                            self.app_state.set_vault(loaded.payload.clone());
+                            self.vault_snapshot = Some(loaded.payload);
+                            self.refresh_audit();
+                            self.show_toast(tr(self.lang, Key::ToastPasswordChanged), false);
+                        }
+                    }
+                    Err((is_auth_err, e)) => {
+                        if is_auth_err {
+                            self.pw_change_failed_attempts =
+                                self.pw_change_failed_attempts.saturating_add(1);
+                            if self.pw_change_failed_attempts >= MAX_PASSWORD_ATTEMPTS {
+                                self.lock_and_clear(None);
+                                return iced::exit();
+                            }
+                            let remaining = MAX_PASSWORD_ATTEMPTS - self.pw_change_failed_attempts;
+                            let msg = format_attempts_left(self.lang, remaining);
+                            self.pw_change_error = Some(msg.clone());
+                            self.show_toast(msg, true);
+                        } else {
+                            self.pw_change_error = Some(e.clone());
+                            self.show_toast(e, true);
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -3040,6 +3257,7 @@ impl App {
             }
 
             Message::RestartApp => {
+                self.lock_and_clear(None);
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).spawn();
                 }
@@ -3049,6 +3267,9 @@ impl App {
     }
 
     fn append_backup_codes(&mut self, service: String) -> Task<Message> {
+        if self.vault_write_busy() {
+            return Task::none();
+        }
         let parsed: Vec<String> = self
             .backup_codes_input
             .split([',', '\n', '\r', '\t', ' '])
@@ -3128,12 +3349,13 @@ impl App {
         };
         let params = self.app_state.argon2_params().unwrap_or_default();
         let target_dir = PathBuf::from(dir_str);
-        let mut custom_pw = std::mem::take(&mut self.export_backup_password);
+        let custom_pw = Zeroizing::new(std::mem::take(&mut self.export_backup_password));
+        let session_id = self.session_id;
 
         self.backup_busy = true;
         Task::perform(
             async move {
-                let res = if !custom_pw.is_empty() {
+                if !custom_pw.is_empty() {
                     if granular {
                         backup::export_all_granular_backups_with_password(
                             &target_dir,
@@ -3169,11 +3391,9 @@ impl App {
                     .await
                     .map_err(|e| e.to_string())?;
                     Ok(vec![p])
-                };
-                custom_pw.zeroize();
-                res
+                }
             },
-            Message::BackupCompleted,
+            move |result| Message::BackupCompleted { session_id, result },
         )
     }
 
@@ -3843,4 +4063,78 @@ fn current_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_completion_guard_rejects_locked_and_stale_sessions() {
+        assert!(is_session_completion_valid(true, 3, 3));
+        assert!(!is_session_completion_valid(false, 3, 3));
+        assert!(!is_session_completion_valid(true, 4, 3));
+        assert!(!is_session_completion_valid(false, 4, 3));
+    }
+
+    #[test]
+    fn auto_lock_detects_sleep_suspend_and_ignores_background_messages() {
+        // Monotonic clock stalled during 8-hour laptop suspend, but wall clock advanced
+        assert!(should_auto_lock(900, 5, 1_700_000_000, 1_700_028_800));
+        // Normal monotonic expiry also locks
+        assert!(should_auto_lock(300, 300, 1_700_000_000, 1_700_000_100));
+        // Still within timeout on both clocks
+        assert!(!should_auto_lock(300, 120, 1_700_000_000, 1_700_000_120));
+        // Auto-lock disabled ("Never")
+        assert!(!should_auto_lock(0, 99_999, 1_700_000_000, 1_700_099_999));
+
+        // Background async completions and ticks MUST NOT reset idle timer
+        assert!(!Message::Tick.is_user_activity());
+        assert!(!Message::VaultSaved {
+            session_id: 1,
+            result: Err("err".into()),
+        }
+        .is_user_activity());
+        assert!(!Message::HibpCompleted {
+            session_id: 1,
+            result: Ok(Vec::new()),
+        }
+        .is_user_activity());
+        assert!(!Message::UpdateCheckFinished {
+            silent: true,
+            result: Ok(UpdateCheck::NoReleases),
+        }
+        .is_user_activity());
+        assert!(!Message::PasswordChanged {
+            session_id: 1,
+            result: Err((false, "err".into())),
+        }
+        .is_user_activity());
+
+        // Real user interactions DO reset idle timer
+        assert!(Message::UserActivity.is_user_activity());
+        assert!(Message::SelectTab(NavTab::Settings).is_user_activity());
+        assert!(Message::SearchChanged("gh".into()).is_user_activity());
+    }
+
+    #[test]
+    fn editor_and_wallet_drafts_zeroize_secrets() {
+        let mut ed = EditorState::new_empty();
+        ed.password = "TopSecretPassword!".into();
+        ed.totp_secret = "JBSWY3DPEHPK3PXP".into();
+        ed.email = "alice@example.com".into();
+        ed.username = "alice".into();
+        ed.phone_digits = "1012345678".into();
+        ed.zeroize_secrets();
+        assert!(ed.password.is_empty());
+        assert!(ed.totp_secret.is_empty());
+        assert!(ed.email.is_empty());
+        assert!(ed.username.is_empty());
+        assert!(ed.phone_digits.is_empty());
+
+        let mut wed = WalletEditorState::new_empty();
+        wed.fields[1].value = "twelve word seed phrase".into();
+        wed.zeroize_secrets();
+        assert!(wed.fields.iter().all(|f| f.value.is_empty() && f.name.is_empty()));
+    }
 }

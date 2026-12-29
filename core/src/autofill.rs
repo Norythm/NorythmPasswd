@@ -1,16 +1,21 @@
 use std::collections::HashSet;
 
+use zeroize::Zeroize;
+
 use crate::totp;
 use crate::vault::{normalize_service_key, VaultPayload};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize)]
 pub struct AutofillMatch {
     pub platform: String,
     pub email: String,
     pub password: String,
     pub totp_code: Option<String>,
+    #[zeroize(skip)]
     pub totp_remaining_secs: Option<u64>,
+    #[zeroize(skip)]
     pub backup_codes_count: usize,
+    #[zeroize(skip)]
     pub score: u32,
 }
 

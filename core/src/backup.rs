@@ -379,7 +379,7 @@ pub fn restore_encrypted_backup_bytes(
     password: &str,
 ) -> Result<BackupEnvelope, VaultError> {
     let (plain, _key, _salt, _params) = crypto::decrypt_vault_v3(raw, password.as_bytes())?;
-    decode_backup_envelope(&plain)
+    decode_backup_envelope(plain)
 }
 
 pub fn restore_encrypted_backup_bytes_with_key(
@@ -387,11 +387,10 @@ pub fn restore_encrypted_backup_bytes_with_key(
     key: &[u8; KEY_LEN],
 ) -> Result<BackupEnvelope, VaultError> {
     let (plain, _salt, _params) = crypto::decrypt_vault_v3_with_key(raw, key)?;
-    decode_backup_envelope(&plain)
+    decode_backup_envelope(plain)
 }
 
-fn decode_backup_envelope(plain: &[u8]) -> Result<BackupEnvelope, VaultError> {
-    let plain = Zeroizing::new(plain.to_vec());
+fn decode_backup_envelope(plain: Zeroizing<Vec<u8>>) -> Result<BackupEnvelope, VaultError> {
     let envelope: BackupEnvelope = serde_json::from_slice(&plain)?;
     if envelope.version != BACKUP_ENVELOPE_VERSION {
         return Err(VaultError::Crypto(CryptoError::InvalidHeader(format!(

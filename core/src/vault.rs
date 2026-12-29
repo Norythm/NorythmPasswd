@@ -112,10 +112,17 @@ pub struct SectionSettings {
 
 impl Zeroize for SectionSettings {
     fn zeroize(&mut self) {
+        self.theme = None;
+        self.auto_lock_time = None;
         if let Some(mut font) = self.custom_font.take() {
             font.zeroize();
         }
-        self.sections.clear();
+        for (mut k, mut cfg) in self.sections.drain() {
+            k.zeroize();
+            cfg.color.zeroize();
+            cfg.starred = false;
+            cfg.order = None;
+        }
     }
 }
 
@@ -668,10 +675,12 @@ where
 
 impl Zeroize for VaultPayload {
     fn zeroize(&mut self) {
-        for (_, mut entry) in self.vault.drain() {
+        for (mut k, mut entry) in self.vault.drain() {
+            k.zeroize();
             entry.zeroize();
         }
-        for (_, mut codes) in self.backups.drain() {
+        for (mut k, mut codes) in self.backups.drain() {
+            k.zeroize();
             for mut code in codes.drain(..) {
                 code.zeroize();
             }
@@ -817,6 +826,48 @@ pub async fn load_vault_with_password(
     })
 }
 
+fn unique_sibling_path(dest: &Path, suffix: &str) -> PathBuf {
+    use rand::{rngs::OsRng, RngCore};
+
+    let mut rand_bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut rand_bytes);
+    let rand_hex = hex::encode(rand_bytes);
+    match dest.file_name() {
+        Some(name) => {
+            let mut tmp_name = name.to_os_string();
+            tmp_name.push(format!(".{rand_hex}.{suffix}"));
+            dest.with_file_name(tmp_name)
+        }
+        None => dest.with_extension(format!("{rand_hex}.{suffix}")),
+    }
+}
+
+async fn write_temp_file_exclusive(tmp_path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(tmp_path).await?;
+    let write_res: std::io::Result<()> = async {
+        file.write_all(data).await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    .await;
+    drop(file);
+
+    if let Err(err) = write_res {
+        let _ = tokio::fs::remove_file(tmp_path).await;
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub async fn save_vault(
     path: &Path,
     key: &[u8],
@@ -824,10 +875,8 @@ pub async fn save_vault(
     params: Argon2Params,
     payload: &VaultPayload,
 ) -> Result<(), VaultError> {
-    use tokio::io::AsyncWriteExt;
-
     debug_assert_eq!(key.len(), KEY_LEN);
-    let json = serde_json::to_vec(payload)?;
+    let json = Zeroizing::new(serde_json::to_vec(payload)?);
     let enc = crypto::encrypt_vault_v3_with_key(&json, key, salt, params)?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -835,21 +884,13 @@ pub async fn save_vault(
         }
     }
 
-    let tmp_path = match path.file_name() {
-        Some(name) => {
-            let mut tmp_name = name.to_os_string();
-            tmp_name.push(".tmp");
-            path.with_file_name(tmp_name)
-        }
-        None => path.with_extension("tmp"),
-    };
+    let tmp_path = unique_sibling_path(path, "tmp");
+    write_temp_file_exclusive(&tmp_path, &enc).await?;
 
-    let mut file = tokio::fs::File::create(&tmp_path).await?;
-    file.write_all(&enc).await?;
-    file.sync_all().await?;
-    drop(file);
-
-    tokio::fs::rename(&tmp_path, path).await?;
+    if let Err(err) = tokio::fs::rename(&tmp_path, path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(VaultError::Io(err));
+    }
     Ok(())
 }
 
@@ -886,21 +927,74 @@ pub type PasswordChangeResult = (
     Argon2Params,
 );
 
+async fn commit_rotated_safe_files_and_vault<F, Fut>(
+    staged_renames: Vec<(PathBuf, PathBuf)>,
+    save_vault_fn: F,
+) -> Result<(), VaultError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), VaultError>>,
+{
+    let mut swapped: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(staged_renames.len());
+    let mut remaining = staged_renames.into_iter();
+
+    while let Some((tmp_path, dest_path)) = remaining.next() {
+        let bak_path = unique_sibling_path(&dest_path, "bak");
+        let backup_res = tokio::fs::rename(&dest_path, &bak_path).await;
+        if let Err(err) = backup_res {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            for (rem_tmp, _) in remaining {
+                let _ = tokio::fs::remove_file(&rem_tmp).await;
+            }
+            for (orig_dest, orig_bak) in swapped.into_iter().rev() {
+                let _ = tokio::fs::rename(&orig_bak, &orig_dest).await;
+            }
+            return Err(VaultError::Io(err));
+        }
+
+        if let Err(err) = tokio::fs::rename(&tmp_path, &dest_path).await {
+            let _ = tokio::fs::rename(&bak_path, &dest_path).await;
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            for (rem_tmp, _) in remaining {
+                let _ = tokio::fs::remove_file(&rem_tmp).await;
+            }
+            for (orig_dest, orig_bak) in swapped.into_iter().rev() {
+                let _ = tokio::fs::rename(&orig_bak, &orig_dest).await;
+            }
+            return Err(VaultError::Io(err));
+        }
+
+        swapped.push((dest_path, bak_path));
+    }
+
+    if let Err(err) = save_vault_fn().await {
+        for (orig_dest, orig_bak) in swapped.into_iter().rev() {
+            let _ = tokio::fs::rename(&orig_bak, &orig_dest).await;
+        }
+        return Err(err);
+    }
+
+    for (_, bak_path) in swapped {
+        let _ = tokio::fs::remove_file(&bak_path).await;
+    }
+
+    Ok(())
+}
+
 /// Rotate the master password for an existing vault:
 /// 1. Validates `new_password` (>= 8 chars).
 /// 2. Verifies `current_password` by decrypting `vault_path`.
 /// 3. Derives a brand-new NPV3 Argon2id key with a fresh 16-byte `OsRng` salt.
-/// 4. Re-encrypts every file in `payload.safe_files` to `.tmp` (verifying SHA-256) and
-///    aborts + cleans up `.tmp` files before modifying any live `.npsafe` or `vault.enc` on error.
-/// 5. Atomically renames all `.npsafe` files, then atomically saves `vault.enc` in NPV3.
+/// 4. Re-encrypts every file in `payload.safe_files` to an exclusive `.tmp` file (verifying SHA-256)
+///    and aborts + cleans up `.tmp` files before modifying any live `.npsafe` or `vault.enc` on error.
+/// 5. Moves old `.npsafe` files to `.bak`, swaps in new `.npsafe` files, atomically saves
+///    `vault.enc` in NPV3, and rolls back `.bak` -> `.npsafe` if any step fails.
 pub async fn change_master_password(
     vault_path: &Path,
     current_password: &str,
     new_password: &str,
     legacy_salt: Option<&[u8]>,
 ) -> Result<PasswordChangeResult, VaultError> {
-    use tokio::io::AsyncWriteExt;
-
     if new_password.is_empty() || new_password.chars().count() < 8 {
         return Err(VaultError::WeakPassword(
             "new master password must be at least 8 characters".to_string(),
@@ -919,7 +1013,7 @@ pub async fn change_master_password(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
 
-    // Stage all safe file re-encryptions to .tmp first; roll back on any failure.
+    // Stage all safe file re-encryptions to randomized exclusive .tmp files first.
     let mut staged_renames: Vec<(PathBuf, PathBuf)> =
         Vec::with_capacity(loaded.payload.safe_files.len());
 
@@ -938,19 +1032,8 @@ pub async fn change_master_password(
                 new_params,
             )?;
 
-            let tmp_path = match dest_path.file_name() {
-                Some(name) => {
-                    let mut tmp_name = name.to_os_string();
-                    tmp_name.push(".tmp");
-                    dest_path.with_file_name(tmp_name)
-                }
-                None => dest_path.with_extension("tmp"),
-            };
-
-            let mut file = tokio::fs::File::create(&tmp_path).await?;
-            file.write_all(&encrypted).await?;
-            file.sync_all().await?;
-            drop(file);
+            let tmp_path = unique_sibling_path(&dest_path, "tmp");
+            write_temp_file_exclusive(&tmp_path, &encrypted).await?;
 
             staged_renames.push((tmp_path, dest_path));
         }
@@ -965,17 +1048,15 @@ pub async fn change_master_password(
         return Err(err);
     }
 
-    for (tmp_path, dest_path) in staged_renames {
-        tokio::fs::rename(&tmp_path, &dest_path).await?;
-    }
-
-    save_vault(
-        vault_path,
-        new_key.as_ref(),
-        new_salt,
-        new_params,
-        &loaded.payload,
-    )
+    commit_rotated_safe_files_and_vault(staged_renames, || {
+        save_vault(
+            vault_path,
+            new_key.as_ref(),
+            new_salt,
+            new_params,
+            &loaded.payload,
+        )
+    })
     .await?;
 
     Ok((loaded.payload, new_key, new_salt, new_params))
@@ -1606,5 +1687,182 @@ mod tests {
         assert!(!is_valid_email("user@localhost"));
         assert!(!is_valid_email("user@domain."));
         assert!(!is_valid_email("bad space@gmail.com"));
+    }
+
+    #[tokio::test]
+    async fn concurrent_save_vault_calls_do_not_collide_or_corrupt() {
+        let dir = std::env::temp_dir().join(format!(
+            "mp-test-concurrent-save-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let path = dir.join("vault.enc");
+        let salt = crypto::generate_salt();
+        let params = Argon2Params::default();
+        let key = crypto::derive_key_argon2id_with_params(b"concurrent-pw", &salt, params)
+            .expect("derive");
+
+        let mut handles = Vec::new();
+        for i in 0..8usize {
+            let p = path.clone();
+            let k = key.clone();
+            let mut payload = mock_payload();
+            payload.add_category(&format!("Cat-{i}"));
+            handles.push(tokio::spawn(async move {
+                save_vault(&p, k.as_ref(), salt, params, &payload).await
+            }));
+        }
+
+        for h in handles {
+            h.await.expect("join").expect("concurrent save succeeds");
+        }
+
+        let loaded = load_vault(&path, key.as_ref()).await.expect("decrypt final vault");
+        assert!(loaded.vault.contains_key("GitHub"));
+
+        let mut rd = tokio::fs::read_dir(&dir).await.expect("read_dir");
+        let mut leftover_tmp = 0usize;
+        while let Some(entry) = rd.next_entry().await.expect("next_entry") {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".tmp") {
+                leftover_tmp += 1;
+            }
+        }
+        assert_eq!(leftover_tmp, 0, "no leftover .tmp files after concurrent saves");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn change_master_password_rolls_back_safe_files_when_vault_save_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "mp-test-rollback-safe-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let vault_path = dir.join("vault.enc");
+        let old_salt = crypto::generate_salt();
+        let new_salt = crypto::generate_salt();
+        let params = Argon2Params::default();
+        let old_key =
+            crypto::derive_key_argon2id_with_params(b"old-strong-password", &old_salt, params)
+                .expect("old key");
+        let new_key =
+            crypto::derive_key_argon2id_with_params(b"new-strong-password", &new_salt, params)
+                .expect("new key");
+
+        let src_a = dir.join("secret_a.txt");
+        let src_b = dir.join("secret_b.txt");
+        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
+        tokio::fs::write(&src_a, b"alpha-secret-bytes").await.expect("write a");
+        tokio::fs::write(&src_b, b"beta-secret-bytes").await.expect("write b");
+
+        let meta_a = crate::safe::add_safe_file(
+            &dir,
+            &src_a,
+            "note a".into(),
+            &old_key,
+            old_salt,
+            params,
+        )
+        .await
+        .expect("add a");
+        let meta_b = crate::safe::add_safe_file(
+            &dir,
+            &src_b,
+            "note b".into(),
+            &old_key,
+            old_salt,
+            params,
+        )
+        .await
+        .expect("add b");
+
+        let mut payload = mock_payload();
+        payload.safe_files = vec![meta_a.clone(), meta_b.clone()];
+        save_vault(&vault_path, old_key.as_ref(), old_salt, params, &payload)
+            .await
+            .expect("save initial vault");
+
+        // Stage re-encrypted copies under new_key
+        let mut staged = Vec::new();
+        for meta in &payload.safe_files {
+            let dest_path = crate::safe::safe_file_path(&dir, &meta.id).expect("safe path");
+            let plain = crate::safe::read_safe_file(&dir, meta, &old_key)
+                .await
+                .expect("read old safe");
+            let enc = crypto::encrypt_vault_v3_with_key(
+                plain.as_slice(),
+                new_key.as_ref(),
+                new_salt,
+                params,
+            )
+            .expect("encrypt new");
+            let tmp_path = unique_sibling_path(&dest_path, "tmp");
+            write_temp_file_exclusive(&tmp_path, &enc)
+                .await
+                .expect("write staged tmp");
+            staged.push((tmp_path, dest_path));
+        }
+
+        // Simulate vault.enc save failure (e.g. disk full / read-only error)
+        let res = commit_rotated_safe_files_and_vault(staged, || async {
+            Err(VaultError::Io(std::io::Error::other("simulated disk full")))
+        })
+        .await;
+        assert!(res.is_err());
+
+        // Both safe files MUST be rolled back intact and still decrypt with old_key!
+        let back_a = crate::safe::read_safe_file(&dir, &meta_a, &old_key)
+            .await
+            .expect("safe file A rolled back to old key");
+        let back_b = crate::safe::read_safe_file(&dir, &meta_b, &old_key)
+            .await
+            .expect("safe file B rolled back to old key");
+        assert_eq!(back_a.as_slice(), b"alpha-secret-bytes");
+        assert_eq!(back_b.as_slice(), b"beta-secret-bytes");
+
+        // Verify no leftover .tmp or .bak files inside safe_files dir
+        let safe_dir = crate::safe::safe_file_path(&dir, &meta_a.id)
+            .expect("safe path")
+            .parent()
+            .expect("safe dir")
+            .to_path_buf();
+        let mut rd = tokio::fs::read_dir(&safe_dir).await.expect("read safe_dir");
+        while let Some(entry) = rd.next_entry().await.expect("next_entry") {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.ends_with(".tmp"), "unexpected leftover tmp: {name}");
+            assert!(!name.ends_with(".bak"), "unexpected leftover bak: {name}");
+        }
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn zeroize_clears_section_settings_and_payload_secrets() {
+        let mut payload = mock_payload();
+        payload.section_settings.theme = Some(serde_json::json!("dark"));
+        payload.section_settings.auto_lock_time = Some(300);
+        payload.section_settings.custom_font = Some("Mono".to_string());
+        payload.section_settings.sections.insert(
+            "Work".to_string(),
+            SectionConfig {
+                color: "#5EA2FF".to_string(),
+                starred: true,
+                order: Some(1),
+            },
+        );
+        payload.categories.push("Finance".to_string());
+
+        payload.zeroize();
+
+        assert!(payload.vault.is_empty());
+        assert!(payload.backups.is_empty());
+        assert!(payload.wallets.is_empty());
+        assert!(payload.safe_files.is_empty());
+        assert!(payload.categories.is_empty());
+        assert!(payload.section_settings.theme.is_none());
+        assert!(payload.section_settings.auto_lock_time.is_none());
+        assert!(payload.section_settings.custom_font.is_none());
+        assert!(payload.section_settings.sections.is_empty());
     }
 }

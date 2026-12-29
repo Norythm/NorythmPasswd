@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use totp_rs::{Algorithm, Secret, TOTP};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TotpAlgorithm {
@@ -20,11 +21,14 @@ impl From<Algorithm> for TotpAlgorithm {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub struct ParsedOtpAuth {
     pub secret: Vec<u8>,
+    #[zeroize(skip)]
     pub algorithm: TotpAlgorithm,
+    #[zeroize(skip)]
     pub digits: usize,
+    #[zeroize(skip)]
     pub period: u64,
     pub issuer: Option<String>,
     pub account_name: String,
@@ -89,21 +93,22 @@ fn build_totp(secret_or_uri: &str) -> Result<TOTP, TotpError> {
         return build_totp_from_uri(s);
     }
 
-    let clean: String = s
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .collect::<String>()
-        .trim_end_matches('=')
-        .to_uppercase();
+    let clean = Zeroizing::new(
+        s.chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect::<String>()
+            .trim_end_matches('=')
+            .to_uppercase(),
+    );
 
     if clean.is_empty() {
         return Err(TotpError::EmptySecret);
     }
 
-    let bytes = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, &clean)
+    let bytes = base32::decode(base32::Alphabet::Rfc4648 { padding: false }, clean.as_str())
         .or_else(|| base32::decode(base32::Alphabet::Rfc4648 { padding: true }, s))
-        .or_else(|| base32::decode(base32::Alphabet::Crockford, &clean))
-        .or_else(|| Secret::Encoded(clean.clone()).to_bytes().ok())
+        .or_else(|| base32::decode(base32::Alphabet::Crockford, clean.as_str()))
+        .or_else(|| Secret::Encoded((*clean).clone()).to_bytes().ok())
         .ok_or(TotpError::InvalidSecret)?;
 
     Ok(TOTP::new_unchecked(

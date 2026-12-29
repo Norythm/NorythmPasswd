@@ -10,7 +10,14 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIPBOARD_CLEAR_SECS: u64 = 20;
 
+type ActiveClipboardSecret = (ClipboardBackend, [u8; 32]);
+
 static LONG_LIVED_CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
+static ACTIVE_CLIPBOARD_SECRET: OnceLock<Mutex<Option<ActiveClipboardSecret>>> = OnceLock::new();
+
+fn active_secret_slot() -> &'static Mutex<Option<ActiveClipboardSecret>> {
+    ACTIVE_CLIPBOARD_SECRET.get_or_init(|| Mutex::new(None))
+}
 
 fn sha256_bytes(input: &str) -> [u8; 32] {
     Sha256::digest(input.as_bytes()).into()
@@ -90,12 +97,71 @@ fn clear_arboard_if_matching(expected_hash: &[u8; 32]) {
         if let Some(cb) = guard.as_mut() {
             if let Ok(current) = cb.get_text() {
                 let current = Zeroizing::new(current);
-                if should_clear_clipboard(expected_hash, current.as_str()) {
-                    let _ = cb.clear();
+                if should_clear_clipboard(expected_hash, current.as_str())
+                    && cb.clear().is_err()
+                {
                     let _ = cb.set_text("");
                 }
             }
         }
+    }
+}
+
+fn clear_backend_if_matching(backend: ClipboardBackend, expected_hash: &[u8; 32]) {
+    match backend {
+        #[cfg(target_os = "linux")]
+        ClipboardBackend::WlCopy => {
+            if let Some(current) = read_from_command("wl-paste", &["-n"]) {
+                if should_clear_clipboard(expected_hash, current.as_str()) {
+                    let _ = Command::new("wl-copy")
+                        .arg("-c")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClipboardBackend::Xclip => {
+            if let Some(current) =
+                read_from_command("xclip", &["-selection", "clipboard", "-o"])
+            {
+                if should_clear_clipboard(expected_hash, current.as_str()) {
+                    let _ = pipe_to_command("xclip", &["-selection", "clipboard"], b"");
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        ClipboardBackend::Xsel => {
+            if let Some(current) = read_from_command("xsel", &["--clipboard", "--output"]) {
+                if should_clear_clipboard(expected_hash, current.as_str()) {
+                    let _ = Command::new("xsel")
+                        .args(["--clipboard", "--clear"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+        ClipboardBackend::Arboard => {
+            clear_arboard_if_matching(expected_hash);
+        }
+    }
+}
+
+/// Immediately clear the OS clipboard if it still contains the last secret copied by this app.
+/// Safe to call synchronously on vault lock and application exit.
+pub fn clear_if_matching_now() {
+    let active = {
+        let mut guard = active_secret_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    if let Some((backend, expected_hash)) = active {
+        clear_backend_if_matching(backend, &expected_hash);
     }
 }
 
@@ -111,52 +177,27 @@ pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
     secret.zeroize();
 
     let backend = backend?;
+    {
+        let mut guard = active_secret_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some((backend, expected_hash));
+    }
 
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(CLIPBOARD_CLEAR_SECS)).await;
-        match backend {
-            #[cfg(target_os = "linux")]
-            ClipboardBackend::WlCopy => {
-                if let Some(current) = read_from_command("wl-paste", &["-n"]) {
-                    if should_clear_clipboard(&expected_hash, current.as_str()) {
-                        let _ = Command::new("wl-copy")
-                            .arg("-c")
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
+        let _ = tokio::task::spawn_blocking(move || {
+            clear_backend_if_matching(backend, &expected_hash);
+            let mut guard = active_secret_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((_, active_hash)) = *guard {
+                if active_hash == expected_hash {
+                    *guard = None;
                 }
             }
-            #[cfg(target_os = "linux")]
-            ClipboardBackend::Xclip => {
-                if let Some(current) =
-                    read_from_command("xclip", &["-selection", "clipboard", "-o"])
-                {
-                    if should_clear_clipboard(&expected_hash, current.as_str()) {
-                        let _ = pipe_to_command("xclip", &["-selection", "clipboard"], b"");
-                    }
-                }
-            }
-            #[cfg(target_os = "linux")]
-            ClipboardBackend::Xsel => {
-                if let Some(current) =
-                    read_from_command("xsel", &["--clipboard", "--output"])
-                {
-                    if should_clear_clipboard(&expected_hash, current.as_str()) {
-                        let _ = Command::new("xsel")
-                            .args(["--clipboard", "--clear"])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .status();
-                    }
-                }
-            }
-            ClipboardBackend::Arboard => {
-                clear_arboard_if_matching(&expected_hash);
-            }
-        }
+        })
+        .await;
     });
 
     Ok(())
@@ -194,5 +235,25 @@ mod tests {
         assert!(should_clear_clipboard(&hash, "MySuperSecret!2026"));
         assert!(!should_clear_clipboard(&hash, "UserCopiedSomethingElse"));
         assert!(!should_clear_clipboard(&hash, ""));
+    }
+
+    #[test]
+    fn clear_if_matching_now_drains_tracked_secret_slot() {
+        let hash = sha256_bytes("LockClearTest!2026");
+        {
+            let mut guard = active_secret_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = Some((ClipboardBackend::Arboard, hash));
+        }
+        clear_if_matching_now();
+        {
+            let guard = active_secret_slot()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(guard.is_none(), "active clipboard secret slot must be drained on lock/exit");
+        }
+        // Second call is an idempotent no-op
+        clear_if_matching_now();
     }
 }

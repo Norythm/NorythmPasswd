@@ -42,9 +42,12 @@ pub const IV_LEN: usize = 16;
 pub const TAG_LEN: usize = 16;
 
 pub type MasterKey = Zeroizing<[u8; KEY_LEN]>;
-pub type DecryptResult = Result<(Vec<u8>, MasterKey, bool), CryptoError>;
+pub type DecryptResult = Result<(Zeroizing<Vec<u8>>, MasterKey, bool), CryptoError>;
 pub type V3EncryptResult = Result<(Vec<u8>, MasterKey, [u8; SALT_LEN]), CryptoError>;
-pub type V3DecryptResult = Result<(Vec<u8>, MasterKey, [u8; SALT_LEN], Argon2Params), CryptoError>;
+pub type V3DecryptResult =
+    Result<(Zeroizing<Vec<u8>>, MasterKey, [u8; SALT_LEN], Argon2Params), CryptoError>;
+pub type V3KeyDecryptResult =
+    Result<(Zeroizing<Vec<u8>>, [u8; SALT_LEN], Argon2Params), CryptoError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Zeroize)]
 pub struct Argon2Params {
@@ -319,10 +322,7 @@ pub fn encrypt_vault_v3(plaintext: &[u8], password: &[u8]) -> V3EncryptResult {
     Ok((blob, key, salt))
 }
 
-pub fn decrypt_vault_v3_with_key(
-    data: &[u8],
-    key: &[u8],
-) -> Result<(Vec<u8>, [u8; SALT_LEN], Argon2Params), CryptoError> {
+pub fn decrypt_vault_v3_with_key(data: &[u8], key: &[u8]) -> V3KeyDecryptResult {
     if key.len() != KEY_LEN {
         return Err(CryptoError::InvalidKeyLength(key.len()));
     }
@@ -335,15 +335,17 @@ pub fn decrypt_vault_v3_with_key(
 
     let cipher =
         Aes256Gcm::new_from_slice(key).map_err(|_| CryptoError::InvalidKeyLength(key.len()))?;
-    let plain = cipher
-        .decrypt(
-            aes_gcm::Nonce::from_slice(nonce),
-            Payload {
-                msg: ct_and_tag,
-                aad: header,
-            },
-        )
-        .map_err(|_| CryptoError::DecryptionFailed)?;
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(
+                aes_gcm::Nonce::from_slice(nonce),
+                Payload {
+                    msg: ct_and_tag,
+                    aad: header,
+                },
+            )
+            .map_err(|_| CryptoError::DecryptionFailed)?,
+    );
 
     let parsed = parse_v3_header(data)?;
     Ok((plain, parsed.salt, parsed.params))
@@ -354,15 +356,17 @@ pub fn decrypt_vault_v3(data: &[u8], password: &[u8]) -> V3DecryptResult {
     let key = derive_key_argon2id_with_params(password, &parsed.salt, parsed.params)?;
     let cipher = Aes256Gcm::new_from_slice(key.as_ref())
         .map_err(|_| CryptoError::InvalidKeyLength(KEY_LEN))?;
-    let plain = cipher
-        .decrypt(
-            aes_gcm::Nonce::from_slice(&parsed.nonce),
-            Payload {
-                msg: parsed.ct_and_tag,
-                aad: parsed.header,
-            },
-        )
-        .map_err(|_| CryptoError::DecryptionFailed)?;
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(
+                aes_gcm::Nonce::from_slice(&parsed.nonce),
+                Payload {
+                    msg: parsed.ct_and_tag,
+                    aad: parsed.header,
+                },
+            )
+            .map_err(|_| CryptoError::DecryptionFailed)?,
+    );
     Ok((plain, key, parsed.salt, parsed.params))
 }
 
@@ -403,7 +407,7 @@ pub fn encrypt_vault_data(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Crypt
     Ok(out)
 }
 
-fn decrypt_vault_raw(key: &[u8], raw: &[u8]) -> Result<Vec<u8>, CryptoError> {
+fn decrypt_vault_raw(key: &[u8], raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if key.len() != KEY_LEN {
         return Err(CryptoError::InvalidKeyLength(key.len()));
     }
@@ -421,10 +425,11 @@ fn decrypt_vault_raw(key: &[u8], raw: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let cipher = Aes256Gcm16::new_from_slice(key).map_err(|_| CryptoError::InvalidKeyLength(key.len()))?;
     cipher
         .decrypt(aes_gcm::Nonce::<U16>::from_slice(iv), payload.as_ref())
+        .map(Zeroizing::new)
         .map_err(|_| CryptoError::DecryptionFailed)
 }
 
-pub fn decrypt_vault_data(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+pub fn decrypt_vault_data(key: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if key.len() != KEY_LEN {
         return Err(CryptoError::InvalidKeyLength(key.len()));
     }
@@ -506,7 +511,7 @@ mod tests {
         assert_eq!(enc[0], VAULT_VERSION_V2);
         assert_eq!(enc.len(), 1 + IV_LEN + TAG_LEN + plaintext.len());
         let dec = decrypt_vault_data(key.as_ref(), &enc).expect("decrypt");
-        assert_eq!(dec, plaintext);
+        assert_eq!(dec.as_slice(), plaintext);
     }
 
     #[test]
@@ -547,7 +552,7 @@ mod tests {
 
         let (dec1, argon_target_key, upgraded) =
             decrypt_vault_dual_kdf(password, salt, &v1_enc).expect("dual kdf pbkdf2");
-        assert_eq!(dec1, secret);
+        assert_eq!(dec1.as_slice(), secret);
         assert!(upgraded);
 
         let enc_v2 = encrypt_vault_data(argon_target_key.as_ref(), secret).expect("argon enc");
@@ -555,7 +560,7 @@ mod tests {
 
         let (dec2, _, upgraded2) =
             decrypt_vault_dual_kdf(password, salt, &enc_v2).expect("dual kdf argon");
-        assert_eq!(dec2, secret);
+        assert_eq!(dec2.as_slice(), secret);
         assert!(!upgraded2);
     }
 
@@ -583,16 +588,16 @@ mod tests {
 
         let (dec, argon_key, upgraded) =
             decrypt_vault_dual_kdf(password, salt, &v1_enc).expect("v1 0x02 fallback");
-        assert_eq!(dec, secret);
+        assert_eq!(dec.as_slice(), secret);
         assert!(upgraded);
 
         let dec_raw = decrypt_vault_data(pbkdf2_key.as_ref(), &v1_enc).expect("direct v1 0x02");
-        assert_eq!(dec_raw, secret);
+        assert_eq!(dec_raw.as_slice(), secret);
 
         let enc_v2 = encrypt_vault_data(argon_key.as_ref(), &dec).expect("re-encrypt v2");
         let (dec2, _, upgraded2) =
             decrypt_vault_dual_kdf(password, salt, &enc_v2).expect("v2 decrypt");
-        assert_eq!(dec2, secret);
+        assert_eq!(dec2.as_slice(), secret);
         assert!(!upgraded2);
     }
 
@@ -631,14 +636,14 @@ mod tests {
 
         let (dec_pw, key2, salt2, params) =
             decrypt_vault_v3(&blob, password).expect("decrypt v3 with password");
-        assert_eq!(dec_pw, plaintext);
+        assert_eq!(dec_pw.as_slice(), plaintext);
         assert_eq!(key.as_ref(), key2.as_ref());
         assert_eq!(salt, salt2);
         assert_eq!(params, Argon2Params::default());
 
         let (dec_key, salt3, params3) =
             decrypt_vault_v3_with_key(&blob, key.as_ref()).expect("decrypt v3 with cached key");
-        assert_eq!(dec_key, plaintext);
+        assert_eq!(dec_key.as_slice(), plaintext);
         assert_eq!(salt, salt3);
         assert_eq!(params, params3);
 
@@ -648,7 +653,7 @@ mod tests {
         assert_ne!(&blob[36..48], &blob2[36..48]);
         let (dec_updated, _, _, _) =
             decrypt_vault_v3(&blob2, password).expect("decrypt updated v3");
-        assert_eq!(dec_updated, b"updated");
+        assert_eq!(dec_updated.as_slice(), b"updated");
     }
 
     #[test]

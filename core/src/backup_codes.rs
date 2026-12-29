@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use zeroize::Zeroize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Zeroize)]
 pub struct ExtractedBackupCodes {
     pub detected_service: Option<String>,
     pub detected_email: Option<String>,

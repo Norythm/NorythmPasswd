@@ -153,7 +153,6 @@ pub async fn read_safe_file(
     };
 
     let (plain, _salt, _params) = crypto::decrypt_vault_v3_with_key(&raw, key)?;
-    let plain = Zeroizing::new(plain);
 
     let actual = hex::encode(Sha256::digest(plain.as_slice()));
     if !actual.eq_ignore_ascii_case(&meta.sha256) {
