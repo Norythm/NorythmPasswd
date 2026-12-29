@@ -207,7 +207,8 @@ fn select_and_write(secret: &str) -> Result<ClipboardBackend, String> {
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && pipe_to_command("wl-copy", &["-n", "--sensitive"], secret.as_bytes()).is_ok()
+            && (pipe_to_command("wl-copy", &["-n", "--sensitive"], secret.as_bytes()).is_ok()
+                || pipe_to_command("wl-copy", &["-n"], secret.as_bytes()).is_ok())
         {
             return Ok(ClipboardBackend::WlCopy);
         }

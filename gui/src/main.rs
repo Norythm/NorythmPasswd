@@ -45,12 +45,36 @@ use crate::views::hairline;
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
 const MAX_PASSWORD_ATTEMPTS: u8 = 3;
+const MAX_DROPPED_TEXT_BYTES: u64 = 1_048_576;
 const SIDEBAR_MIN_W: f32 = 58.0;
 const SIDEBAR_MAX_W: f32 = 230.0;
 const SIDEBAR_LABEL_THRESHOLD: f32 = 115.0;
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
+pub const LOGINS_SEARCH_ID: &str = "logins_search_input";
 
 pub type LoadedVaultSlot = Arc<Mutex<Option<LoadedVault>>>;
 pub type UnlockPayload = (PathBuf, LoadedVaultSlot, bool);
+
+fn load_app_icon() -> Option<iced::window::Icon> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(APP_ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let bytes = &buf[..info.buffer_size()];
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => bytes.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &[r, g, b] in bytes.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+    iced::window::icon::from_rgba(rgba, info.width, info.height).ok()
+}
 
 fn main() -> iced::Result {
     let cfg = paths::load_app_config();
@@ -62,6 +86,7 @@ fn main() -> iced::Result {
 
     let mut window_settings = iced::window::Settings {
         size: Size::new(1180.0, 760.0),
+        icon: load_app_icon(),
         transparent: true,
         blur: cfg.theme.is_glassy() && cfg.custom_colors.backdrop_blur,
         ..Default::default()
@@ -314,9 +339,18 @@ pub enum Message {
     SidebarResizeMove(f32),
     EndSidebarResize,
     LockVault,
+    ShortcutLock,
+    ShortcutSearch,
+    ShortcutNew,
+    ShortcutEscape,
     Tick,
     UserActivity,
     FileDropped(PathBuf),
+    BackupCodesFileLoaded {
+        session_id: u64,
+        path: PathBuf,
+        result: Result<String, String>,
+    },
     SetLang(Lang),
     SetTheme(AppTheme),
     SetFont(FontPreference),
@@ -528,6 +562,7 @@ impl Message {
                 | Message::LicenseActivationFinished { .. }
                 | Message::LicenseDeactivationFinished(_)
                 | Message::PasswordChanged { .. }
+                | Message::BackupCodesFileLoaded { .. }
                 | Message::UpdateCheckFinished { .. }
                 | Message::UpdateInstallFinished(_)
         )
@@ -590,6 +625,65 @@ fn has_service_name_collision(
                 .map(|orig| !k.eq_ignore_ascii_case(orig))
                 .unwrap_or(true)
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropAction {
+    SetVaultPath,
+    SetRestoreFile,
+    AddSafeFile,
+    ImportBackupCodes,
+    Ignore,
+}
+
+fn classify_dropped_file(unlocked: bool, active_tab: NavTab, path: &std::path::Path) -> DropAction {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if !unlocked {
+        return match ext.as_str() {
+            "enc" | "vault" => DropAction::SetVaultPath,
+            _ => DropAction::Ignore,
+        };
+    }
+
+    match active_tab {
+        NavTab::Backups => {
+            if ext == "npbak" {
+                DropAction::SetRestoreFile
+            } else {
+                DropAction::Ignore
+            }
+        }
+        NavTab::Safe => DropAction::AddSafeFile,
+        NavTab::Logins | NavTab::Totp => match ext.as_str() {
+            "txt" | "csv" | "md" => DropAction::ImportBackupCodes,
+            _ => DropAction::Ignore,
+        },
+        _ => match ext.as_str() {
+            "npbak" => DropAction::SetRestoreFile,
+            "txt" | "csv" | "md" => DropAction::ImportBackupCodes,
+            _ => DropAction::Ignore,
+        },
+    }
+}
+
+async fn read_backup_codes_file_bounded(path: &std::path::Path) -> Result<String, String> {
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    if meta.len() > MAX_DROPPED_TEXT_BYTES {
+        return Err(format!(
+            "File too large for backup codes import ({} bytes; max 1 MB)",
+            meta.len()
+        ));
+    }
+    tokio::fs::read_to_string(path)
+        .await
+        .map_err(|e| format!("Could not read text file: {e}"))
 }
 
 struct App {
@@ -900,8 +994,25 @@ impl App {
             }
             iced::Event::Mouse(
                 iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. },
-            )
-            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {
+            ) => Some(Message::UserActivity),
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) => {
+                use iced::keyboard::key::Named;
+                use iced::keyboard::Key;
+
+                if modifiers.command() {
+                    if let Key::Character(ref ch) = key {
+                        match ch.as_str() {
+                            "l" | "L" => return Some(Message::ShortcutLock),
+                            "f" | "F" => return Some(Message::ShortcutSearch),
+                            "n" | "N" => return Some(Message::ShortcutNew),
+                            _ => {}
+                        }
+                    }
+                } else if key == Key::Named(Named::Escape) {
+                    return Some(Message::ShortcutEscape);
+                }
                 Some(Message::UserActivity)
             }
             _ => None,
@@ -1052,19 +1163,25 @@ impl App {
         )
     }
 
-    fn load_backup_codes_txt(&mut self, path: PathBuf) {
+    fn queue_backup_codes_file_load(&self, path: PathBuf) -> Task<Message> {
         if !self.app_state.is_unlocked() {
-            return;
+            return Task::none();
         }
+        let session_id = self.session_id;
+        let path_for_cb = path.clone();
+        Task::perform(
+            async move { read_backup_codes_file_bounded(&path).await },
+            move |result| Message::BackupCodesFileLoaded {
+                session_id,
+                path: path_for_cb,
+                result,
+            },
+        )
+    }
+
+    fn apply_loaded_backup_codes_txt(&mut self, path: PathBuf, content: &str) {
         let Some(ref payload) = self.vault_snapshot else {
             return;
-        };
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(e) => {
-                self.show_toast(e.to_string(), true);
-                return;
-            }
         };
         let filename = path
             .file_name()
@@ -1078,7 +1195,7 @@ impl App {
             .map(|(k, v)| (k.clone(), v.email.clone()))
             .collect();
 
-        let extracted = backup_codes::parse_backup_codes_file(&filename, &content, &existing_accounts);
+        let extracted = backup_codes::parse_backup_codes_file(&filename, content, &existing_accounts);
         if extracted.codes.is_empty() {
             self.show_toast(tr(self.lang, Key::NoBackupCodes), true);
             return;
@@ -1137,8 +1254,102 @@ impl App {
                 Task::none()
             }
 
-            Message::FileDropped(path) => {
-                self.load_backup_codes_txt(path);
+            Message::ShortcutLock => {
+                if self.app_state.is_unlocked() {
+                    self.lock_and_clear(None);
+                }
+                Task::none()
+            }
+
+            Message::ShortcutSearch => {
+                if !self.app_state.is_unlocked() {
+                    return Task::none();
+                }
+                self.active_tab = NavTab::Logins;
+                if let Some(mut ed) = self.editor.take() {
+                    ed.zeroize_secrets();
+                }
+                self.pending_editor_save = None;
+                self.selected_service = None;
+                iced::widget::operation::focus(iced::widget::Id::new(LOGINS_SEARCH_ID))
+            }
+
+            Message::ShortcutNew => {
+                if !self.app_state.is_unlocked() || self.active_tab != NavTab::Logins {
+                    return Task::none();
+                }
+                self.update(Message::StartAddEntry)
+            }
+
+            Message::ShortcutEscape => {
+                if let Some(ed) = self.editor.as_mut() {
+                    if ed.phone_picker_open {
+                        ed.phone_picker_open = false;
+                        return Task::none();
+                    }
+                }
+                if self.editor.is_some() {
+                    return self.update(Message::CancelEdit);
+                }
+                if self.wallet_editor.is_some() {
+                    return self.update(Message::CancelWalletEdit);
+                }
+                if self.cat_mgr_open {
+                    self.cat_mgr_open = false;
+                    self.cat_mgr_rename_target = None;
+                    return Task::none();
+                }
+                if self.pending_codes_import.is_some() {
+                    self.pending_codes_import = None;
+                    return Task::none();
+                }
+                if self.pending_safe_delete_id.is_some() {
+                    self.pending_safe_delete_id = None;
+                    return Task::none();
+                }
+                Task::none()
+            }
+
+            Message::FileDropped(path) => match classify_dropped_file(
+                self.app_state.is_unlocked(),
+                self.active_tab,
+                &path,
+            ) {
+                DropAction::SetVaultPath => {
+                    self.create_mode = !path.exists();
+                    self.vault_path_input = path.to_string_lossy().to_string();
+                    self.unlock_error = None;
+                    self.unlock_failed_attempts = 0;
+                    Task::none()
+                }
+                DropAction::SetRestoreFile => {
+                    self.active_tab = NavTab::Backups;
+                    self.restore_file_input = path.to_string_lossy().to_string();
+                    Task::none()
+                }
+                DropAction::AddSafeFile => {
+                    if self.is_pro_enabled(ProFeature::DigitalSafe) {
+                        self.update(Message::SafeFilePickedToAdd(Some(path)))
+                    } else {
+                        Task::none()
+                    }
+                }
+                DropAction::ImportBackupCodes => self.queue_backup_codes_file_load(path),
+                DropAction::Ignore => Task::none(),
+            },
+
+            Message::BackupCodesFileLoaded {
+                session_id,
+                path,
+                result,
+            } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(content) => self.apply_loaded_backup_codes_txt(path, &content),
+                    Err(e) => self.show_toast(e, true),
+                }
                 Task::none()
             }
 
@@ -1992,10 +2203,7 @@ impl App {
                 Message::BackupCodesTxtPicked,
             ),
 
-            Message::BackupCodesTxtPicked(Some(path)) => {
-                self.load_backup_codes_txt(path);
-                Task::none()
-            }
+            Message::BackupCodesTxtPicked(Some(path)) => self.queue_backup_codes_file_load(path),
 
             Message::BackupCodesTxtPicked(None) => Task::none(),
 
@@ -4291,5 +4499,58 @@ mod tests {
         // Editing GitHub in place (or changing case GitHub -> github) is allowed
         assert!(!has_service_name_collision(&map, Some("GitHub"), "GitHub"));
         assert!(!has_service_name_collision(&map, Some("GitHub"), "github"));
+    }
+
+    #[test]
+    fn bundled_app_icon_decodes_cleanly() {
+        assert!(
+            load_app_icon().is_some(),
+            "bundled icon-256.png must decode into a valid iced window icon"
+        );
+    }
+
+    #[test]
+    fn dropped_file_routing_respects_lock_state_and_active_tab() {
+        // Locked screen only accepts vault files
+        assert_eq!(
+            classify_dropped_file(false, NavTab::Logins, std::path::Path::new("my.enc")),
+            DropAction::SetVaultPath
+        );
+        assert_eq!(
+            classify_dropped_file(false, NavTab::Logins, std::path::Path::new("codes.txt")),
+            DropAction::Ignore
+        );
+
+        // Unlocked routing by active tab
+        assert_eq!(
+            classify_dropped_file(true, NavTab::Backups, std::path::Path::new("vault.npbak")),
+            DropAction::SetRestoreFile
+        );
+        assert_eq!(
+            classify_dropped_file(true, NavTab::Safe, std::path::Path::new("passport.pdf")),
+            DropAction::AddSafeFile
+        );
+        assert_eq!(
+            classify_dropped_file(true, NavTab::Logins, std::path::Path::new("github.txt")),
+            DropAction::ImportBackupCodes
+        );
+        assert_eq!(
+            classify_dropped_file(true, NavTab::Logins, std::path::Path::new("movie.mkv")),
+            DropAction::Ignore
+        );
+    }
+
+    #[tokio::test]
+    async fn backup_codes_file_reader_rejects_oversized_files() {
+        let dir = std::env::temp_dir().join(format!("mp-drop-cap-{}", std::process::id()));
+        let _ = tokio::fs::create_dir_all(&dir).await;
+        let big = dir.join("huge.txt");
+        let data = vec![b'a'; (MAX_DROPPED_TEXT_BYTES as usize) + 16];
+        tokio::fs::write(&big, &data).await.unwrap();
+        let err = read_backup_codes_file_bounded(&big)
+            .await
+            .expect_err("files over 1 MB must be rejected");
+        assert!(err.contains("too large"));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

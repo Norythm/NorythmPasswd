@@ -976,6 +976,7 @@ pub fn input<'a, Message: Clone + 'a>(
     lang: Lang,
 ) -> text_input::TextInput<'a, Message> {
     text_input(placeholder, value)
+        .font(crate::theme::active_ui_font())
         .width(Length::Fill)
         .align_x(lang.text_align())
 }

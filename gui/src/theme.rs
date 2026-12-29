@@ -1,3 +1,4 @@
+#[cfg(target_os = "windows")]
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 const BUNDLED_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
 const BUNDLED_SANS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
 const BUNDLED_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+const BUNDLED_ARABIC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -237,8 +239,8 @@ pub const ACCENT_SWATCHES: [(&str, &str); 6] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FontPreference {
-    #[default]
     System,
+    #[default]
     Sans,
     Mono,
 }
@@ -248,7 +250,8 @@ impl FontPreference {
 
     pub fn resolve(self, loaded: &LoadedFonts) -> Font {
         match self {
-            Self::System | Self::Sans => loaded
+            Self::System => Font::DEFAULT,
+            Self::Sans => loaded
                 .sans_name
                 .map(Font::with_name)
                 .unwrap_or(Font::DEFAULT),
@@ -305,29 +308,28 @@ pub fn active_mono_font() -> Font {
     }
 }
 
-/// Load bundled OFL Plus Jakarta Sans + JetBrains Mono TTFs plus system Arabic font fallback.
+/// Load bundled OFL Plus Jakarta Sans + JetBrains Mono + Noto Sans Arabic TTFs
+/// so Latin, code, and Arabic glyphs render reliably on every Linux distro and Windows.
 pub fn load_system_fonts() -> LoadedFonts {
+    #[allow(unused_mut)]
     let mut out = LoadedFonts {
         files: vec![
             BUNDLED_SANS_REGULAR.to_vec(),
             BUNDLED_SANS_SEMIBOLD.to_vec(),
             BUNDLED_MONO_REGULAR.to_vec(),
+            BUNDLED_ARABIC_REGULAR.to_vec(),
         ],
         sans_name: Some("Plus Jakarta Sans"),
         mono_name: Some("JetBrains Mono"),
     };
 
-    let arabic_candidates: &[&str] = &[
-        "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-        "/usr/share/fonts/TTF/NotoSansArabic-Regular.ttf",
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-    ];
-    for &path in arabic_candidates {
-        if Path::new(path).exists() {
-            if let Ok(bytes) = std::fs::read(path) {
+    #[cfg(target_os = "windows")]
+    {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let segoe = Path::new(&windir).join("Fonts").join("segoeui.ttf");
+        if segoe.exists() {
+            if let Ok(bytes) = std::fs::read(&segoe) {
                 out.files.push(bytes);
-                break;
             }
         }
     }
@@ -900,11 +902,22 @@ mod tests {
         assert!(glassy.bg.a < 1.0);
         assert!(glassy.surface.a > glassy.bg.a);
 
-        // Bundled fonts present
+        // Bundled fonts present (Plus Jakarta Sans Regular/SemiBold + JetBrains Mono + Noto Sans Arabic)
         let fonts = load_system_fonts();
         assert_eq!(fonts.sans_name, Some("Plus Jakarta Sans"));
         assert_eq!(fonts.mono_name, Some("JetBrains Mono"));
-        assert!(fonts.files.len() >= 3);
+        assert!(fonts.files.len() >= 4);
+
+        // System, Sans, and Mono resolve to distinct font preferences
+        assert_eq!(FontPreference::System.resolve(&fonts), Font::DEFAULT);
+        assert_ne!(
+            FontPreference::System.resolve(&fonts),
+            FontPreference::Sans.resolve(&fonts)
+        );
+        assert_ne!(
+            FontPreference::Sans.resolve(&fonts),
+            FontPreference::Mono.resolve(&fonts)
+        );
 
         // Custom accent hex overrides cleanly
         let custom = CustomColors {

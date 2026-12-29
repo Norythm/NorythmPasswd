@@ -112,6 +112,7 @@ pub fn logins_view<'a>(
     let toolbar = row![
         icon(Icon::Search, 14.0, tokens.text_muted),
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
             .on_input(Message::SearchChanged)
             .padding(Padding::from([8, 10]))
             .style(input_style(tokens))

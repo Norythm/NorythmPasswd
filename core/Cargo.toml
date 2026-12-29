@@ -44,3 +44,6 @@ uniffi = { version = "0.32", features = ["build"] }
 
 [build-dependencies]
 uniffi_build = "0.32"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.50"

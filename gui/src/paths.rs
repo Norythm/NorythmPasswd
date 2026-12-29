@@ -117,13 +117,20 @@ pub fn save_app_config(cfg: &AppConfig) {
 
 pub fn license_key_path() -> PathBuf {
     if let Some(b) = directories::BaseDirs::new() {
-        return b.config_dir().join("masterpasswd").join("license.key");
+        return b.config_dir().join("norythmpasswd").join("license.key");
     }
     PathBuf::from(".license.key")
 }
 
+fn legacy_license_key_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.config_dir().join("masterpasswd").join("license.key"))
+}
+
 pub fn load_license_key() -> Option<String> {
-    let content = std::fs::read_to_string(license_key_path()).ok()?;
+    let primary = license_key_path();
+    let content = std::fs::read_to_string(&primary)
+        .ok()
+        .or_else(|| legacy_license_key_path().and_then(|p| std::fs::read_to_string(p).ok()))?;
     let trimmed = content.trim();
     if trimmed.is_empty() {
         None
@@ -139,26 +146,41 @@ pub fn save_license_key(token: &str) -> Result<(), String> {
 }
 
 pub fn remove_license_key() -> Result<(), String> {
-    let path = license_key_path();
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    for path in [Some(license_key_path()), legacy_license_key_path()]
+        .into_iter()
+        .flatten()
+    {
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
     }
-    let ref_path = license_ref_path();
-    if ref_path.exists() {
-        let _ = std::fs::remove_file(&ref_path);
+    for ref_path in [Some(license_ref_path()), legacy_license_ref_path()]
+        .into_iter()
+        .flatten()
+    {
+        if ref_path.exists() {
+            let _ = std::fs::remove_file(&ref_path);
+        }
     }
     Ok(())
 }
 
 pub fn license_ref_path() -> PathBuf {
     if let Some(b) = directories::BaseDirs::new() {
-        return b.config_dir().join("masterpasswd").join("license.ref");
+        return b.config_dir().join("norythmpasswd").join("license.ref");
     }
     PathBuf::from(".license.ref")
 }
 
+fn legacy_license_ref_path() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.config_dir().join("masterpasswd").join("license.ref"))
+}
+
 pub fn load_license_ref() -> Option<String> {
-    let content = std::fs::read_to_string(license_ref_path()).ok()?;
+    let primary = license_ref_path();
+    let content = std::fs::read_to_string(&primary)
+        .ok()
+        .or_else(|| legacy_license_ref_path().and_then(|p| std::fs::read_to_string(p).ok()))?;
     let trimmed = content.trim();
     if trimmed.is_empty() {
         None
@@ -197,11 +219,6 @@ pub fn resolve_default_vault_path() -> PathBuf {
         }
     }
 
-    let cwd_vault = PathBuf::from("vault.enc");
-    if cwd_vault.exists() {
-        return resolve_abs(&cwd_vault);
-    }
-
     if let Some(base) = directories::BaseDirs::new() {
         let np_base = base.data_local_dir().join("norythmpasswd");
         let mp_base = base.data_local_dir().join("masterpasswd");
@@ -211,10 +228,19 @@ pub fn resolve_default_vault_path() -> PathBuf {
         if mp_base.join("vault.enc").exists() {
             return mp_base.join("vault.enc");
         }
+        let cwd_vault = PathBuf::from("vault.enc");
+        if cwd_vault.exists() {
+            return resolve_abs(&cwd_vault);
+        }
         if let Some(found) = vault::find_vault_file() {
             return found;
         }
         return np_base.join("vault.enc");
+    }
+
+    let cwd_vault = PathBuf::from("vault.enc");
+    if cwd_vault.exists() {
+        return resolve_abs(&cwd_vault);
     }
 
     PathBuf::from(".norythmpasswd").join("vault.enc")
@@ -242,4 +268,29 @@ pub fn read_legacy_salt_for_vault(vault_path: &Path) -> Option<Vec<u8>> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn license_paths_live_under_norythmpasswd_config_dir() {
+        let key_path = license_key_path();
+        let ref_path = license_ref_path();
+        assert!(key_path.ends_with("license.key") || key_path == Path::new(".license.key"));
+        assert!(ref_path.ends_with("license.ref") || ref_path == Path::new(".license.ref"));
+        if directories::BaseDirs::new().is_some() {
+            assert!(
+                key_path.to_string_lossy().contains("norythmpasswd"),
+                "expected unified norythmpasswd dir, got {}",
+                key_path.display()
+            );
+            assert!(
+                ref_path.to_string_lossy().contains("norythmpasswd"),
+                "expected unified norythmpasswd dir, got {}",
+                ref_path.display()
+            );
+        }
+    }
 }
