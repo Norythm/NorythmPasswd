@@ -6,8 +6,14 @@ target/
 .env
 *.env
 .env.*
+.dev.vars
+**/.dev.vars
 *.pem
 *.key
+
+# Cloudflare Worker local build artifacts
+license-server/node_modules/
+license-server/.wrangler/
 
 # Vault and database files
 *.enc

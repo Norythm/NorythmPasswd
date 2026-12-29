@@ -41,7 +41,11 @@ impl AppTheme {
     }
 
     pub fn base_tokens(self, glass_opacity: f32) -> ThemeTokens {
-        let alpha = glass_opacity.clamp(0.25, 0.96);
+        self.base_tokens_with_blur(glass_opacity, true)
+    }
+
+    pub fn base_tokens_with_blur(self, glass_opacity: f32, backdrop_blur: bool) -> ThemeTokens {
+        let alpha = glass_opacity.clamp(0.40, 0.96);
         match self {
             Self::Dark => ThemeTokens {
                 is_glassy: false,
@@ -97,18 +101,37 @@ impl AppTheme {
                 warning: rgb(196, 196, 196),
                 danger: rgb(235, 112, 112),
             },
-            Self::Glassy => ThemeTokens {
+            Self::Glassy if backdrop_blur => ThemeTokens {
                 is_glassy: true,
-                rail: rgba(14, 18, 28, (alpha * 0.78).clamp(0.24, 0.90)),
-                list_bg: rgba(18, 22, 34, (alpha * 0.68).clamp(0.20, 0.86)),
-                bg: rgba(14, 18, 28, (alpha * 0.60).clamp(0.16, 0.84)),
-                surface: rgba(28, 34, 50, (alpha * 0.80).clamp(0.46, 0.90)),
-                surface_elevated: rgba(34, 42, 62, (alpha * 0.90).clamp(0.58, 0.95)),
+                bg: rgba(14, 19, 30, alpha),                                     // default 0.78 canvas tint
+                rail: rgba(18, 24, 38, (alpha + 0.08).clamp(0.50, 0.96)),        // default 0.86 sidebar
+                list_bg: rgba(17, 23, 36, (alpha + 0.05).clamp(0.46, 0.95)),
+                surface: rgba(25, 33, 50, (alpha + 0.08).clamp(0.55, 0.96)),     // default 0.86 cards
+                surface_elevated: rgba(31, 40, 60, (alpha + 0.14).clamp(0.68, 0.98)), // default 0.92 inputs/modals
+                surface_hover: rgba(255, 255, 255, 0.12),
+                hairline: rgba(255, 255, 255, 0.16),
+                border: rgba(255, 255, 255, 0.24),
+                text: rgb(246, 249, 255),
+                text_muted: rgb(180, 193, 216),
+                accent: rgb(118, 186, 255),
+                accent_text: rgb(8, 12, 20),
+                success: rgb(86, 222, 138),
+                warning: rgb(248, 194, 82),
+                danger: rgb(250, 108, 108),
+            },
+            Self::Glassy => ThemeTokens {
+                // Self-contained rich frosted slate glass (works without OS compositor blur)
+                is_glassy: true,
+                bg: rgb(17, 23, 36),
+                rail: rgb(22, 30, 46),
+                list_bg: rgb(20, 27, 42),
+                surface: rgba(32, 42, 64, 0.95),
+                surface_elevated: rgba(40, 52, 78, 0.98),
                 surface_hover: rgba(255, 255, 255, 0.11),
-                hairline: rgba(255, 255, 255, 0.14),
-                border: rgba(255, 255, 255, 0.22),
-                text: rgb(245, 248, 255),
-                text_muted: rgb(174, 186, 208),
+                hairline: rgba(255, 255, 255, 0.16),
+                border: rgba(255, 255, 255, 0.24),
+                text: rgb(246, 249, 255),
+                text_muted: rgb(180, 193, 216),
                 accent: rgb(118, 186, 255),
                 accent_text: rgb(8, 12, 20),
                 success: rgb(86, 222, 138),
@@ -119,29 +142,29 @@ impl AppTheme {
     }
 
     pub fn tokens(self, custom: &CustomColors) -> ThemeTokens {
-        let mut t = self.base_tokens(custom.glass_opacity);
+        let mut t = self.base_tokens_with_blur(custom.glass_opacity, custom.backdrop_blur);
         if let Some(accent) = parse_hex_color(&custom.accent_hex) {
             t.accent = accent;
             t.accent_text = contrasting_ink(accent);
         }
         if let Some(bg) = parse_hex_color(&custom.bg_hex) {
-            let a = if self.is_glassy() {
-                (custom.glass_opacity * 0.64).clamp(0.16, 0.86)
+            let a = if self.is_glassy() && custom.backdrop_blur {
+                custom.glass_opacity.clamp(0.40, 0.96)
             } else {
                 1.0
             };
             t.bg = with_alpha(bg, a);
-            t.rail = with_alpha(darken(bg, 0.82), (a + 0.12).min(0.94));
-            t.list_bg = with_alpha(darken(bg, 0.92), (a + 0.06).min(0.92));
+            t.rail = with_alpha(darken(bg, 0.88), (a + 0.08).min(0.98));
+            t.list_bg = with_alpha(darken(bg, 0.94), (a + 0.05).min(0.96));
         }
         if let Some(surface) = parse_hex_color(&custom.surface_hex) {
-            let a = if self.is_glassy() {
-                (custom.glass_opacity * 0.80).clamp(0.45, 0.92)
+            let a = if self.is_glassy() && custom.backdrop_blur {
+                (custom.glass_opacity + 0.08).clamp(0.55, 0.96)
             } else {
                 1.0
             };
             t.surface = with_alpha(surface, a);
-            t.surface_elevated = with_alpha(surface, (a + 0.10).min(0.96));
+            t.surface_elevated = with_alpha(surface, (a + 0.06).min(0.98));
         }
         if let Some(text) = parse_hex_color(&custom.text_hex) {
             t.text = text;
@@ -177,10 +200,16 @@ pub struct CustomColors {
     pub text_hex: String,
     #[serde(default = "default_glass_opacity")]
     pub glass_opacity: f32,
+    #[serde(default = "default_backdrop_blur")]
+    pub backdrop_blur: bool,
 }
 
 fn default_glass_opacity() -> f32 {
-    0.72
+    0.78
+}
+
+fn default_backdrop_blur() -> bool {
+    true
 }
 
 impl Default for CustomColors {
@@ -191,6 +220,7 @@ impl Default for CustomColors {
             surface_hex: String::new(),
             text_hex: String::new(),
             glass_opacity: default_glass_opacity(),
+            backdrop_blur: default_backdrop_blur(),
         }
     }
 }
@@ -742,8 +772,13 @@ pub fn input_style(tokens: ThemeTokens) -> impl Fn(&Theme, text_input::Status) -
             text_input::Status::Hovered => tokens.border,
             _ => tokens.hairline,
         };
+        let bg = if tokens.is_glassy {
+            tokens.surface_elevated
+        } else {
+            tokens.surface
+        };
         text_input::Style {
-            background: Background::Color(tokens.surface),
+            background: Background::Color(bg),
             border: Border {
                 color: border_color,
                 width: 1.0,
@@ -766,8 +801,13 @@ pub fn text_editor_style(
             text_editor::Status::Hovered => tokens.border,
             _ => tokens.hairline,
         };
+        let bg = if tokens.is_glassy {
+            tokens.surface_elevated
+        } else {
+            tokens.surface
+        };
         text_editor::Style {
-            background: Background::Color(tokens.surface),
+            background: Background::Color(bg),
             border: Border {
                 color: border_color,
                 width: 1.0,
@@ -789,11 +829,16 @@ pub fn pick_list_style(
             pick_list::Status::Hovered => tokens.border,
             pick_list::Status::Active => tokens.hairline,
         };
+        let bg = if tokens.is_glassy {
+            tokens.surface_elevated
+        } else {
+            tokens.surface
+        };
         pick_list::Style {
             text_color: tokens.text,
             placeholder_color: tokens.text_muted,
             handle_color: tokens.text_muted,
-            background: Background::Color(tokens.surface),
+            background: Background::Color(bg),
             border: Border {
                 color: border_color,
                 width: 1.0,

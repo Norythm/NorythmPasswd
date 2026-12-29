@@ -28,8 +28,12 @@ pub const ARGON2_MAX_M_COST: u32 = 1_048_576;
 pub const ARGON2_MAX_T_COST: u32 = 20;
 pub const ARGON2_MAX_P_COST: u32 = 16;
 
-// TODO: rotate and inject production Ed25519 public key
-pub const PUBLIC_KEY_BYTES: [u8; 32] = [0u8; 32];
+pub const PUBLIC_KEY_BYTES: [u8; 32] = [
+    197, 216, 244, 186, 38, 252, 223, 220,
+    78, 217, 96, 45, 212, 89, 179, 99,
+    72, 132, 117, 32, 199, 224, 182, 7,
+    176, 207, 100, 148, 51, 17, 40, 151,
+];
 
 pub const PBKDF2_ITERATIONS: u32 = 100_000;
 pub const KEY_LEN: usize = 32;

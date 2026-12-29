@@ -8,7 +8,9 @@ use masterpasswd_core::backup::{self, BackupScope};
 use masterpasswd_core::backup_codes;
 use masterpasswd_core::crypto::{Argon2Params, KEY_LEN, SALT_LEN};
 use masterpasswd_core::email_sync;
-use masterpasswd_core::license::{self, LicensePlan, LicenseStatus, LicenseTier};
+use masterpasswd_core::license::{
+    self, ActivationResult, LicenseError, LicensePlan, LicenseStatus, LicenseTier,
+};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
@@ -214,7 +216,26 @@ pub struct MobileLicenseStatus {
     pub plan: Option<String>,
     pub subject: Option<String>,
     pub expires_at: Option<String>,
+    pub device_name: Option<String>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileActiveDeviceSlot {
+    pub device_hash: String,
+    pub device_name: String,
+    pub activated_at: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct MobileActivationResult {
+    pub status: String,
+    pub token: Option<String>,
+    pub license: Option<MobileLicenseStatus>,
+    pub active_devices: Vec<MobileActiveDeviceSlot>,
+    pub max_devices: u32,
+    pub swaps_remaining: u32,
+    pub cooldown_days: u32,
 }
 
 #[derive(uniffi::Object)]
@@ -1063,55 +1084,178 @@ impl MobileVault {
     }
 
     pub fn verify_license(&self, token: String) -> MobileLicenseStatus {
-        let status = license::verify_production_license(&token, Utc::now());
-        match status {
-            LicenseStatus::Active(c) => MobileLicenseStatus {
-                state: "active".to_string(),
-                tier: match c.tier {
-                    LicenseTier::Free => "free".to_string(),
-                    LicenseTier::Pro => "pro".to_string(),
-                },
-                plan: Some(match c.plan {
-                    LicensePlan::Monthly => "monthly".to_string(),
-                    LicensePlan::Yearly => "yearly".to_string(),
-                    LicensePlan::Lifetime => "lifetime".to_string(),
-                }),
-                subject: Some(c.sub),
-                expires_at: c.expires_at.map(|d| d.to_rfc3339()),
-                reason: None,
-            },
-            LicenseStatus::Expired(c) => MobileLicenseStatus {
-                state: "expired".to_string(),
-                tier: match c.tier {
-                    LicenseTier::Free => "free".to_string(),
-                    LicenseTier::Pro => "pro".to_string(),
-                },
-                plan: Some(match c.plan {
-                    LicensePlan::Monthly => "monthly".to_string(),
-                    LicensePlan::Yearly => "yearly".to_string(),
-                    LicensePlan::Lifetime => "lifetime".to_string(),
-                }),
-                subject: Some(c.sub),
-                expires_at: c.expires_at.map(|d| d.to_rfc3339()),
-                reason: None,
-            },
-            LicenseStatus::Unlicensed => MobileLicenseStatus {
-                state: "unlicensed".to_string(),
+        map_license_status(license::verify_production_license(&token, Utc::now()))
+    }
+
+    pub fn verify_license_for_device(
+        &self,
+        token: String,
+        raw_device_id: String,
+    ) -> MobileLicenseStatus {
+        let device_hash = license::hash_external_device_id(&raw_device_id);
+        match license::verify_license_for_device(&token, &device_hash) {
+            Ok(status) => map_license_status(status),
+            Err(LicenseError::DeviceMismatch) => MobileLicenseStatus {
+                state: "device_mismatch".to_string(),
                 tier: "free".to_string(),
                 plan: None,
                 subject: None,
                 expires_at: None,
-                reason: None,
+                device_name: None,
+                reason: Some(LicenseError::DeviceMismatch.to_string()),
             },
-            LicenseStatus::Invalid(msg) => MobileLicenseStatus {
+            Err(e) => MobileLicenseStatus {
                 state: "invalid".to_string(),
                 tier: "free".to_string(),
                 plan: None,
                 subject: None,
                 expires_at: None,
-                reason: Some(msg),
+                device_name: None,
+                reason: Some(e.to_string()),
             },
         }
+    }
+
+    pub fn activate_license_online(
+        &self,
+        key: String,
+        raw_device_id: String,
+        device_name: String,
+        replace_device_id: Option<String>,
+    ) -> Result<MobileActivationResult, MobileError> {
+        let endpoint = license::resolved_activation_endpoint();
+        let device_hash = license::hash_external_device_id(&raw_device_id);
+        let res = self.runtime.block_on(license::activate_license_online(
+            &endpoint,
+            &key,
+            &device_hash,
+            &device_name,
+            replace_device_id.as_deref(),
+        ));
+        match res {
+            Ok(ActivationResult::Activated {
+                token,
+                claims,
+                active_devices,
+                max_devices,
+            }) => Ok(MobileActivationResult {
+                status: "activated".to_string(),
+                token: Some(token),
+                license: Some(map_license_status(LicenseStatus::Active(claims))),
+                active_devices: active_devices
+                    .into_iter()
+                    .map(|d| MobileActiveDeviceSlot {
+                        device_hash: d.device_hash,
+                        device_name: d.device_name,
+                        activated_at: d.activated_at,
+                    })
+                    .collect(),
+                max_devices,
+                swaps_remaining: 0,
+                cooldown_days: 0,
+            }),
+            Ok(ActivationResult::SlotsFull {
+                active_devices,
+                max_devices,
+                swaps_remaining,
+                cooldown_days,
+            }) => Ok(MobileActivationResult {
+                status: "slots_full".to_string(),
+                token: None,
+                license: None,
+                active_devices: active_devices
+                    .into_iter()
+                    .map(|d| MobileActiveDeviceSlot {
+                        device_hash: d.device_hash,
+                        device_name: d.device_name,
+                        activated_at: d.activated_at,
+                    })
+                    .collect(),
+                max_devices,
+                swaps_remaining,
+                cooldown_days,
+            }),
+            Err(LicenseError::InvalidKey(message)) => Err(MobileError::InvalidInput { message }),
+            Err(e) => Err(MobileError::Network {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    pub fn deactivate_license_online(
+        &self,
+        key: String,
+        raw_device_id: String,
+    ) -> Result<(), MobileError> {
+        let endpoint = license::resolved_activation_endpoint();
+        let device_hash = license::hash_external_device_id(&raw_device_id);
+        self.runtime
+            .block_on(license::deactivate_license_online(
+                &endpoint,
+                &key,
+                &device_hash,
+            ))
+            .map_err(|e| match e {
+                LicenseError::InvalidKey(message) => MobileError::InvalidInput { message },
+                other => MobileError::Network {
+                    message: other.to_string(),
+                },
+            })
+    }
+}
+
+fn map_license_status(status: LicenseStatus) -> MobileLicenseStatus {
+    match status {
+        LicenseStatus::Active(c) => MobileLicenseStatus {
+            state: "active".to_string(),
+            tier: match c.tier {
+                LicenseTier::Free => "free".to_string(),
+                LicenseTier::Pro => "pro".to_string(),
+            },
+            plan: Some(match c.plan {
+                LicensePlan::Monthly => "monthly".to_string(),
+                LicensePlan::Yearly => "yearly".to_string(),
+                LicensePlan::Lifetime => "lifetime".to_string(),
+            }),
+            subject: Some(c.sub),
+            expires_at: c.expires_at.map(|d| d.to_rfc3339()),
+            device_name: c.device_name,
+            reason: None,
+        },
+        LicenseStatus::Expired(c) => MobileLicenseStatus {
+            state: "expired".to_string(),
+            tier: match c.tier {
+                LicenseTier::Free => "free".to_string(),
+                LicenseTier::Pro => "pro".to_string(),
+            },
+            plan: Some(match c.plan {
+                LicensePlan::Monthly => "monthly".to_string(),
+                LicensePlan::Yearly => "yearly".to_string(),
+                LicensePlan::Lifetime => "lifetime".to_string(),
+            }),
+            subject: Some(c.sub),
+            expires_at: c.expires_at.map(|d| d.to_rfc3339()),
+            device_name: c.device_name,
+            reason: None,
+        },
+        LicenseStatus::Unlicensed => MobileLicenseStatus {
+            state: "unlicensed".to_string(),
+            tier: "free".to_string(),
+            plan: None,
+            subject: None,
+            expires_at: None,
+            device_name: None,
+            reason: None,
+        },
+        LicenseStatus::Invalid(msg) => MobileLicenseStatus {
+            state: "invalid".to_string(),
+            tier: "free".to_string(),
+            plan: None,
+            subject: None,
+            expires_at: None,
+            device_name: None,
+            reason: Some(msg),
+        },
     }
 }
 

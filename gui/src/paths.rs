@@ -145,7 +145,36 @@ pub fn remove_license_key() -> Result<(), String> {
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    let ref_path = license_ref_path();
+    if ref_path.exists() {
+        let _ = std::fs::remove_file(&ref_path);
+    }
     Ok(())
+}
+
+pub fn license_ref_path() -> PathBuf {
+    if let Some(b) = directories::BaseDirs::new() {
+        return b.config_dir().join("masterpasswd").join("license.ref");
+    }
+    PathBuf::from(".license.ref")
+}
+
+pub fn load_license_ref() -> Option<String> {
+    let content = std::fs::read_to_string(license_ref_path()).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn save_license_ref(activation_key: &str) -> Result<(), String> {
+    let path = license_ref_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, activation_key.trim()).map_err(|e| e.to_string())
 }
 
 fn resolve_abs(p: &Path) -> PathBuf {

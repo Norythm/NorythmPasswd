@@ -10,7 +10,7 @@ use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
-use crate::icons::{country_by_code, flag_icon, icon, split_phone_dial, Icon, COUNTRIES};
+use crate::icons::{country_by_code, filter_countries, flag_icon, icon, split_phone_dial, Icon};
 use crate::theme::{
     active_mono_font, avatar_color_for, avatar_style, flat_row_btn, ghost_btn, ghost_danger_btn,
     glass_card_style, input_style, menu_style, pick_list_style, primary_btn, progress_style,
@@ -1371,16 +1371,20 @@ fn editor_panel<'a>(
         .width(Length::Fill)
         .style(glass_card_style(tokens));
 
-    // Contact & Notes Card (SVG Flag + Country Dial + digits-only Phone + multi-line text_editor)
+    // Contact & Notes Card (Searchable World Country Picker + SVG Flags + digits-only Phone + text_editor)
     let active_country = *country_by_code(&ed.phone_country);
-    let country_picker = pick_list(COUNTRIES, Some(active_country), |picked| {
-        Message::EditorPhoneCountryChanged(picked.code.to_string())
-    })
-    .text_size(12)
-    .padding(Padding::from([8, 8]))
-    .width(Length::Fixed(108.0))
-    .style(pick_list_style(tokens))
-    .menu_style(menu_style(tokens));
+    let country_trigger = button(
+        row![
+            flag_icon(active_country.code, 22.0),
+            txt(format!("{} {}", active_country.code, active_country.dial)).size(12),
+            icon(Icon::ChevronDown, 12.0, tokens.text_muted),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::TogglePhoneCountryPicker)
+    .padding(Padding::from([8, 10]))
+    .style(secondary_btn(tokens));
 
     let notes_editor = text_editor(&ed.notes_content)
         .placeholder(tr(lang, Key::Notes))
@@ -1389,39 +1393,92 @@ fn editor_panel<'a>(
         .padding(10)
         .style(text_editor_style(tokens));
 
-    let contact_card = container(
-        column![
-            row![
-                icon(Icon::Phone, 13.0, tokens.text_muted),
-                t(lang, Key::Phone).size(11).color(tokens.text_muted),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            row![
-                flag_icon(active_country.code, 24.0),
-                country_picker,
-                input("1012345678", &ed.phone_digits, lang)
-                    .on_input(Message::EditorPhoneDigitsChanged)
-                    .font(mono)
-                    .padding(8)
+    let mut contact_col = column![
+        row![
+            icon(Icon::Phone, 13.0, tokens.text_muted),
+            t(lang, Key::Phone).size(11).color(tokens.text_muted),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        row![
+            country_trigger,
+            input("1012345678", &ed.phone_digits, lang)
+                .on_input(Message::EditorPhoneDigitsChanged)
+                .font(mono)
+                .padding(8)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(8);
+
+    if ed.phone_picker_open {
+        let filtered = filter_countries(&ed.phone_country_query);
+        let mut country_rows = column![].spacing(2);
+        for c in filtered.into_iter().take(60) {
+            let selected = c.code.eq_ignore_ascii_case(&ed.phone_country);
+            country_rows = country_rows.push(
+                button(
+                    row![
+                        flag_icon(c.code, 20.0),
+                        txt(c.to_string()).size(12).width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::EditorPhoneCountryChanged(c.code.to_string()))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(flat_row_btn(tokens, selected)),
+            );
+        }
+
+        let picker_popup = container(
+            column![
+                row![
+                    icon(Icon::Search, 13.0, tokens.text_muted),
+                    input(
+                        tr(lang, Key::SearchCountryPlaceholder),
+                        &ed.phone_country_query,
+                        lang
+                    )
+                    .on_input(Message::EditorPhoneCountryQueryChanged)
+                    .padding(Padding::from([6, 8]))
                     .style(input_style(tokens))
                     .width(Length::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                scrollable(country_rows)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(185.0)),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            .spacing(6),
+        )
+        .padding(Padding::from([8, 10]))
+        .width(Length::Fill)
+        .style(subtle_tile_style(tokens));
+
+        contact_col = contact_col.push(picker_popup);
+    }
+
+    contact_col = contact_col
+        .push(
             row![
                 icon(Icon::Notes, 13.0, tokens.text_muted),
                 t(lang, Key::Notes).size(11).color(tokens.text_muted),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            notes_editor,
-        ]
-        .spacing(8),
-    )
-    .padding(Padding::from([14, 16]))
-    .width(Length::Fill)
-    .style(glass_card_style(tokens));
+        )
+        .push(notes_editor);
+
+    let contact_card = container(contact_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
 
     column![
         row![

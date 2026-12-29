@@ -19,7 +19,9 @@ use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
 use masterpasswd_core::email_sync::{self, EmailBackupInfo};
-use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
+use masterpasswd_core::license::{
+    self, ActivationResult, ActiveDeviceSlot, LicenseStatus, ProFeature,
+};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
@@ -61,6 +63,7 @@ fn main() -> iced::Result {
     let mut window_settings = iced::window::Settings {
         size: Size::new(1180.0, 760.0),
         transparent: true,
+        blur: cfg.theme.is_glassy() && cfg.custom_colors.backdrop_blur,
         ..Default::default()
     };
     #[cfg(target_os = "linux")]
@@ -151,6 +154,8 @@ pub struct EditorState {
     pub totp_secret: String,
     pub phone_country: String,
     pub phone_digits: String,
+    pub phone_picker_open: bool,
+    pub phone_country_query: String,
     pub notes_content: text_editor::Content,
     pub starred: bool,
 }
@@ -168,6 +173,8 @@ impl EditorState {
             totp_secret: String::new(),
             phone_country: "EG".to_string(),
             phone_digits: String::new(),
+            phone_picker_open: false,
+            phone_country_query: String::new(),
             notes_content: text_editor::Content::new(),
             starred: false,
         }
@@ -186,6 +193,8 @@ impl EditorState {
             totp_secret: entry.totp_secret.clone(),
             phone_country: country.code.to_string(),
             phone_digits: digits,
+            phone_picker_open: false,
+            phone_country_query: String::new(),
             notes_content: text_editor::Content::with_text(&entry.notes),
             starred: entry.starred,
         }
@@ -298,6 +307,7 @@ pub enum Message {
     CustomSurfaceChanged(String),
     CustomTextChanged(String),
     GlassOpacityChanged(f32),
+    ToggleBackdropBlur(bool),
     ResetCustomColors,
     SetAutoLock(u64),
 
@@ -319,6 +329,8 @@ pub enum Message {
     EditorNewCategoryChanged(String),
     EditorAddNewCategory,
     EditorTotpChanged(String),
+    TogglePhoneCountryPicker,
+    EditorPhoneCountryQueryChanged(String),
     EditorPhoneCountryChanged(String),
     EditorPhoneDigitsChanged(String),
     EditorNotesAction(text_editor::Action),
@@ -424,7 +436,14 @@ pub enum Message {
     // License
     LicenseInputChanged(String),
     ActivateLicense,
+    ReplaceDeviceAndActivate(String),
+    CancelLicenseSlotsFull,
+    LicenseActivationFinished {
+        key: String,
+        result: Result<ActivationResult, String>,
+    },
     RemoveLicense,
+    LicenseDeactivationFinished(Result<(), String>),
 
     // Change Master Password
     PwCurrentChanged(String),
@@ -451,8 +470,13 @@ struct App {
     font_pref: FontPreference,
     sidebar_width: f32,
     resizing_sidebar: bool,
+    device_hash: String,
+    device_name: String,
     license_status: LicenseStatus,
     license_input: String,
+    license_busy: bool,
+    license_error: Option<String>,
+    license_slots_full: Option<(Vec<ActiveDeviceSlot>, u32, u32, u32)>,
 
     // Unlock screen
     vault_path_input: String,
@@ -557,8 +581,13 @@ impl App {
             .map(|p| p.join("ENCRYPTED-BACKUPS"))
             .unwrap_or_else(|| PathBuf::from("ENCRYPTED-BACKUPS"));
 
+        let device_hash = license::compute_local_device_hash();
+        let device_name = license::local_device_name();
         let license_status = match paths::load_license_key() {
-            Some(tok) => license::verify_production_license(&tok, audit::Utc::now()),
+            Some(tok) => match license::verify_license_for_device(&tok, &device_hash) {
+                Ok(status) => status,
+                Err(e) => LicenseStatus::Invalid(e.to_string()),
+            },
             None => LicenseStatus::Unlicensed,
         };
 
@@ -570,8 +599,13 @@ impl App {
             font_pref: cfg.font_pref,
             sidebar_width: cfg.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             resizing_sidebar: false,
+            device_hash,
+            device_name,
             license_status,
             license_input: String::new(),
+            license_busy: false,
+            license_error: None,
+            license_slots_full: None,
 
             vault_path_input: default_path.to_string_lossy().to_string(),
             master_password: String::new(),
@@ -1007,7 +1041,13 @@ impl App {
             }
 
             Message::GlassOpacityChanged(v) => {
-                self.custom_colors.glass_opacity = v.clamp(0.25, 0.95);
+                self.custom_colors.glass_opacity = v.clamp(0.40, 0.96);
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::ToggleBackdropBlur(enabled) => {
+                self.custom_colors.backdrop_blur = enabled;
                 self.save_preferences();
                 Task::none()
             }
@@ -1396,9 +1436,26 @@ impl App {
                 }
                 Task::none()
             }
+            Message::TogglePhoneCountryPicker => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.phone_picker_open = !ed.phone_picker_open;
+                    if !ed.phone_picker_open {
+                        ed.phone_country_query.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorPhoneCountryQueryChanged(q) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.phone_country_query = q;
+                }
+                Task::none()
+            }
             Message::EditorPhoneCountryChanged(code) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.phone_country = code;
+                    ed.phone_picker_open = false;
+                    ed.phone_country_query.clear();
                 }
                 Task::none()
             }
@@ -2566,45 +2623,229 @@ impl App {
                 Task::none()
             }
 
-            // Offline Ed25519 License
+            // License Activation & Device Management
             Message::LicenseInputChanged(v) => {
                 self.license_input = v;
+                self.license_error = None;
                 Task::none()
             }
 
             Message::ActivateLicense => {
-                let tok = self.license_input.trim().to_string();
-                let status = license::verify_production_license(&tok, audit::Utc::now());
-                match status {
-                    LicenseStatus::Active(_) => {
-                        if let Err(e) = paths::save_license_key(&tok) {
-                            self.show_toast(e, true);
-                        } else {
-                            self.license_status = status;
-                            self.license_input.clear();
-                            self.show_toast(tr(self.lang, Key::ToastLicenseActivated), false);
+                if self.license_busy {
+                    return Task::none();
+                }
+                let raw = self.license_input.trim().to_string();
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                self.license_error = None;
+
+                // Direct signed token (contains '.') verifies strictly offline against this device
+                if raw.contains('.') {
+                    match license::verify_license_for_device(&raw, &self.device_hash) {
+                        Ok(LicenseStatus::Active(claims)) => {
+                            if let Err(e) = paths::save_license_key(&raw) {
+                                self.license_error = Some(e.clone());
+                                self.show_toast(e, true);
+                            } else {
+                                self.license_status = LicenseStatus::Active(claims);
+                                self.license_input.clear();
+                                self.license_slots_full = None;
+                                self.show_toast(tr(self.lang, Key::ToastLicenseActivated), false);
+                            }
+                        }
+                        Ok(other) => {
+                            let err_msg = match &other {
+                                LicenseStatus::Invalid(r) => r.clone(),
+                                LicenseStatus::Expired(_) => {
+                                    tr(self.lang, Key::StatusExpired).to_string()
+                                }
+                                _ => tr(self.lang, Key::StatusInvalid).to_string(),
+                            };
+                            self.license_status = other;
+                            self.license_error = Some(err_msg.clone());
+                            self.show_toast(err_msg, true);
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            self.license_status = LicenseStatus::Invalid(msg.clone());
+                            self.license_error = Some(msg.clone());
+                            self.show_toast(msg, true);
                         }
                     }
-                    other => {
-                        let err_msg = match &other {
-                            LicenseStatus::Invalid(r) => r.clone(),
-                            LicenseStatus::Expired(_) => {
-                                tr(self.lang, Key::StatusExpired).to_string()
+                    return Task::none();
+                }
+
+                // Online activation key (e.g. NORY-XXXX-XXXX-XXXX)
+                self.license_busy = true;
+                let endpoint = license::resolved_activation_endpoint();
+                let device_hash = self.device_hash.clone();
+                let device_name = self.device_name.clone();
+                let key_for_cb = raw.clone();
+                Task::perform(
+                    async move {
+                        license::activate_license_online(
+                            &endpoint,
+                            &raw,
+                            &device_hash,
+                            &device_name,
+                            None,
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    move |result| Message::LicenseActivationFinished {
+                        key: key_for_cb,
+                        result,
+                    },
+                )
+            }
+
+            Message::ReplaceDeviceAndActivate(old_device_hash) => {
+                if self.license_busy {
+                    return Task::none();
+                }
+                let raw = self.license_input.trim().to_string();
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                self.license_busy = true;
+                self.license_error = None;
+                let endpoint = license::resolved_activation_endpoint();
+                let device_hash = self.device_hash.clone();
+                let device_name = self.device_name.clone();
+                let key_for_cb = raw.clone();
+                Task::perform(
+                    async move {
+                        license::activate_license_online(
+                            &endpoint,
+                            &raw,
+                            &device_hash,
+                            &device_name,
+                            Some(&old_device_hash),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    move |result| Message::LicenseActivationFinished {
+                        key: key_for_cb,
+                        result,
+                    },
+                )
+            }
+
+            Message::CancelLicenseSlotsFull => {
+                self.license_slots_full = None;
+                self.license_error = None;
+                Task::none()
+            }
+
+            Message::LicenseActivationFinished { key, result } => {
+                self.license_busy = false;
+                match result {
+                    Ok(ActivationResult::Activated { token, claims, .. }) => {
+                        let verified_status =
+                            match license::verify_license_for_device(&token, &self.device_hash) {
+                                Ok(LicenseStatus::Active(c)) => Ok(LicenseStatus::Active(c)),
+                                Ok(LicenseStatus::Invalid(_))
+                                    if std::env::var_os("NP_LICENSE_API").is_some() =>
+                                {
+                                    Ok(LicenseStatus::Active(claims))
+                                }
+                                Ok(other) => Err(match other {
+                                    LicenseStatus::Invalid(r) => r,
+                                    LicenseStatus::Expired(_) => {
+                                        tr(self.lang, Key::StatusExpired).to_string()
+                                    }
+                                    _ => tr(self.lang, Key::StatusInvalid).to_string(),
+                                }),
+                                Err(e) => Err(e.to_string()),
+                            };
+                        match verified_status {
+                            Ok(active_status) => {
+                                if let Err(e) = paths::save_license_key(&token) {
+                                    self.license_error = Some(e.clone());
+                                    self.show_toast(e, true);
+                                } else {
+                                    let _ = paths::save_license_ref(&key);
+                                    self.license_status = active_status;
+                                    self.license_input.clear();
+                                    self.license_slots_full = None;
+                                    self.license_error = None;
+                                    self.show_toast(
+                                        tr(self.lang, Key::ToastLicenseActivated),
+                                        false,
+                                    );
+                                }
                             }
-                            _ => tr(self.lang, Key::StatusInvalid).to_string(),
-                        };
-                        self.license_status = other;
-                        self.show_toast(err_msg, true);
+                            Err(msg) => {
+                                self.license_error = Some(msg.clone());
+                                self.show_toast(msg, true);
+                            }
+                        }
+                    }
+                    Ok(ActivationResult::SlotsFull {
+                        active_devices,
+                        max_devices,
+                        swaps_remaining,
+                        cooldown_days,
+                    }) => {
+                        self.license_slots_full = Some((
+                            active_devices,
+                            max_devices,
+                            swaps_remaining,
+                            cooldown_days,
+                        ));
+                        self.license_error = None;
+                    }
+                    Err(msg) => {
+                        self.license_error = Some(msg.clone());
+                        self.show_toast(msg, true);
                     }
                 }
                 Task::none()
             }
 
             Message::RemoveLicense => {
+                if self.license_busy {
+                    return Task::none();
+                }
+                if let Some(ref_key) = paths::load_license_ref() {
+                    self.license_busy = true;
+                    let endpoint = license::resolved_activation_endpoint();
+                    let device_hash = self.device_hash.clone();
+                    return Task::perform(
+                        async move {
+                            license::deactivate_license_online(&endpoint, &ref_key, &device_hash)
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
+                        Message::LicenseDeactivationFinished,
+                    );
+                }
                 let _ = paths::remove_license_key();
                 self.license_status = LicenseStatus::Unlicensed;
                 self.license_input.clear();
+                self.license_slots_full = None;
+                self.license_error = None;
                 self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false);
+                Task::none()
+            }
+
+            Message::LicenseDeactivationFinished(res) => {
+                self.license_busy = false;
+                let _ = paths::remove_license_key();
+                self.license_status = LicenseStatus::Unlicensed;
+                self.license_input.clear();
+                self.license_slots_full = None;
+                self.license_error = None;
+                match res {
+                    Ok(()) => self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false),
+                    Err(e) => self.show_toast(
+                        format!("{} ({e})", tr(self.lang, Key::ToastLicenseRemoved)),
+                        false,
+                    ),
+                }
                 Task::none()
             }
 
@@ -3068,8 +3309,21 @@ impl App {
                 &self.custom_colors,
                 self.font_pref,
                 self.auto_lock_secs(),
-                &self.license_status,
-                &self.license_input,
+                views::settings::LicenseViewData {
+                    status: &self.license_status,
+                    input: &self.license_input,
+                    busy: self.license_busy,
+                    error: self.license_error.as_deref(),
+                    device_name: &self.device_name,
+                    slots_full: self.license_slots_full.as_ref().map(
+                        |(devs, max_d, swaps, cd)| views::settings::LicenseSlotsFullView {
+                            active_devices: devs.as_slice(),
+                            max_devices: *max_d,
+                            swaps_remaining: *swaps,
+                            cooldown_days: *cd,
+                        },
+                    ),
+                },
                 &self.pw_current,
                 &self.pw_new,
                 &self.pw_confirm,

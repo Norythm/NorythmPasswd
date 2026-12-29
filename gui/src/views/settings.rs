@@ -4,20 +4,37 @@ use iced::widget::{
     button, checkbox, column, container, progress_bar, row, scrollable, slider, space, text, Space,
 };
 use iced::{Alignment, Element, Length, Padding};
-use masterpasswd_core::license::{LicensePlan, LicenseStatus};
+use masterpasswd_core::license::{ActiveDeviceSlot, LicensePlan, LicenseStatus};
 use masterpasswd_core::passgen::evaluate_strength;
 use masterpasswd_core::updater::UpdateInfo;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    ghost_danger_btn, input_style, parse_hex_color, primary_btn, progress_style, secondary_btn,
-    AppTheme, CustomColors, FontPreference, ThemeTokens, ACCENT_SWATCHES,
+    ghost_btn, ghost_danger_btn, glass_card_style, input_style, parse_hex_color, primary_btn,
+    progress_style, secondary_btn, AppTheme, CustomColors, FontPreference, ThemeTokens,
+    ACCENT_SWATCHES,
 };
 use crate::views::backups::EmailSyncViewData;
 use crate::views::logins::{password_generator_panel, strength_visual};
-use crate::views::{backups, badge, centered_sheet, hairline};
+use crate::views::{backups, badge, centered_sheet, format_timestamp_pretty, hairline};
 use crate::{Message, PasswordGenConfig, SettingsTab};
+
+pub struct LicenseSlotsFullView<'a> {
+    pub active_devices: &'a [ActiveDeviceSlot],
+    pub max_devices: u32,
+    pub swaps_remaining: u32,
+    pub cooldown_days: u32,
+}
+
+pub struct LicenseViewData<'a> {
+    pub status: &'a LicenseStatus,
+    pub input: &'a str,
+    pub busy: bool,
+    pub error: Option<&'a str>,
+    pub device_name: &'a str,
+    pub slots_full: Option<LicenseSlotsFullView<'a>>,
+}
 
 pub struct UpdatesViewData<'a> {
     pub current_version: &'a str,
@@ -47,8 +64,7 @@ pub fn settings_view<'a>(
     custom_colors: &'a CustomColors,
     font_pref: FontPreference,
     auto_lock_secs: u64,
-    license_status: &'a LicenseStatus,
-    license_input: &'a str,
+    license: LicenseViewData<'a>,
     pw_current: &'a str,
     pw_new: &'a str,
     pw_confirm: &'a str,
@@ -122,7 +138,7 @@ pub fn settings_view<'a>(
             lang,
             tokens,
         ),
-        SettingsTab::License => license_tab(lang, license_status, license_input, tokens),
+        SettingsTab::License => license_tab(lang, license, tokens),
         SettingsTab::Updates => updates_tab(lang, updates, tokens),
     };
 
@@ -228,7 +244,7 @@ fn appearance_tab<'a>(
         );
     }
 
-    let theme_section = column![
+    let mut theme_section = column![
         row![
             t(lang, Key::Theme).size(14),
             space::horizontal(),
@@ -240,6 +256,15 @@ fn appearance_tab<'a>(
         theme_row,
     ]
     .spacing(8);
+
+    if current_theme.is_glassy() {
+        theme_section = theme_section.push(
+            checkbox(custom.backdrop_blur)
+                .label(tr(lang, Key::BackdropBlur))
+                .text_shaping(text::Shaping::Advanced)
+                .on_toggle(Message::ToggleBackdropBlur),
+        );
+    }
 
     // 4. Free Custom Colors studio
     let mut swatches = row![].spacing(6).align_y(Alignment::Center);
@@ -283,7 +308,7 @@ fn appearance_tab<'a>(
                 .color(tokens.text_muted),
         ],
         slider(
-            0.25_f32..=0.95_f32,
+            0.40_f32..=0.96_f32,
             custom.glass_opacity,
             Message::GlassOpacityChanged,
         )
@@ -503,92 +528,250 @@ fn security_tab<'a>(
 
 fn license_tab<'a>(
     lang: Lang,
-    license_status: &'a LicenseStatus,
-    license_input: &'a str,
+    lic: LicenseViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let (status_badge_text, status_color) = match license_status {
+    let (status_badge_text, status_color) = match lic.status {
         LicenseStatus::Active(_) => (tr(lang, Key::StatusActive), tokens.success),
         LicenseStatus::Expired(_) => (tr(lang, Key::StatusExpired), tokens.warning),
         LicenseStatus::Unlicensed => (tr(lang, Key::StatusUnlicensed), tokens.text_muted),
         LicenseStatus::Invalid(_) => (tr(lang, Key::StatusInvalid), tokens.danger),
     };
 
-    let mut lic_col = column![row![
-        icon(Icon::Shield, 15.0, tokens.text_muted),
-        t(lang, Key::License).size(14),
+    let header = row![
+        icon(Icon::ShieldCheck, 16.0, status_color),
+        t(lang, Key::License).size(15),
         space::horizontal(),
         badge(status_badge_text, status_color),
     ]
     .spacing(8)
-    .align_y(Alignment::Center)]
-    .spacing(10);
+    .align_y(Alignment::Center);
 
-    match license_status {
-        LicenseStatus::Active(claims) | LicenseStatus::Expired(claims) => {
-            let plan_str = match claims.plan {
-                LicensePlan::Lifetime => tr(lang, Key::Lifetime).to_string(),
-                LicensePlan::Yearly => "Yearly".to_string(),
-                LicensePlan::Monthly => "Monthly".to_string(),
-            };
-            let exp_str = match claims.expires_at {
-                Some(dt) => dt.format("%Y-%m-%d").to_string(),
-                None => tr(lang, Key::Lifetime).to_string(),
-            };
-            lic_col = lic_col.push(
-                column![
-                    row![
-                        t(lang, Key::LicensedTo)
-                            .size(12)
-                            .color(tokens.text_muted),
-                        space::horizontal(),
-                        txt(&claims.sub).size(13),
-                    ],
-                    row![
-                        t(lang, Key::PlanLabel)
-                            .size(12)
-                            .color(tokens.text_muted),
-                        space::horizontal(),
-                        txt(plan_str).size(13),
-                    ],
-                    row![
-                        t(lang, Key::ExpiresLabel)
-                            .size(12)
-                            .color(tokens.text_muted),
-                        space::horizontal(),
-                        txt(exp_str).size(13),
-                    ],
-                ]
-                .spacing(6),
-            );
-        }
-        LicenseStatus::Invalid(reason) => {
-            lic_col = lic_col.push(txt_block(reason, lang).size(12).color(tokens.danger));
-        }
-        LicenseStatus::Unlicensed => {}
-    }
+    // 1. Active Licensed State
+    if let LicenseStatus::Active(claims) = lic.status {
+        let plan_str = match claims.plan {
+            LicensePlan::Lifetime => tr(lang, Key::Lifetime).to_string(),
+            LicensePlan::Yearly => "Yearly".to_string(),
+            LicensePlan::Monthly => "Monthly".to_string(),
+        };
+        let shown_device = claims
+            .device_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(lic.device_name);
 
-    lic_col = lic_col.push(
-        row![
-            input(tr(lang, Key::LicenseKeyPlaceholder), license_input, lang)
-                .on_input(Message::LicenseInputChanged)
-                .padding(8)
-                .style(input_style(tokens))
-                .width(Length::Fill),
-            button(t(lang, Key::Activate).size(12))
-                .on_press(Message::ActivateLicense)
-                .padding(Padding::from([8, 12]))
-                .style(primary_btn(tokens)),
+        let mut details = column![
+            header,
+            hairline(tokens),
+            row![
+                t(lang, Key::LicensedTo)
+                    .size(12)
+                    .color(tokens.text_muted),
+                space::horizontal(),
+                txt(&claims.sub).size(13),
+            ],
+            row![
+                t(lang, Key::PlanLabel)
+                    .size(12)
+                    .color(tokens.text_muted),
+                space::horizontal(),
+                txt(plan_str).size(13),
+            ],
+            row![
+                t(lang, Key::CurrentDevice)
+                    .size(12)
+                    .color(tokens.text_muted),
+                space::horizontal(),
+                txt(shown_device).size(13),
+            ],
+        ]
+        .spacing(8);
+
+        if let Some(exp) = claims.expires_at {
+            details = details.push(row![
+                t(lang, Key::ExpiresLabel)
+                    .size(12)
+                    .color(tokens.text_muted),
+                space::horizontal(),
+                txt(exp.format("%Y-%m-%d").to_string()).size(13),
+            ]);
+        }
+
+        let deactivate_btn = if lic.busy {
+            button(t(lang, Key::Activating).size(12))
+                .padding(Padding::from([8, 14]))
+                .style(ghost_danger_btn(tokens))
+        } else {
             button(t(lang, Key::Remove).size(12))
                 .on_press(Message::RemoveLicense)
-                .padding(Padding::from([8, 10]))
-                .style(ghost_danger_btn(tokens)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    );
+                .padding(Padding::from([8, 14]))
+                .style(ghost_danger_btn(tokens))
+        };
 
-    lic_col.into()
+        details = details
+            .push(hairline(tokens))
+            .push(row![space::horizontal(), deactivate_btn]);
+
+        return container(details)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens))
+            .into();
+    }
+
+    // 2. Slots-Full Replacement Picker State
+    if let Some(slots) = lic.slots_full {
+        let mut slots_col = column![
+            row![
+                icon(Icon::Shield, 16.0, tokens.warning),
+                txt(format!(
+                    "{} ({}/{})",
+                    tr(lang, Key::SlotsFullTitle),
+                    slots.active_devices.len(),
+                    slots.max_devices
+                ))
+                .size(15),
+                space::horizontal(),
+                button(t(lang, Key::Cancel).size(12))
+                    .on_press(Message::CancelLicenseSlotsFull)
+                    .padding(Padding::from([5, 10]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                t(lang, Key::SlotsFullHint)
+                    .size(12)
+                    .color(tokens.text_muted),
+                space::horizontal(),
+                badge(
+                    format!("{}: {}", tr(lang, Key::SwapsRemaining), slots.swaps_remaining),
+                    if slots.swaps_remaining > 0 {
+                        tokens.accent
+                    } else {
+                        tokens.danger
+                    },
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            hairline(tokens),
+        ]
+        .spacing(10);
+
+        if slots.swaps_remaining == 0 && slots.cooldown_days > 0 {
+            slots_col = slots_col.push(
+                txt_block(
+                    format!(
+                        "Monthly swap limit reached. Try again in {} day(s).",
+                        slots.cooldown_days
+                    ),
+                    lang,
+                )
+                .size(12)
+                .color(tokens.danger),
+            );
+        }
+
+        for dev in slots.active_devices {
+            let pretty_date = format_timestamp_pretty(&dev.activated_at);
+            let mut replace_btn = button(t(lang, Key::ReplaceAndActivate).size(11))
+                .padding(Padding::from([6, 12]))
+                .style(primary_btn(tokens));
+            if !lic.busy && slots.swaps_remaining > 0 {
+                replace_btn = replace_btn
+                    .on_press(Message::ReplaceDeviceAndActivate(dev.device_hash.clone()));
+            }
+            slots_col = slots_col.push(
+                row![
+                    column![
+                        txt(&dev.device_name).size(13),
+                        txt(pretty_date).size(11).color(tokens.text_muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    replace_btn,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        if let Some(err) = lic.error {
+            slots_col = slots_col.push(txt_block(err, lang).size(12).color(tokens.danger));
+        }
+
+        return container(slots_col)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens))
+            .into();
+    }
+
+    // 3. Unlicensed / Expired / Invalid State
+    let activate_btn = if lic.busy {
+        button(t(lang, Key::Activating).size(12))
+            .padding(Padding::from([8, 16]))
+            .style(primary_btn(tokens))
+    } else {
+        button(t(lang, Key::Activate).size(12))
+            .on_press(Message::ActivateLicense)
+            .padding(Padding::from([8, 16]))
+            .style(primary_btn(tokens))
+    };
+
+    let mut card_col = column![
+        header,
+        hairline(tokens),
+        row![
+            input(tr(lang, Key::LicenseKeyPlaceholder), lic.input, lang)
+                .on_input(Message::LicenseInputChanged)
+                .on_submit(Message::ActivateLicense)
+                .padding(9)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            activate_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    if let Some(err) = lic.error {
+        card_col = card_col.push(txt_block(err, lang).size(12).color(tokens.danger));
+    } else if let LicenseStatus::Invalid(reason) = lic.status {
+        card_col = card_col.push(txt_block(reason, lang).size(12).color(tokens.danger));
+    }
+
+    let features: [Key; 5] = [
+        Key::ProFeatHibp,
+        Key::ProFeatBackups,
+        Key::ProFeatWallets,
+        Key::ProFeatSafe,
+        Key::ProFeatDevices,
+    ];
+    let mut feat_col = column![t(lang, Key::ProFeaturesHeading)
+        .size(12)
+        .color(tokens.text_muted)]
+    .spacing(6);
+    for fk in features {
+        feat_col = feat_col.push(
+            row![
+                icon(Icon::Check, 13.0, tokens.success),
+                t(lang, fk).size(13),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    card_col = card_col.push(hairline(tokens)).push(feat_col);
+
+    container(card_col)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens))
+        .into()
 }
 
 fn updates_tab<'a>(

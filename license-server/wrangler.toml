@@ -1,0 +1,13 @@
+name = "norythmpasswd-license"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Replace with the ID printed by: npx wrangler kv namespace create LICENSES_KV
+
+# Secrets (NEVER commit values here — configure via `wrangler secret put`):
+#   npx wrangler secret put ED25519_PRIVATE_KEY
+#   npx wrangler secret put ADMIN_SECRET
+
+[[kv_namespaces]]
+binding = "LICENSES_KV"
+id = "a87715985939418a917ce3bcfd903ec1"
