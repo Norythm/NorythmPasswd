@@ -3015,15 +3015,10 @@ impl App {
             Message::LicenseActivationFinished { key, result } => {
                 self.license_busy = false;
                 match result {
-                    Ok(ActivationResult::Activated { token, claims, .. }) => {
+                    Ok(ActivationResult::Activated { token, .. }) => {
                         let verified_status =
                             match license::verify_license_for_device(&token, &self.device_hash) {
                                 Ok(LicenseStatus::Active(c)) => Ok(LicenseStatus::Active(c)),
-                                Ok(LicenseStatus::Invalid(_))
-                                    if std::env::var_os("NP_LICENSE_API").is_some() =>
-                                {
-                                    Ok(LicenseStatus::Active(claims))
-                                }
                                 Ok(other) => Err(match other {
                                     LicenseStatus::Invalid(r) => r,
                                     LicenseStatus::Expired(_) => {

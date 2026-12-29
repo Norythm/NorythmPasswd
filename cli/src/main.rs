@@ -25,7 +25,7 @@ static PASSWORD_FROM_STDIN: AtomicBool = AtomicBool::new(false);
 #[command(
     name = "np",
     author = "Norythm",
-    version = "0.1.0",
+    version,
     about = "NorythmPasswd: Fast, secure local vault CLI"
 )]
 struct Cli {

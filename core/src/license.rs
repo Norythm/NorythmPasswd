@@ -14,11 +14,48 @@ pub const DEFAULT_ACTIVATION_ENDPOINT: &str =
     "https://norythmpasswd-license.hazemalgaml.workers.dev";
 const DEVICE_HASH_DOMAIN_SEP: &str = "norythmpasswd-device-v1:";
 
+/// Validate an activation API endpoint URL.
+/// Requires `https://` in release builds (and only allows loopback `http://` in debug/test builds).
+pub fn validate_activation_endpoint(raw: &str) -> Result<String, LicenseError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(LicenseError::Network(
+            "Activation endpoint cannot be empty".to_string(),
+        ));
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() || host.contains('@') {
+            return Err(LicenseError::Network(format!(
+                "Invalid activation endpoint URL: {trimmed}"
+            )));
+        }
+        return Ok(trimmed.to_string());
+    }
+    #[cfg(debug_assertions)]
+    {
+        if let Some(rest) = trimmed.strip_prefix("http://") {
+            let host = rest
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("");
+            if matches!(host, "127.0.0.1" | "localhost") {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    Err(LicenseError::Network(
+        "Activation endpoint must use HTTPS".to_string(),
+    ))
+}
+
 pub fn resolved_activation_endpoint() -> String {
     if let Ok(env_ep) = std::env::var("NP_LICENSE_API") {
-        let trimmed = env_ep.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+        if let Ok(valid) = validate_activation_endpoint(&env_ep) {
+            return valid;
         }
     }
     DEFAULT_ACTIVATION_ENDPOINT.to_string()
@@ -319,7 +356,7 @@ pub fn verify_license_with_revocations(
 }
 
 /// Strictly verify a signed license token against `verifying_key`, revocations, expiry,
-/// AND device binding (`claims.device_hash` must equal `current_device_hash` when present).
+/// AND mandatory device binding (`claims.device_hash` must be present and match `current_device_hash`).
 pub fn verify_license_for_device_with(
     token: &str,
     verifying_key: &VerifyingKey,
@@ -329,13 +366,13 @@ pub fn verify_license_for_device_with(
 ) -> Result<LicenseStatus, LicenseError> {
     let status = verify_license_with_revocations(token, verifying_key, now, revoked_ids);
     if let LicenseStatus::Active(ref claims) = status {
-        if let Some(ref expected) = claims.device_hash {
-            if !expected
-                .trim()
-                .eq_ignore_ascii_case(current_device_hash.trim())
-            {
-                return Err(LicenseError::DeviceMismatch);
-            }
+        let current = current_device_hash.trim();
+        if current.is_empty() {
+            return Err(LicenseError::DeviceMismatch);
+        }
+        match claims.device_hash.as_deref().map(str::trim) {
+            Some(expected) if !expected.is_empty() && expected.eq_ignore_ascii_case(current) => {}
+            _ => return Err(LicenseError::DeviceMismatch),
         }
     }
     Ok(status)
@@ -520,7 +557,8 @@ pub async fn activate_license_online(
         ));
     }
 
-    let url = format!("{}/v1/activate", endpoint.trim().trim_end_matches('/'));
+    let base_endpoint = validate_activation_endpoint(endpoint)?;
+    let url = format!("{base_endpoint}/v1/activate");
     let payload = serde_json::to_string(&ActivateRequest {
         key: trimmed_key,
         device_hash: device_hash.trim(),
@@ -544,7 +582,29 @@ pub async fn activate_license_online(
         .await
         .map_err(|e| LicenseError::Network(e.to_string()))?;
 
-    parse_activation_response(code, &body)
+    match parse_activation_response(code, &body)? {
+        ActivationResult::Activated {
+            token,
+            active_devices,
+            max_devices,
+            ..
+        } => match verify_license_for_device(&token, device_hash)? {
+            LicenseStatus::Active(verified_claims) => Ok(ActivationResult::Activated {
+                token,
+                claims: verified_claims,
+                active_devices,
+                max_devices,
+            }),
+            LicenseStatus::Expired(_) => Err(LicenseError::InvalidKey(
+                "Activated license token is expired.".to_string(),
+            )),
+            LicenseStatus::Invalid(reason) => Err(LicenseError::InvalidKey(reason)),
+            LicenseStatus::Unlicensed => Err(LicenseError::Parse(
+                "Activation response contained empty token.".to_string(),
+            )),
+        },
+        other => Ok(other),
+    }
 }
 
 /// Deactivate `device_hash` from the key's active device slots (freeing a slot immediately).
@@ -561,7 +621,8 @@ pub async fn deactivate_license_online(
         ));
     }
 
-    let url = format!("{}/v1/deactivate", endpoint.trim().trim_end_matches('/'));
+    let base_endpoint = validate_activation_endpoint(endpoint)?;
+    let url = format!("{base_endpoint}/v1/deactivate");
     let payload = serde_json::to_string(&DeactivateRequest {
         key: trimmed_key,
         device_hash: device_hash.trim(),
@@ -912,5 +973,45 @@ mod tests {
             verify_license_for_device_with(worker_token, &vk, now, &other_dev, &[]),
             Err(LicenseError::DeviceMismatch)
         );
+    }
+
+    #[test]
+    fn device_bound_verification_rejects_unbound_tokens_and_empty_device_hash() {
+        let (priv_hex, vk) = generate_ephemeral_keypair();
+        let now = Utc.with_ymd_and_hms(2026, 12, 29, 0, 0, 0).unwrap();
+        let dev = hash_external_device_id("machine-alpha");
+
+        let unbound_claims = LicenseClaims {
+            sub: "unbound@example.com".to_string(),
+            tier: LicenseTier::Pro,
+            plan: LicensePlan::Lifetime,
+            issued_at: now,
+            expires_at: None,
+            device_hash: None,
+            device_name: None,
+        };
+        let unbound_token = sign_claims(&priv_hex, &unbound_claims);
+        assert_eq!(
+            verify_license_for_device_with(&unbound_token, &vk, now, &dev, &[]),
+            Err(LicenseError::DeviceMismatch)
+        );
+
+        let bound_claims = LicenseClaims {
+            device_hash: Some(dev.clone()),
+            ..unbound_claims
+        };
+        let bound_token = sign_claims(&priv_hex, &bound_claims);
+        assert_eq!(
+            verify_license_for_device_with(&bound_token, &vk, now, "   ", &[]),
+            Err(LicenseError::DeviceMismatch)
+        );
+    }
+
+    #[test]
+    fn activation_endpoint_validation_enforces_https() {
+        assert!(validate_activation_endpoint(DEFAULT_ACTIVATION_ENDPOINT).is_ok());
+        assert!(validate_activation_endpoint("http://evil.example.com").is_err());
+        assert!(validate_activation_endpoint("https://user@evil.example.com").is_err());
+        assert!(validate_activation_endpoint("").is_err());
     }
 }
