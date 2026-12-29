@@ -7,7 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::Lang;
 use crate::theme::{AppTheme, CustomColors, FontPreference};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub vault_path: Option<String>,
@@ -21,6 +25,22 @@ pub struct AppConfig {
     pub font_pref: FontPreference,
     #[serde(default)]
     pub rail_expanded: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            vault_path: None,
+            lang: Lang::default(),
+            theme: AppTheme::default(),
+            custom_colors: CustomColors::default(),
+            font_pref: FontPreference::default(),
+            rail_expanded: false,
+            auto_check_updates: true,
+        }
+    }
 }
 
 pub fn get_config_path() -> PathBuf {
@@ -81,6 +101,10 @@ pub fn save_app_config(cfg: &AppConfig) {
     obj.insert(
         "rail_expanded".to_string(),
         serde_json::Value::Bool(cfg.rail_expanded),
+    );
+    obj.insert(
+        "auto_check_updates".to_string(),
+        serde_json::Value::Bool(cfg.auto_check_updates),
     );
 
     if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {

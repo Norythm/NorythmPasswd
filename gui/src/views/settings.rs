@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, column, container, row, scrollable, slider, space, Space};
+use iced::widget::{button, checkbox, column, container, row, scrollable, slider, space, text, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::license::{LicensePlan, LicenseStatus};
+use masterpasswd_core::updater::UpdateInfo;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
@@ -13,6 +14,17 @@ use crate::theme::{
 use crate::views::backups::EmailSyncViewData;
 use crate::views::{backups, badge, centered_sheet, hairline};
 use crate::{Message, SettingsTab};
+
+pub struct UpdatesViewData<'a> {
+    pub current_version: &'a str,
+    pub auto_check: bool,
+    pub checking: bool,
+    pub installing: bool,
+    pub checked_once: bool,
+    pub available: Option<&'a UpdateInfo>,
+    pub installed_version: Option<&'a str>,
+    pub error: Option<&'a str>,
+}
 
 const AUTO_LOCK_PRESETS: [(u64, &str); 6] = [
     (60, "1m"),
@@ -48,13 +60,15 @@ pub fn settings_view<'a>(
     restore_busy: bool,
     restore_summary: Option<&'a str>,
     email_sync: EmailSyncViewData<'a>,
+    updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let subtabs: [(SettingsTab, Key); 4] = [
+    let subtabs: [(SettingsTab, Key); 5] = [
         (SettingsTab::Appearance, Key::TabAppearance),
         (SettingsTab::Security, Key::TabSecurity),
         (SettingsTab::Backups, Key::TabBackups),
         (SettingsTab::License, Key::TabLicense),
+        (SettingsTab::Updates, Key::TabUpdates),
     ];
 
     let mut tab_bar = row![].spacing(6);
@@ -101,6 +115,7 @@ pub fn settings_view<'a>(
             tokens,
         ),
         SettingsTab::License => license_tab(lang, license_status, license_input, tokens),
+        SettingsTab::Updates => updates_tab(lang, updates, tokens),
     };
 
     let content = column![tab_bar, hairline(tokens), body].spacing(14);
@@ -516,4 +531,125 @@ fn license_tab<'a>(
     );
 
     lic_col.into()
+}
+
+fn updates_tab<'a>(
+    lang: Lang,
+    u: UpdatesViewData<'a>,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let check_btn = if u.checking || u.installing {
+        button(t(lang, Key::CheckingUpdates).size(12))
+            .padding(Padding::from([8, 14]))
+            .style(secondary_btn(tokens))
+    } else {
+        button(t(lang, Key::CheckForUpdates).size(12))
+            .on_press(Message::CheckForUpdates { silent: false })
+            .padding(Padding::from([8, 14]))
+            .style(secondary_btn(tokens))
+    };
+
+    let status_pill: Option<Element<'a, Message>> = if let Some(ver) = u.installed_version {
+        Some(badge(
+            format!("{} v{ver}", tr(lang, Key::UpdateInstalled)),
+            tokens.success,
+        ))
+    } else if let Some(info) = u.available {
+        Some(badge(
+            format!("{} v{}", tr(lang, Key::UpdateAvailable), info.version),
+            tokens.accent,
+        ))
+    } else if u.checked_once && !u.checking && u.error.is_none() {
+        Some(badge(tr(lang, Key::UpToDate), tokens.success))
+    } else {
+        None
+    };
+
+    let mut hdr = row![
+        t(lang, Key::CurrentVersion)
+            .size(12)
+            .color(tokens.text_muted),
+        badge(format!("v{}", u.current_version), tokens.accent),
+        space::horizontal(),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if let Some(pill) = status_pill {
+        hdr = hdr.push(pill);
+    }
+
+    let mut col = column![
+        hdr,
+        checkbox(u.auto_check)
+            .label(tr(lang, Key::AutoCheckUpdates))
+            .text_shaping(text::Shaping::Advanced)
+            .on_toggle(Message::ToggleAutoCheckUpdates),
+        row![check_btn].spacing(8).align_y(Alignment::Center),
+    ]
+    .spacing(12);
+
+    if let Some(err) = u.error {
+        col = col.push(txt_block(err, lang).size(12).color(tokens.danger));
+    }
+
+    if let Some(ver) = u.installed_version {
+        col = col.push(hairline(tokens)).push(
+            row![
+                txt(format!("{} v{ver}", tr(lang, Key::UpdateInstalled)))
+                    .size(13)
+                    .color(tokens.success),
+                space::horizontal(),
+                button(t(lang, Key::RestartNow).size(12))
+                    .on_press(Message::RestartApp)
+                    .padding(Padding::from([8, 14]))
+                    .style(primary_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    } else if let Some(info) = u.available {
+        let install_btn = if u.installing {
+            button(t(lang, Key::InstallingUpdate).size(12))
+                .padding(Padding::from([8, 14]))
+                .style(primary_btn(tokens))
+        } else {
+            button(
+                row![
+                    icon(Icon::Upload, 13.0, tokens.accent_text),
+                    t(lang, Key::DownloadAndInstall).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::DownloadAndInstallUpdate)
+            .padding(Padding::from([8, 14]))
+            .style(primary_btn(tokens))
+        };
+
+        let mut avail_col = column![
+            row![
+                txt(format!("v{} · {}", info.version, info.asset_name)).size(14),
+                space::horizontal(),
+                install_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
+
+        if !info.notes.trim().is_empty() {
+            avail_col = avail_col
+                .push(t(lang, Key::ReleaseNotes).size(11).color(tokens.text_muted))
+                .push(
+                    txt_block(&info.notes, lang)
+                        .size(12)
+                        .color(tokens.text_muted),
+                );
+        }
+
+        col = col.push(hairline(tokens)).push(avail_col);
+    }
+
+    col.into()
 }

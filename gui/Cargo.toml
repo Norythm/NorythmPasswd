@@ -14,8 +14,9 @@ dev-pro = []
 [dependencies]
 masterpasswd-core = { path = "../core" }
 iced = { version = "0.14", features = ["tokio", "svg"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+rfd = { version = "0.15", default-features = false, features = ["tokio"] }
 arboard = "3.4"
+self-replace = "1.5"
 tokio = { version = "1", features = ["full"] }
 directories = "5"
 serde = { version = "1", features = ["derive"] }
@@ -23,3 +24,6 @@ serde_json = "1.0"
 hex = "0.4"
 sha2 = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

@@ -12,6 +12,7 @@ pub mod passgen;
 pub mod safe;
 pub mod state;
 pub mod totp;
+pub mod updater;
 pub mod vault;
 
 pub use api::{new_engine, AppEngine};

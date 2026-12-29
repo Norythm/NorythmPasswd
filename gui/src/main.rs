@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod clipboard;
 mod i18n;
 mod icons;
@@ -21,6 +23,7 @@ use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
+use masterpasswd_core::updater::{self, UpdateInfo};
 use masterpasswd_core::vault::{
     self, EmailSyncConfig, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet,
     WalletField,
@@ -87,6 +90,7 @@ pub enum SettingsTab {
     Security,
     Backups,
     License,
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -365,6 +369,15 @@ pub enum Message {
     PwConfirmChanged(String),
     SubmitChangePassword,
     PasswordChanged(Result<LoadedVaultSlot, String>),
+
+    // Verified Auto-Updater
+    OpenUpdatesTab,
+    ToggleAutoCheckUpdates(bool),
+    CheckForUpdates { silent: bool },
+    UpdateCheckFinished { silent: bool, result: Result<Option<UpdateInfo>, String> },
+    DownloadAndInstallUpdate,
+    UpdateInstallFinished(Result<String, String>),
+    RestartApp,
 }
 
 struct App {
@@ -447,6 +460,15 @@ struct App {
     pw_new: String,
     pw_confirm: String,
     pw_change_busy: bool,
+
+    // Verified Auto-Updater
+    auto_check_updates: bool,
+    update_checking: bool,
+    update_installing: bool,
+    update_checked_once: bool,
+    update_available: Option<UpdateInfo>,
+    update_installed_version: Option<String>,
+    update_error: Option<String>,
 
     // Timers
     now_unix: u64,
@@ -541,11 +563,38 @@ impl App {
             pw_confirm: String::new(),
             pw_change_busy: false,
 
+            auto_check_updates: cfg.auto_check_updates,
+            update_checking: cfg.auto_check_updates,
+            update_installing: false,
+            update_checked_once: false,
+            update_available: None,
+            update_installed_version: None,
+            update_error: None,
+
             now_unix: current_unix_secs(),
             last_activity: Instant::now(),
         };
 
-        (app, Task::none())
+        let init_task = if cfg.auto_check_updates {
+            Task::perform(
+                async {
+                    updater::check_for_update(
+                        updater::DEFAULT_UPDATE_REPO,
+                        env!("CARGO_PKG_VERSION"),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+                },
+                |result| Message::UpdateCheckFinished {
+                    silent: true,
+                    result,
+                },
+            )
+        } else {
+            Task::none()
+        };
+
+        (app, init_task)
     }
 
     fn is_pro_enabled(&self, feature: ProFeature) -> bool {
@@ -563,6 +612,7 @@ impl App {
             custom_colors: self.custom_colors.clone(),
             font_pref: self.font_pref,
             rail_expanded: self.rail_expanded,
+            auto_check_updates: self.auto_check_updates,
         };
         paths::save_app_config(&cfg);
     }
@@ -2346,6 +2396,105 @@ impl App {
                 self.show_toast(e, true);
                 Task::none()
             }
+
+            // Verified Auto-Updater
+            Message::OpenUpdatesTab => {
+                self.active_tab = NavTab::Settings;
+                self.settings_tab = SettingsTab::Updates;
+                Task::none()
+            }
+
+            Message::ToggleAutoCheckUpdates(enabled) => {
+                self.auto_check_updates = enabled;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::CheckForUpdates { silent } => {
+                if self.update_checking || self.update_installing {
+                    return Task::none();
+                }
+                self.update_checking = true;
+                if !silent {
+                    self.update_error = None;
+                }
+                Task::perform(
+                    async {
+                        updater::check_for_update(
+                            updater::DEFAULT_UPDATE_REPO,
+                            env!("CARGO_PKG_VERSION"),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())
+                    },
+                    move |result| Message::UpdateCheckFinished { silent, result },
+                )
+            }
+
+            Message::UpdateCheckFinished { silent, result } => {
+                self.update_checking = false;
+                match result {
+                    Ok(info) => {
+                        self.update_checked_once = true;
+                        self.update_error = None;
+                        self.update_available = info;
+                    }
+                    Err(e) => {
+                        if !silent {
+                            self.update_error = Some(e);
+                        }
+                    }
+                }
+                Task::none()
+            }
+
+            Message::DownloadAndInstallUpdate => {
+                if self.update_installing {
+                    return Task::none();
+                }
+                let Some(info) = self.update_available.clone() else {
+                    return Task::none();
+                };
+                self.update_installing = true;
+                self.update_error = None;
+                Task::perform(
+                    async move {
+                        let verified_path = updater::download_and_verify_update(&info)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        let replace_res = self_replace::self_replace(&verified_path);
+                        let _ = tokio::fs::remove_file(&verified_path).await;
+                        replace_res.map_err(|e| format!("failed to replace executable: {e}"))?;
+                        Ok(info.version)
+                    },
+                    Message::UpdateInstallFinished,
+                )
+            }
+
+            Message::UpdateInstallFinished(Ok(version)) => {
+                self.update_installing = false;
+                self.update_available = None;
+                self.update_installed_version = Some(version.clone());
+                self.show_toast(
+                    format!("{} v{version}", tr(self.lang, Key::UpdateInstalled)),
+                    false,
+                );
+                Task::none()
+            }
+
+            Message::UpdateInstallFinished(Err(e)) => {
+                self.update_installing = false;
+                self.update_error = Some(e.clone());
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            Message::RestartApp => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                iced::exit()
+            }
         }
     }
 
@@ -2616,6 +2765,16 @@ impl App {
                 self.restore_busy,
                 self.restore_summary.as_deref(),
                 self.email_sync_view_data(),
+                views::settings::UpdatesViewData {
+                    current_version: env!("CARGO_PKG_VERSION"),
+                    auto_check: self.auto_check_updates,
+                    checking: self.update_checking,
+                    installing: self.update_installing,
+                    checked_once: self.update_checked_once,
+                    available: self.update_available.as_ref(),
+                    installed_version: self.update_installed_version.as_deref(),
+                    error: self.update_error.as_deref(),
+                },
                 tokens,
             ),
         };
@@ -2681,23 +2840,46 @@ impl App {
             format!("{:02}:{:02}", remaining / 60, remaining % 60)
         };
 
-        container(
-            row![
-                t(self.lang, self.active_tab_title_key()).size(16),
-                space::horizontal(),
-                txt(timer_text).size(11).color(tokens.text_muted),
+        let mut top_row = row![
+            t(self.lang, self.active_tab_title_key()).size(16),
+            space::horizontal(),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if let Some(ref info) = self.update_available {
+            top_row = top_row.push(
+                button(
+                    txt(format!(
+                        "{} v{}",
+                        tr(self.lang, Key::UpdateAvailable),
+                        info.version
+                    ))
+                    .size(11)
+                    .color(tokens.accent_text),
+                )
+                .on_press(Message::OpenUpdatesTab)
+                .padding(Padding::from([4, 10]))
+                .style(primary_btn(tokens)),
+            );
+        }
+
+        top_row = top_row
+            .push(txt(timer_text).size(11).color(tokens.text_muted))
+            .push(
                 button(icon(Icon::Settings, 15.0, tokens.text_muted))
                     .on_press(Message::SelectTab(NavTab::Settings))
                     .padding(Padding::from([6, 8]))
                     .style(ghost_btn(tokens)),
+            )
+            .push(
                 button(icon(Icon::Lock, 15.0, tokens.danger))
                     .on_press(Message::LockVault)
                     .padding(Padding::from([6, 8]))
                     .style(ghost_danger_btn(tokens)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
+            );
+
+        container(top_row)
         .height(Length::Fixed(46.0))
         .width(Length::Fill)
         .padding(Padding::from([0, 18]))

@@ -1,4 +1,6 @@
+#[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -20,12 +22,16 @@ pub fn should_clear_clipboard(expected_hash: &[u8; 32], current_clipboard: &str)
 
 #[derive(Debug, Clone, Copy)]
 enum ClipboardBackend {
+    #[cfg(target_os = "linux")]
     WlCopy,
+    #[cfg(target_os = "linux")]
     Xclip,
+    #[cfg(target_os = "linux")]
     Xsel,
     Arboard,
 }
 
+#[cfg(target_os = "linux")]
 fn pipe_to_command(cmd: &str, args: &[&str], payload: &[u8]) -> Result<(), String> {
     let mut child = Command::new(cmd)
         .args(args)
@@ -51,6 +57,7 @@ fn pipe_to_command(cmd: &str, args: &[&str], payload: &[u8]) -> Result<(), Strin
     }
 }
 
+#[cfg(target_os = "linux")]
 fn read_from_command(cmd: &str, args: &[&str]) -> Option<Zeroizing<String>> {
     let out = Command::new(cmd)
         .args(args)
@@ -92,8 +99,8 @@ fn clear_arboard_if_matching(expected_hash: &[u8; 32]) {
     }
 }
 
-/// Copy `secret` reliably on Wayland (`wl-copy`), X11 (`xclip`/`xsel`), or persistent `arboard`,
-/// and schedule a SHA-256-verified clear after `CLIPBOARD_CLEAR_SECS` (20s).
+/// Copy `secret` reliably on Wayland (`wl-copy`), X11 (`xclip`/`xsel`), or persistent `arboard`
+/// (Windows/macOS/fallback), and schedule a SHA-256-verified clear after `CLIPBOARD_CLEAR_SECS` (20s).
 pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
     if secret.is_empty() {
         return Err("Nothing to copy".to_string());
@@ -108,6 +115,7 @@ pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(CLIPBOARD_CLEAR_SECS)).await;
         match backend {
+            #[cfg(target_os = "linux")]
             ClipboardBackend::WlCopy => {
                 if let Some(current) = read_from_command("wl-paste", &["-n"]) {
                     if should_clear_clipboard(&expected_hash, current.as_str()) {
@@ -120,6 +128,7 @@ pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
             ClipboardBackend::Xclip => {
                 if let Some(current) =
                     read_from_command("xclip", &["-selection", "clipboard", "-o"])
@@ -129,6 +138,7 @@ pub fn copy_sensitive(mut secret: String) -> Result<(), String> {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
             ClipboardBackend::Xsel => {
                 if let Some(current) =
                     read_from_command("xsel", &["--clipboard", "--output"])

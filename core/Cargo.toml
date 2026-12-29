@@ -7,9 +7,10 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["hibp", "email-sync"]
+default = ["hibp", "email-sync", "updater"]
 hibp = ["dep:reqwest", "dep:sha1"]
 email-sync = ["dep:async-imap", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
+updater = ["dep:reqwest"]
 
 [dependencies]
 aes = "0.8"
