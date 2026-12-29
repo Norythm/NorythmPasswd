@@ -2,10 +2,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
+use iced::gradient;
 use iced::widget::overlay::menu;
-use iced::widget::{button, container, pick_list, progress_bar, rule, text_input};
-use iced::{Background, Border, Color, Font, Shadow, Theme, Vector};
+use iced::widget::{button, container, pick_list, progress_bar, rule, text_editor, text_input};
+use iced::{Background, Border, Color, Font, Radians, Shadow, Theme, Vector};
 use serde::{Deserialize, Serialize};
+
+const BUNDLED_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
+const BUNDLED_SANS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const BUNDLED_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +44,7 @@ impl AppTheme {
         let alpha = glass_opacity.clamp(0.25, 0.96);
         match self {
             Self::Dark => ThemeTokens {
+                is_glassy: false,
                 rail: rgb(9, 11, 16),        // #090B10
                 list_bg: rgb(13, 16, 22),    // #0D1016
                 bg: rgb(15, 18, 24),         // #0F1218
@@ -56,6 +62,7 @@ impl AppTheme {
                 danger: rgb(238, 86, 86),
             },
             Self::Light => ThemeTokens {
+                is_glassy: false,
                 rail: rgb(237, 240, 245),    // #EDF0F5
                 list_bg: rgb(246, 247, 250), // #F6F7FA
                 bg: rgb(246, 247, 250),      // #F6F7FA
@@ -73,6 +80,7 @@ impl AppTheme {
                 danger: rgb(220, 38, 38),
             },
             Self::Monochrome => ThemeTokens {
+                is_glassy: false,
                 rail: rgb(0, 0, 0),          // #000000
                 list_bg: rgb(8, 8, 8),       // #080808
                 bg: rgb(0, 0, 0),            // #000000
@@ -90,21 +98,22 @@ impl AppTheme {
                 danger: rgb(235, 112, 112),
             },
             Self::Glassy => ThemeTokens {
-                rail: rgba(10, 12, 18, (alpha * 0.84).clamp(0.20, 0.94)),
-                list_bg: rgba(14, 17, 24, (alpha * 0.72).clamp(0.18, 0.90)),
-                bg: rgba(12, 15, 22, (alpha * 0.68).clamp(0.15, 0.88)),
-                surface: rgba(255, 255, 255, 0.06),
-                surface_elevated: rgba(22, 26, 36, (alpha * 0.88).clamp(0.35, 0.96)),
-                surface_hover: rgba(255, 255, 255, 0.10),
-                hairline: rgba(255, 255, 255, 0.12),
-                border: rgba(255, 255, 255, 0.18),
-                text: rgb(242, 246, 252),
-                text_muted: rgb(164, 176, 196),
-                accent: rgb(116, 184, 255),
+                is_glassy: true,
+                rail: rgba(14, 18, 28, (alpha * 0.78).clamp(0.24, 0.90)),
+                list_bg: rgba(18, 22, 34, (alpha * 0.68).clamp(0.20, 0.86)),
+                bg: rgba(14, 18, 28, (alpha * 0.60).clamp(0.16, 0.84)),
+                surface: rgba(28, 34, 50, (alpha * 0.80).clamp(0.46, 0.90)),
+                surface_elevated: rgba(34, 42, 62, (alpha * 0.90).clamp(0.58, 0.95)),
+                surface_hover: rgba(255, 255, 255, 0.11),
+                hairline: rgba(255, 255, 255, 0.14),
+                border: rgba(255, 255, 255, 0.22),
+                text: rgb(245, 248, 255),
+                text_muted: rgb(174, 186, 208),
+                accent: rgb(118, 186, 255),
                 accent_text: rgb(8, 12, 20),
-                success: rgb(82, 218, 134),
-                warning: rgb(248, 192, 78),
-                danger: rgb(248, 102, 102),
+                success: rgb(86, 222, 138),
+                warning: rgb(248, 194, 82),
+                danger: rgb(250, 108, 108),
             },
         }
     }
@@ -117,22 +126,22 @@ impl AppTheme {
         }
         if let Some(bg) = parse_hex_color(&custom.bg_hex) {
             let a = if self.is_glassy() {
-                (custom.glass_opacity * 0.72).clamp(0.15, 0.90)
+                (custom.glass_opacity * 0.64).clamp(0.16, 0.86)
             } else {
                 1.0
             };
             t.bg = with_alpha(bg, a);
-            t.rail = with_alpha(darken(bg, 0.82), (a + 0.08).min(1.0));
-            t.list_bg = with_alpha(darken(bg, 0.92), (a + 0.04).min(1.0));
+            t.rail = with_alpha(darken(bg, 0.82), (a + 0.12).min(0.94));
+            t.list_bg = with_alpha(darken(bg, 0.92), (a + 0.06).min(0.92));
         }
         if let Some(surface) = parse_hex_color(&custom.surface_hex) {
             let a = if self.is_glassy() {
-                (custom.glass_opacity * 0.55).clamp(0.10, 0.88)
+                (custom.glass_opacity * 0.80).clamp(0.45, 0.92)
             } else {
                 1.0
             };
             t.surface = with_alpha(surface, a);
-            t.surface_elevated = with_alpha(surface, (a + 0.16).min(1.0));
+            t.surface_elevated = with_alpha(surface, (a + 0.10).min(0.96));
         }
         if let Some(text) = parse_hex_color(&custom.text_hex) {
             t.text = text;
@@ -209,11 +218,7 @@ impl FontPreference {
 
     pub fn resolve(self, loaded: &LoadedFonts) -> Font {
         match self {
-            Self::System => loaded
-                .sans_name
-                .map(Font::with_name)
-                .unwrap_or(Font::DEFAULT),
-            Self::Sans => loaded
+            Self::System | Self::Sans => loaded
                 .sans_name
                 .map(Font::with_name)
                 .unwrap_or(Font::DEFAULT),
@@ -263,65 +268,30 @@ pub fn active_ui_font() -> Font {
     }
 }
 
-/// Detect and load crisp system TTF fonts cleanly (Inter, JetBrains Mono, Noto Sans, Noto Sans Arabic).
+pub fn active_mono_font() -> Font {
+    match LOADED_FONTS.get().and_then(|l| l.mono_name) {
+        Some(name) => Font::with_name(name),
+        None => Font::MONOSPACE,
+    }
+}
+
+/// Load bundled OFL Plus Jakarta Sans + JetBrains Mono TTFs plus system Arabic font fallback.
 pub fn load_system_fonts() -> LoadedFonts {
-    let mut out = LoadedFonts::default();
-
-    let sans_candidates: &[(&str, &str)] = &[
-        ("/usr/share/fonts/inter/InterVariable.ttf", "Inter"),
-        ("/usr/share/fonts/inter/Inter-Regular.ttf", "Inter"),
-        ("/usr/share/fonts/TTF/Inter-Regular.ttf", "Inter"),
-        ("/usr/share/fonts/noto/NotoSans-Regular.ttf", "Noto Sans"),
-        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "Noto Sans"),
-        ("/System/Library/Fonts/SFNS.ttf", "SF Pro"),
-        ("C:\\Windows\\Fonts\\segoeui.ttf", "Segoe UI"),
-    ];
-
-    for &(path, family) in sans_candidates {
-        if Path::new(path).exists() {
-            if let Ok(bytes) = std::fs::read(path) {
-                out.files.push(bytes);
-                out.sans_name = Some(family);
-                break;
-            }
-        }
-    }
-
-    let mono_candidates: &[(&str, &str)] = &[
-        (
-            "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
-            "JetBrains Mono",
-        ),
-        (
-            "/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",
-            "JetBrains Mono",
-        ),
-        (
-            "/usr/share/fonts/OTF/JetBrainsMono-Regular.otf",
-            "JetBrains Mono",
-        ),
-        (
-            "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
-            "JetBrainsMono Nerd Font",
-        ),
-        ("/usr/share/fonts/noto/NotoSansMono-Regular.ttf", "Noto Sans Mono"),
-        ("C:\\Windows\\Fonts\\consola.ttf", "Consolas"),
-    ];
-
-    for &(path, family) in mono_candidates {
-        if Path::new(path).exists() {
-            if let Ok(bytes) = std::fs::read(path) {
-                out.files.push(bytes);
-                out.mono_name = Some(family);
-                break;
-            }
-        }
-    }
+    let mut out = LoadedFonts {
+        files: vec![
+            BUNDLED_SANS_REGULAR.to_vec(),
+            BUNDLED_SANS_SEMIBOLD.to_vec(),
+            BUNDLED_MONO_REGULAR.to_vec(),
+        ],
+        sans_name: Some("Plus Jakarta Sans"),
+        mono_name: Some("JetBrains Mono"),
+    };
 
     let arabic_candidates: &[&str] = &[
         "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/TTF/NotoSansArabic-Regular.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
     ];
     for &path in arabic_candidates {
         if Path::new(path).exists() {
@@ -364,6 +334,15 @@ fn darken(c: Color, factor: f32) -> Color {
     }
 }
 
+fn lighten(c: Color, amount: f32) -> Color {
+    Color {
+        r: (c.r + amount).clamp(0.0, 1.0),
+        g: (c.g + amount).clamp(0.0, 1.0),
+        b: (c.b + amount).clamp(0.0, 1.0),
+        a: c.a,
+    }
+}
+
 pub fn avatar_color_for(name: &str) -> Color {
     const PALETTE: [Color; 7] = [
         rgb(88, 146, 245),
@@ -382,6 +361,7 @@ pub fn avatar_color_for(name: &str) -> Color {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
+    pub is_glassy: bool,
     pub rail: Color,
     pub list_bg: Color,
     pub bg: Color,
@@ -411,9 +391,31 @@ pub fn with_alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
 }
 
+fn frosted_background(base: Color, is_glassy: bool) -> Background {
+    if is_glassy {
+        let top = lighten(base, 0.055);
+        let bottom = darken(base, 0.88);
+        Background::Gradient(iced::Gradient::Linear(
+            gradient::Linear::new(Radians(2.5))
+                .add_stop(0.0, top)
+                .add_stop(1.0, bottom),
+        ))
+    } else {
+        Background::Color(base)
+    }
+}
+
+pub fn workspace_bg_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(frosted_background(tokens.bg, tokens.is_glassy)),
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
 pub fn rail_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.rail)),
+        background: Some(frosted_background(tokens.rail, tokens.is_glassy)),
         text_color: Some(tokens.text),
         ..Default::default()
     }
@@ -429,7 +431,11 @@ pub fn list_pane_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
 
 pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.bg)),
+        background: Some(Background::Color(if tokens.is_glassy {
+            with_alpha(tokens.rail, (tokens.rail.a * 0.82).clamp(0.22, 0.88))
+        } else {
+            tokens.bg
+        })),
         text_color: Some(tokens.text),
         ..Default::default()
     }
@@ -437,11 +443,43 @@ pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style 
 
 pub fn sheet_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.surface_elevated)),
+        background: Some(frosted_background(tokens.surface_elevated, tokens.is_glassy)),
         border: Border {
             color: tokens.hairline,
             width: 1.0,
             radius: 12.0.into(),
+        },
+        shadow: if tokens.is_glassy {
+            Shadow {
+                color: with_alpha(Color::BLACK, 0.28),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 18.0,
+            }
+        } else {
+            Shadow::default()
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Sleek hairline / frosted interactive card for grouped Detail & Editor sections.
+pub fn glass_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
+        border: Border {
+            color: tokens.hairline,
+            width: 1.0,
+            radius: 11.0.into(),
+        },
+        shadow: if tokens.is_glassy {
+            Shadow {
+                color: with_alpha(Color::BLACK, 0.20),
+                offset: Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
+            }
+        } else {
+            Shadow::default()
         },
         text_color: Some(tokens.text),
         ..Default::default()
@@ -450,13 +488,45 @@ pub fn sheet_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
 
 pub fn subtle_tile_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.surface)),
+        background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
         border: Border {
             color: tokens.hairline,
             width: 1.0,
-            radius: 8.0.into(),
+            radius: 9.0.into(),
         },
         text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+pub fn tooltip_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(tokens.surface_elevated)),
+        border: Border {
+            color: tokens.border,
+            width: 1.0,
+            radius: 7.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(Color::BLACK, 0.32),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+pub fn resize_handle_style(
+    tokens: ThemeTokens,
+    dragging: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if dragging {
+            with_alpha(tokens.accent, 0.65)
+        } else {
+            tokens.hairline
+        })),
         ..Default::default()
     }
 }
@@ -467,7 +537,7 @@ pub fn avatar_style(color: Color) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: with_alpha(color, 0.35),
             width: 1.0,
-            radius: 8.0.into(),
+            radius: 9.0.into(),
         },
         text_color: Some(color),
         ..Default::default()
@@ -614,11 +684,11 @@ pub fn ghost_danger_btn(tokens: ThemeTokens) -> ButtonStyleFn {
 pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
     Box::new(move |_, status| {
         let bg = if active {
-            Some(Background::Color(with_alpha(tokens.accent, 0.10)))
+            Some(Background::Color(with_alpha(tokens.accent, 0.12)))
         } else {
             match status {
                 button::Status::Hovered | button::Status::Pressed => {
-                    Some(Background::Color(with_alpha(tokens.text, 0.06)))
+                    Some(Background::Color(with_alpha(tokens.text, 0.07)))
                 }
                 _ => None,
             }
@@ -633,7 +703,7 @@ pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: 7.0.into(),
             },
             ..Default::default()
         }
@@ -658,7 +728,7 @@ pub fn flat_row_btn(tokens: ThemeTokens, selected: bool) -> ButtonStyleFn {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: 7.0.into(),
             },
             ..Default::default()
         }
@@ -680,6 +750,29 @@ pub fn input_style(tokens: ThemeTokens) -> impl Fn(&Theme, text_input::Status) -
                 radius: 7.0.into(),
             },
             icon: tokens.text_muted,
+            placeholder: tokens.text_muted,
+            value: tokens.text,
+            selection: with_alpha(tokens.accent, 0.30),
+        }
+    }
+}
+
+pub fn text_editor_style(
+    tokens: ThemeTokens,
+) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
+    move |_, status| {
+        let border_color = match status {
+            text_editor::Status::Focused { .. } => tokens.accent,
+            text_editor::Status::Hovered => tokens.border,
+            _ => tokens.hairline,
+        };
+        text_editor::Style {
+            background: Background::Color(tokens.surface),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
             placeholder: tokens.text_muted,
             value: tokens.text,
             selection: with_alpha(tokens.accent, 0.30),
@@ -757,9 +850,16 @@ mod tests {
             let _ = theme.tokens(&default_custom);
         }
 
-        // Glassy must produce translucent background alpha < 1.0
+        // Glassy must produce frosted translucent canvas + higher-opacity cards
         let glassy = AppTheme::Glassy.tokens(&default_custom);
         assert!(glassy.bg.a < 1.0);
+        assert!(glassy.surface.a > glassy.bg.a);
+
+        // Bundled fonts present
+        let fonts = load_system_fonts();
+        assert_eq!(fonts.sans_name, Some("Plus Jakarta Sans"));
+        assert_eq!(fonts.mono_name, Some("JetBrains Mono"));
+        assert!(fonts.files.len() >= 3);
 
         // Custom accent hex overrides cleanly
         let custom = CustomColors {

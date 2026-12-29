@@ -1,19 +1,23 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, slider, space, text, Space};
+use iced::widget::{
+    button, checkbox, column, container, progress_bar, row, scrollable, slider, space, text, Space,
+};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::license::{LicensePlan, LicenseStatus};
+use masterpasswd_core::passgen::evaluate_strength;
 use masterpasswd_core::updater::UpdateInfo;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    ghost_danger_btn, input_style, parse_hex_color, primary_btn, secondary_btn, AppTheme,
-    CustomColors, FontPreference, ThemeTokens, ACCENT_SWATCHES,
+    ghost_danger_btn, input_style, parse_hex_color, primary_btn, progress_style, secondary_btn,
+    AppTheme, CustomColors, FontPreference, ThemeTokens, ACCENT_SWATCHES,
 };
 use crate::views::backups::EmailSyncViewData;
+use crate::views::logins::{password_generator_panel, strength_visual};
 use crate::views::{backups, badge, centered_sheet, hairline};
-use crate::{Message, SettingsTab};
+use crate::{Message, PasswordGenConfig, SettingsTab};
 
 pub struct UpdatesViewData<'a> {
     pub current_version: &'a str,
@@ -49,6 +53,8 @@ pub fn settings_view<'a>(
     pw_new: &'a str,
     pw_confirm: &'a str,
     pw_change_busy: bool,
+    pw_change_error: Option<&'a str>,
+    passgen: &'a PasswordGenConfig,
     backup_dir: &'a str,
     export_password: &'a str,
     last_exported: &'a [PathBuf],
@@ -97,6 +103,8 @@ pub fn settings_view<'a>(
             pw_new,
             pw_confirm,
             pw_change_busy,
+            pw_change_error,
+            passgen,
             tokens,
         ),
         SettingsTab::Backups => backups::backups_sections(
@@ -353,6 +361,7 @@ fn appearance_tab<'a>(
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn security_tab<'a>(
     lang: Lang,
     auto_lock_secs: u64,
@@ -360,6 +369,8 @@ fn security_tab<'a>(
     pw_new: &'a str,
     pw_confirm: &'a str,
     pw_change_busy: bool,
+    pw_change_error: Option<&'a str>,
+    passgen: &'a PasswordGenConfig,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let mut lock_row = row![].spacing(6);
@@ -411,7 +422,10 @@ fn security_tab<'a>(
         .style(primary_btn(tokens))
     };
 
-    let change_pw_section = column![
+    let strength = evaluate_strength(pw_new);
+    let (strength_color, strength_ratio) = strength_visual(strength.tier, tokens);
+
+    let mut change_pw_section = column![
         row![
             icon(Icon::Key, 15.0, tokens.text_muted),
             t(lang, Key::ChangePassword).size(14),
@@ -423,20 +437,64 @@ fn security_tab<'a>(
             .secure(true)
             .padding(8)
             .style(input_style(tokens)),
-        input(tr(lang, Key::NewPassword), pw_new, lang)
-            .on_input(Message::PwNewChanged)
-            .secure(true)
-            .padding(8)
-            .style(input_style(tokens)),
+        row![
+            input(tr(lang, Key::NewPassword), pw_new, lang)
+                .on_input(Message::PwNewChanged)
+                .secure(true)
+                .padding(8)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            button(
+                row![
+                    icon(Icon::Key, 12.0, tokens.text),
+                    t(lang, Key::PasswordGenerator).size(11),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::TogglePassgenPanel { for_master: true })
+            .padding(Padding::from([8, 10]))
+            .style(if passgen.expanded_change_pw {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            progress_bar(0.0..=1.0, strength_ratio)
+                .girth(3.0)
+                .style(progress_style(tokens, strength_color)),
+            txt(format!("{} · {:.0}b", strength.tier, strength.entropy_bits))
+                .size(11)
+                .color(strength_color),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(9);
+
+    if passgen.expanded_change_pw {
+        change_pw_section =
+            change_pw_section.push(password_generator_panel(passgen, true, lang, tokens));
+    }
+
+    change_pw_section = change_pw_section.push(
         input(tr(lang, Key::ConfirmNewPassword), pw_confirm, lang)
             .on_input(Message::PwConfirmChanged)
             .on_submit(Message::SubmitChangePassword)
             .secure(true)
             .padding(8)
             .style(input_style(tokens)),
-        row![space::horizontal(), pw_btn],
-    ]
-    .spacing(9);
+    );
+
+    if let Some(err) = pw_change_error {
+        change_pw_section =
+            change_pw_section.push(txt_block(err, lang).size(12).color(tokens.danger));
+    }
+
+    change_pw_section = change_pw_section.push(row![space::horizontal(), pw_btn]);
 
     column![autolock_section, hairline(tokens), change_pw_section]
         .spacing(14)

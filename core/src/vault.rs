@@ -11,6 +11,8 @@ use crate::crypto::{self, Argon2Params, MasterKey, KEY_LEN, SALT_LEN};
 pub struct VaultEntry {
     #[serde(default)]
     pub email: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub username: String,
     #[serde(default)]
     pub password: String,
     #[serde(default)]
@@ -195,6 +197,8 @@ pub struct VaultPayload {
     pub safe_files: Vec<SafeFileMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email_sync: Option<EmailSyncConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
 }
 
 impl VaultPayload {
@@ -451,6 +455,136 @@ impl VaultPayload {
         groups.sort_by_key(|a| a.0.to_lowercase());
         groups
     }
+
+    /// Return all unique category names (persisted `self.categories` merged with existing
+    /// account `entry.section` values), deduplicated case-insensitively and sorted.
+    pub fn all_categories(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for cat in &self.categories {
+            let trimmed = cat.trim();
+            if !trimmed.is_empty() && !out.iter().any(|c| c.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        for entry in self.vault.values() {
+            let trimmed = entry.section.trim();
+            if !trimmed.is_empty() && !out.iter().any(|c| c.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out.sort_by_key(|c| c.to_lowercase());
+        out
+    }
+
+    /// Add a new custom category name (case-insensitive deduplication).
+    pub fn add_category(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if self
+            .categories
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        self.categories.push(trimmed.to_string());
+        true
+    }
+
+    /// Rename an existing category across `self.categories` and all vault entries.
+    pub fn rename_category(&mut self, old_name: &str, new_name: &str) -> bool {
+        let old_t = old_name.trim();
+        let new_t = new_name.trim();
+        if old_t.is_empty() || new_t.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        for cat in &mut self.categories {
+            if cat.trim().eq_ignore_ascii_case(old_t) {
+                *cat = new_t.to_string();
+                changed = true;
+            }
+        }
+        for entry in self.vault.values_mut() {
+            if entry.section.trim().eq_ignore_ascii_case(old_t) {
+                entry.section = new_t.to_string();
+                changed = true;
+            }
+        }
+        if changed {
+            let mut dedup: Vec<String> = Vec::new();
+            for cat in self.categories.drain(..) {
+                let t = cat.trim();
+                if !t.is_empty() && !dedup.iter().any(|c| c.eq_ignore_ascii_case(t)) {
+                    dedup.push(t.to_string());
+                }
+            }
+            if !dedup.iter().any(|c| c.eq_ignore_ascii_case(new_t)) {
+                dedup.push(new_t.to_string());
+            }
+            self.categories = dedup;
+        }
+        changed
+    }
+
+    /// Delete a category and unassign any entries using it (moving them to Uncategorized).
+    pub fn delete_category(&mut self, name: &str) -> bool {
+        let target = name.trim();
+        if target.is_empty() {
+            return false;
+        }
+        let before = self.categories.len();
+        self.categories
+            .retain(|c| !c.trim().eq_ignore_ascii_case(target));
+        let mut changed = self.categories.len() != before;
+        for entry in self.vault.values_mut() {
+            if entry.section.trim().eq_ignore_ascii_case(target) {
+                entry.section.clear();
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Strictly validate an email address (`local@domain.tld`). Accepts any valid domain including
+/// temporary mail providers while rejecting malformed addresses without `@` or TLD.
+pub fn is_valid_email(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = s.split_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return false;
+        }
+    }
+    let tld = labels.last().copied().unwrap_or("");
+    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 /// Normalize a service/domain name for resilient matching:
@@ -547,6 +681,9 @@ impl Zeroize for VaultPayload {
         self.section_settings.zeroize();
         if let Some(mut es) = self.email_sync.take() {
             es.zeroize();
+        }
+        for mut c in self.categories.drain(..) {
+            c.zeroize();
         }
     }
 }
@@ -1440,5 +1577,34 @@ mod tests {
                 "leg-1".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn categories_add_rename_delete_and_email_validation() {
+        let mut payload = VaultPayload::default();
+        let mut e = VaultEntry::default();
+        e.section = "Work".to_string();
+        payload.vault.insert("GitHub".to_string(), e);
+
+        assert!(payload.add_category("Finance"));
+        assert!(!payload.add_category("finance"));
+        assert_eq!(payload.all_categories(), vec!["Finance", "Work"]);
+
+        assert!(payload.rename_category("Work", "Engineering"));
+        assert_eq!(payload.vault["GitHub"].section, "Engineering");
+        assert_eq!(payload.all_categories(), vec!["Engineering", "Finance"]);
+
+        assert!(payload.delete_category("Engineering"));
+        assert!(payload.vault["GitHub"].section.is_empty());
+        assert_eq!(payload.all_categories(), vec!["Finance"]);
+
+        assert!(is_valid_email("alice@gmail.com"));
+        assert!(is_valid_email("user+tag@10minutemail.net"));
+        assert!(is_valid_email("me@sub.temp-mail.xyz"));
+        assert!(!is_valid_email(""));
+        assert!(!is_valid_email("notanemail"));
+        assert!(!is_valid_email("user@localhost"));
+        assert!(!is_valid_email("user@domain."));
+        assert!(!is_valid_email("bad space@gmail.com"));
     }
 }

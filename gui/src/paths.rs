@@ -11,6 +11,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sidebar_width() -> f32 {
+    64.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -23,8 +27,8 @@ pub struct AppConfig {
     pub custom_colors: CustomColors,
     #[serde(default)]
     pub font_pref: FontPreference,
-    #[serde(default)]
-    pub rail_expanded: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
 }
@@ -37,7 +41,7 @@ impl Default for AppConfig {
             theme: AppTheme::default(),
             custom_colors: CustomColors::default(),
             font_pref: FontPreference::default(),
-            rail_expanded: false,
+            sidebar_width: default_sidebar_width(),
             auto_check_updates: true,
         }
     }
@@ -98,10 +102,9 @@ pub fn save_app_config(cfg: &AppConfig) {
     if let Ok(v) = serde_json::to_value(cfg.font_pref) {
         obj.insert("font_pref".to_string(), v);
     }
-    obj.insert(
-        "rail_expanded".to_string(),
-        serde_json::Value::Bool(cfg.rail_expanded),
-    );
+    if let Ok(v) = serde_json::to_value(cfg.sidebar_width.clamp(58.0, 230.0)) {
+        obj.insert("sidebar_width".to_string(), v);
+    }
     obj.insert(
         "auto_check_updates".to_string(),
         serde_json::Value::Bool(cfg.auto_check_updates),

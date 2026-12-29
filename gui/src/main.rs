@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iced::widget::{button, column, container, row, space, Space};
-use iced::{Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
+use iced::widget::{button, column, container, mouse_area, row, space, text_editor, tooltip, Space};
+use iced::{mouse, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
@@ -31,17 +31,21 @@ use masterpasswd_core::vault::{
 use zeroize::Zeroize;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
-use crate::icons::{icon, Icon};
+use crate::icons::{combine_phone_dial, icon, split_phone_dial, Icon};
 use crate::paths::AppConfig;
 use crate::theme::{
     accent_bar_style, ghost_btn, ghost_danger_btn, input_style, nav_rail_btn, primary_btn,
-    rail_style, secondary_btn, sheet_style, toast_style, topbar_style, AppTheme, CustomColors,
-    FontPreference,
+    rail_style, resize_handle_style, secondary_btn, sheet_style, toast_style, tooltip_style,
+    topbar_style, workspace_bg_style, AppTheme, CustomColors, FontPreference,
 };
-use crate::views::{hairline, v_hairline};
+use crate::views::hairline;
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
+const MAX_PASSWORD_ATTEMPTS: u8 = 3;
+const SIDEBAR_MIN_W: f32 = 58.0;
+const SIDEBAR_MAX_W: f32 = 230.0;
+const SIDEBAR_LABEL_THRESHOLD: f32 = 115.0;
 
 pub type LoadedVaultSlot = Arc<Mutex<Option<LoadedVault>>>;
 pub type UnlockPayload = (PathBuf, LoadedVaultSlot, bool);
@@ -54,16 +58,22 @@ fn main() -> iced::Result {
     theme::init_loaded_fonts(loaded_fonts);
     theme::set_active_font_pref(cfg.font_pref);
 
+    let mut window_settings = iced::window::Settings {
+        size: Size::new(1180.0, 760.0),
+        transparent: true,
+        ..Default::default()
+    };
+    #[cfg(target_os = "linux")]
+    {
+        window_settings.platform_specific.application_id = "norythmpasswd".to_string();
+    }
+
     let mut app = iced::application(App::new, App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
         .default_font(initial_font)
-        .window(iced::window::Settings {
-            size: Size::new(1180.0, 760.0),
-            transparent: true,
-            ..Default::default()
-        });
+        .window(window_settings);
 
     for bytes in font_files {
         app = app.font(Cow::Owned(bytes));
@@ -108,15 +118,40 @@ pub struct PendingCodesImport {
 }
 
 #[derive(Debug, Clone)]
+pub struct PasswordGenConfig {
+    pub expanded_login: bool,
+    pub expanded_change_pw: bool,
+    pub length: u32,
+    pub uppercase: bool,
+    pub numbers: bool,
+    pub symbols: bool,
+}
+
+impl Default for PasswordGenConfig {
+    fn default() -> Self {
+        Self {
+            expanded_login: false,
+            expanded_change_pw: false,
+            length: 20,
+            uppercase: true,
+            numbers: true,
+            symbols: true,
+        }
+    }
+}
+
 pub struct EditorState {
     pub original_service: Option<String>,
     pub service: String,
     pub email: String,
+    pub username: String,
     pub password: String,
     pub section: String,
+    pub new_category_input: String,
     pub totp_secret: String,
-    pub phone: String,
-    pub notes: String,
+    pub phone_country: String,
+    pub phone_digits: String,
+    pub notes_content: text_editor::Content,
     pub starred: bool,
 }
 
@@ -126,25 +161,32 @@ impl EditorState {
             original_service: None,
             service: String::new(),
             email: String::new(),
+            username: String::new(),
             password: String::new(),
             section: String::new(),
+            new_category_input: String::new(),
             totp_secret: String::new(),
-            phone: String::new(),
-            notes: String::new(),
+            phone_country: "EG".to_string(),
+            phone_digits: String::new(),
+            notes_content: text_editor::Content::new(),
             starred: false,
         }
     }
 
     fn from_entry(service: &str, entry: &VaultEntry) -> Self {
+        let (country, digits) = split_phone_dial(&entry.phone);
         Self {
             original_service: Some(service.to_string()),
             service: service.to_string(),
             email: entry.email.clone(),
+            username: entry.username.clone(),
             password: entry.password.clone(),
             section: entry.section.clone(),
+            new_category_input: String::new(),
             totp_secret: entry.totp_secret.clone(),
-            phone: entry.phone.clone(),
-            notes: entry.notes.clone(),
+            phone_country: country.code.to_string(),
+            phone_digits: digits,
+            notes_content: text_editor::Content::with_text(&entry.notes),
             starred: entry.starred,
         }
     }
@@ -152,9 +194,10 @@ impl EditorState {
     fn zeroize_secrets(&mut self) {
         self.password.zeroize();
         self.totp_secret.zeroize();
-        self.notes.zeroize();
         self.email.zeroize();
-        self.phone.zeroize();
+        self.username.zeroize();
+        self.phone_digits.zeroize();
+        self.notes_content = text_editor::Content::new();
     }
 }
 
@@ -234,12 +277,15 @@ pub enum Message {
     ConfirmPasswordChanged(String),
     ToggleCreateMode(bool),
     SubmitUnlockOrCreate,
-    VaultUnlocked(Result<UnlockPayload, String>),
+    VaultUnlocked(Result<UnlockPayload, (bool, String)>),
 
     // Shell / Preferences / Security
     SelectTab(NavTab),
     SelectSettingsTab(SettingsTab),
     ToggleRail,
+    StartSidebarResize,
+    SidebarResizeMove(f32),
+    EndSidebarResize,
     LockVault,
     Tick,
     UserActivity,
@@ -267,13 +313,30 @@ pub enum Message {
     CancelEdit,
     EditorServiceChanged(String),
     EditorEmailChanged(String),
+    EditorUsernameChanged(String),
     EditorPasswordChanged(String),
     EditorSectionChanged(String),
+    EditorNewCategoryChanged(String),
+    EditorAddNewCategory,
     EditorTotpChanged(String),
-    EditorPhoneChanged(String),
-    EditorNotesChanged(String),
+    EditorPhoneCountryChanged(String),
+    EditorPhoneDigitsChanged(String),
+    EditorNotesAction(text_editor::Action),
     EditorStarredChanged(bool),
-    GeneratePassword(usize),
+    TogglePassgenPanel { for_master: bool },
+    PassgenLengthChanged(u32),
+    PassgenUppercaseToggled(bool),
+    PassgenNumbersToggled(bool),
+    PassgenSymbolsToggled(bool),
+    PassgenApply { for_master: bool },
+    ToggleCategoryManager,
+    NewCategoryInputChanged(String),
+    CreateCategoryFromManager,
+    StartRenameCategory(String),
+    CategoryRenameInputChanged(String),
+    CommitRenameCategory,
+    CancelRenameCategory,
+    DeleteCategory(String),
     SaveEntry,
     DeleteEntry(String),
     VaultSaved(Result<VaultPayload, String>),
@@ -368,7 +431,7 @@ pub enum Message {
     PwNewChanged(String),
     PwConfirmChanged(String),
     SubmitChangePassword,
-    PasswordChanged(Result<LoadedVaultSlot, String>),
+    PasswordChanged(Result<LoadedVaultSlot, (bool, String)>),
 
     // Verified Auto-Updater
     OpenUpdatesTab,
@@ -386,7 +449,8 @@ struct App {
     current_theme: AppTheme,
     custom_colors: CustomColors,
     font_pref: FontPreference,
-    rail_expanded: bool,
+    sidebar_width: f32,
+    resizing_sidebar: bool,
     license_status: LicenseStatus,
     license_input: String,
 
@@ -397,6 +461,7 @@ struct App {
     create_mode: bool,
     unlock_busy: bool,
     unlock_error: Option<String>,
+    unlock_failed_attempts: u8,
 
     // Session
     active_tab: NavTab,
@@ -408,6 +473,11 @@ struct App {
     selected_service: Option<String>,
     reveal_password: bool,
     editor: Option<EditorState>,
+    passgen: PasswordGenConfig,
+    cat_mgr_open: bool,
+    cat_mgr_new_name: String,
+    cat_mgr_rename_target: Option<String>,
+    cat_mgr_rename_input: String,
     backup_codes_input: String,
     totp_codes_service: String,
     attach_targets: HashMap<String, String>,
@@ -460,6 +530,8 @@ struct App {
     pw_new: String,
     pw_confirm: String,
     pw_change_busy: bool,
+    pw_change_error: Option<String>,
+    pw_change_failed_attempts: u8,
 
     // Verified Auto-Updater
     auto_check_updates: bool,
@@ -496,7 +568,8 @@ impl App {
             current_theme: cfg.theme,
             custom_colors: cfg.custom_colors,
             font_pref: cfg.font_pref,
-            rail_expanded: cfg.rail_expanded,
+            sidebar_width: cfg.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
+            resizing_sidebar: false,
             license_status,
             license_input: String::new(),
 
@@ -506,6 +579,7 @@ impl App {
             create_mode,
             unlock_busy: false,
             unlock_error: None,
+            unlock_failed_attempts: 0,
 
             active_tab: NavTab::Logins,
             settings_tab: SettingsTab::Appearance,
@@ -516,6 +590,11 @@ impl App {
             selected_service: None,
             reveal_password: false,
             editor: None,
+            passgen: PasswordGenConfig::default(),
+            cat_mgr_open: false,
+            cat_mgr_new_name: String::new(),
+            cat_mgr_rename_target: None,
+            cat_mgr_rename_input: String::new(),
             backup_codes_input: String::new(),
             totp_codes_service: String::new(),
             attach_targets: HashMap::new(),
@@ -562,6 +641,8 @@ impl App {
             pw_new: String::new(),
             pw_confirm: String::new(),
             pw_change_busy: false,
+            pw_change_error: None,
+            pw_change_failed_attempts: 0,
 
             auto_check_updates: cfg.auto_check_updates,
             update_checking: cfg.auto_check_updates,
@@ -611,7 +692,7 @@ impl App {
             theme: self.current_theme,
             custom_colors: self.custom_colors.clone(),
             font_pref: self.font_pref,
-            rail_expanded: self.rail_expanded,
+            sidebar_width: self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             auto_check_updates: self.auto_check_updates,
         };
         paths::save_app_config(&cfg);
@@ -647,6 +728,18 @@ impl App {
             }
             _ => None,
         });
+        if self.resizing_sidebar {
+            let drag = iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::SidebarResizeMove(position.x))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::EndSidebarResize),
+                _ => None,
+            });
+            return Subscription::batch([ticker, events, drag]);
+        }
         Subscription::batch([ticker, events])
     }
 
@@ -686,6 +779,13 @@ impl App {
         self.pw_new.zeroize();
         self.pw_confirm.zeroize();
         self.pw_change_busy = false;
+        self.pw_change_error = None;
+        self.pw_change_failed_attempts = 0;
+        self.resizing_sidebar = false;
+        self.cat_mgr_open = false;
+        self.cat_mgr_new_name.clear();
+        self.cat_mgr_rename_target = None;
+        self.cat_mgr_rename_input.clear();
         if let Some(mut ed) = self.editor.take() {
             ed.zeroize_secrets();
         }
@@ -834,8 +934,32 @@ impl App {
             }
 
             Message::ToggleRail => {
-                self.rail_expanded = !self.rail_expanded;
+                self.sidebar_width = if self.sidebar_width < SIDEBAR_LABEL_THRESHOLD {
+                    200.0
+                } else {
+                    62.0
+                };
                 self.save_preferences();
+                Task::none()
+            }
+
+            Message::StartSidebarResize => {
+                self.resizing_sidebar = true;
+                Task::none()
+            }
+
+            Message::SidebarResizeMove(x) => {
+                if self.resizing_sidebar {
+                    self.sidebar_width = x.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                }
+                Task::none()
+            }
+
+            Message::EndSidebarResize => {
+                if self.resizing_sidebar {
+                    self.resizing_sidebar = false;
+                    self.save_preferences();
+                }
                 Task::none()
             }
 
@@ -1011,8 +1135,8 @@ impl App {
                                 Ok(loaded) => {
                                     Ok((vault_path, Arc::new(Mutex::new(Some(loaded))), true))
                                 }
-                                Err(VaultError::AlreadyExists(_)) => Err(exists_msg),
-                                Err(e) => Err(e.to_string()),
+                                Err(VaultError::AlreadyExists(_)) => Err((false, exists_msg)),
+                                Err(e) => Err((false, e.to_string())),
                             }
                         } else {
                             let legacy_salt = paths::read_legacy_salt_for_vault(&vault_path);
@@ -1022,7 +1146,7 @@ impl App {
                                 legacy_salt.as_deref(),
                             )
                             .await
-                            .map_err(|_| invalid_msg)?;
+                            .map_err(|_| (true, invalid_msg))?;
                             if loaded.upgraded {
                                 let _ = vault::save_vault(
                                     &vault_path,
@@ -1053,6 +1177,8 @@ impl App {
                     return Task::none();
                 };
                 self.unlock_error = None;
+                self.unlock_failed_attempts = 0;
+                self.pw_change_failed_attempts = 0;
                 self.create_mode = false;
                 self.vault_path_input = vault_path.to_string_lossy().to_string();
                 self.save_preferences();
@@ -1099,9 +1225,19 @@ impl App {
                 Task::none()
             }
 
-            Message::VaultUnlocked(Err(err)) => {
+            Message::VaultUnlocked(Err((is_auth_err, err))) => {
                 self.unlock_busy = false;
-                self.unlock_error = Some(err);
+                if is_auth_err {
+                    self.unlock_failed_attempts = self.unlock_failed_attempts.saturating_add(1);
+                    if self.unlock_failed_attempts >= MAX_PASSWORD_ATTEMPTS {
+                        self.lock_and_clear(None);
+                        return iced::exit();
+                    }
+                    let remaining = MAX_PASSWORD_ATTEMPTS - self.unlock_failed_attempts;
+                    self.unlock_error = Some(format_attempts_left(self.lang, remaining));
+                } else {
+                    self.unlock_error = Some(err);
+                }
                 Task::none()
             }
 
@@ -1210,6 +1346,12 @@ impl App {
                 }
                 Task::none()
             }
+            Message::EditorUsernameChanged(v) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.username = v;
+                }
+                Task::none()
+            }
             Message::EditorPasswordChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.password = v;
@@ -1222,21 +1364,53 @@ impl App {
                 }
                 Task::none()
             }
+            Message::EditorNewCategoryChanged(v) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.new_category_input = v;
+                }
+                Task::none()
+            }
+            Message::EditorAddNewCategory => {
+                let new_cat = self
+                    .editor
+                    .as_mut()
+                    .map(|ed| std::mem::take(&mut ed.new_category_input))
+                    .unwrap_or_default();
+                let trimmed = new_cat.trim().to_string();
+                if trimmed.is_empty() {
+                    return Task::none();
+                }
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.section = trimmed.clone();
+                }
+                if let Some(mut next_payload) = self.vault_snapshot.clone() {
+                    if next_payload.add_category(&trimmed) {
+                        return self.persist_payload(next_payload);
+                    }
+                }
+                Task::none()
+            }
             Message::EditorTotpChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.totp_secret = v;
                 }
                 Task::none()
             }
-            Message::EditorPhoneChanged(v) => {
+            Message::EditorPhoneCountryChanged(code) => {
                 if let Some(ed) = self.editor.as_mut() {
-                    ed.phone = v;
+                    ed.phone_country = code;
                 }
                 Task::none()
             }
-            Message::EditorNotesChanged(v) => {
+            Message::EditorPhoneDigitsChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
-                    ed.notes = v;
+                    ed.phone_digits = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                }
+                Task::none()
+            }
+            Message::EditorNotesAction(action) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.notes_content.perform(action);
                 }
                 Task::none()
             }
@@ -1247,15 +1421,119 @@ impl App {
                 Task::none()
             }
 
-            Message::GeneratePassword(len) => {
-                if let Some(ed) = self.editor.as_mut() {
-                    let opts = PasswordOptions {
-                        length: len,
-                        ..Default::default()
-                    };
-                    if let Ok(pw) = passgen::generate_password(&opts) {
+            Message::TogglePassgenPanel { for_master } => {
+                if for_master {
+                    self.passgen.expanded_change_pw = !self.passgen.expanded_change_pw;
+                } else {
+                    self.passgen.expanded_login = !self.passgen.expanded_login;
+                }
+                Task::none()
+            }
+            Message::PassgenLengthChanged(len) => {
+                self.passgen.length = len.clamp(12, 64);
+                Task::none()
+            }
+            Message::PassgenUppercaseToggled(v) => {
+                self.passgen.uppercase = v;
+                Task::none()
+            }
+            Message::PassgenNumbersToggled(v) => {
+                self.passgen.numbers = v;
+                Task::none()
+            }
+            Message::PassgenSymbolsToggled(v) => {
+                self.passgen.symbols = v;
+                Task::none()
+            }
+            Message::PassgenApply { for_master } => {
+                let opts = PasswordOptions {
+                    length: self.passgen.length.clamp(12, 64) as usize,
+                    uppercase: self.passgen.uppercase,
+                    lowercase: true,
+                    digits: self.passgen.numbers,
+                    symbols: self.passgen.symbols,
+                    exclude_ambiguous: false,
+                };
+                if let Ok(pw) = passgen::generate_password(&opts) {
+                    if for_master {
+                        self.pw_new = pw.clone();
+                        self.pw_confirm = pw;
+                    } else if let Some(ed) = self.editor.as_mut() {
                         ed.password = pw;
                     }
+                }
+                Task::none()
+            }
+
+            Message::ToggleCategoryManager => {
+                self.cat_mgr_open = !self.cat_mgr_open;
+                self.cat_mgr_rename_target = None;
+                self.cat_mgr_rename_input.clear();
+                Task::none()
+            }
+            Message::NewCategoryInputChanged(v) => {
+                self.cat_mgr_new_name = v;
+                Task::none()
+            }
+            Message::CreateCategoryFromManager => {
+                let name = std::mem::take(&mut self.cat_mgr_new_name);
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if next_payload.add_category(&name) {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+            Message::StartRenameCategory(old) => {
+                self.cat_mgr_rename_input = old.clone();
+                self.cat_mgr_rename_target = Some(old);
+                Task::none()
+            }
+            Message::CategoryRenameInputChanged(v) => {
+                self.cat_mgr_rename_input = v;
+                Task::none()
+            }
+            Message::CommitRenameCategory => {
+                let Some(old) = self.cat_mgr_rename_target.take() else {
+                    return Task::none();
+                };
+                let new_name = std::mem::take(&mut self.cat_mgr_rename_input);
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if next_payload.rename_category(&old, &new_name) {
+                    if self
+                        .selected_section
+                        .as_deref()
+                        .map(|s| s.eq_ignore_ascii_case(&old))
+                        .unwrap_or(false)
+                    {
+                        self.selected_section = Some(new_name.trim().to_string());
+                    }
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+            Message::CancelRenameCategory => {
+                self.cat_mgr_rename_target = None;
+                self.cat_mgr_rename_input.clear();
+                Task::none()
+            }
+            Message::DeleteCategory(name) => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if next_payload.delete_category(&name) {
+                    if self
+                        .selected_section
+                        .as_deref()
+                        .map(|s| s.eq_ignore_ascii_case(&name))
+                        .unwrap_or(false)
+                    {
+                        self.selected_section = None;
+                    }
+                    return self.persist_payload(next_payload);
                 }
                 Task::none()
             }
@@ -1264,16 +1542,28 @@ impl App {
                 if self.saving {
                     return Task::none();
                 }
-                let Some(ed) = self.editor.clone() else {
+                let Some(ed) = self.editor.as_ref() else {
                     return Task::none();
                 };
                 let service_name = ed.service.trim().to_string();
                 if service_name.is_empty() {
                     return Task::none();
                 }
+                let email_trimmed = ed.email.trim().to_string();
+                if !email_trimmed.is_empty() && !vault::is_valid_email(&email_trimmed) {
+                    self.show_toast(tr(self.lang, Key::ErrInvalidEmail), true);
+                    return Task::none();
+                }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
+
+                let notes_text = ed.notes_content.text().trim_end_matches('\n').to_string();
+                let phone_combined = combine_phone_dial(&ed.phone_country, &ed.phone_digits);
+                let section_trimmed = ed.section.trim().to_string();
+                if !section_trimmed.is_empty() {
+                    next_payload.add_category(&section_trimmed);
+                }
 
                 let mut entry = ed
                     .original_service
@@ -1281,12 +1571,13 @@ impl App {
                     .and_then(|old| next_payload.vault.remove(old))
                     .unwrap_or_default();
 
-                entry.email = ed.email.trim().to_string();
-                entry.password = ed.password;
-                entry.section = ed.section.trim().to_string();
+                entry.email = email_trimmed;
+                entry.username = ed.username.trim().to_string();
+                entry.password = ed.password.clone();
+                entry.section = section_trimmed;
                 entry.totp_secret = ed.totp_secret.trim().to_string();
-                entry.phone = ed.phone.trim().to_string();
-                entry.notes = ed.notes;
+                entry.phone = phone_combined;
+                entry.notes = notes_text;
                 entry.starred = ed.starred;
                 entry.last_modified = audit::Utc::now().to_rfc3339();
 
@@ -1295,6 +1586,7 @@ impl App {
                 if let Some(mut old_ed) = self.editor.take() {
                     old_ed.zeroize_secrets();
                 }
+                self.passgen.expanded_login = false;
                 self.persist_payload(next_payload)
             }
 
@@ -2351,6 +2643,7 @@ impl App {
                 let mut new_pw = std::mem::take(&mut self.pw_new);
                 self.pw_confirm.zeroize();
                 self.pw_change_busy = true;
+                self.pw_change_error = None;
 
                 Task::perform(
                     async move {
@@ -2371,7 +2664,10 @@ impl App {
                                 upgraded: false,
                             })))
                         })
-                        .map_err(|e| e.to_string());
+                        .map_err(|e| {
+                            let is_auth = matches!(e, VaultError::Crypto(_));
+                            (is_auth, e.to_string())
+                        });
                         cur_pw.zeroize();
                         new_pw.zeroize();
                         res
@@ -2381,6 +2677,9 @@ impl App {
             }
             Message::PasswordChanged(Ok(slot)) => {
                 self.pw_change_busy = false;
+                self.pw_change_error = None;
+                self.pw_change_failed_attempts = 0;
+                self.passgen.expanded_change_pw = false;
                 if let Some(loaded) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     self.app_state
                         .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
@@ -2391,9 +2690,23 @@ impl App {
                 }
                 Task::none()
             }
-            Message::PasswordChanged(Err(e)) => {
+            Message::PasswordChanged(Err((is_auth_err, e))) => {
                 self.pw_change_busy = false;
-                self.show_toast(e, true);
+                if is_auth_err {
+                    self.pw_change_failed_attempts =
+                        self.pw_change_failed_attempts.saturating_add(1);
+                    if self.pw_change_failed_attempts >= MAX_PASSWORD_ATTEMPTS {
+                        self.lock_and_clear(None);
+                        return iced::exit();
+                    }
+                    let remaining = MAX_PASSWORD_ATTEMPTS - self.pw_change_failed_attempts;
+                    let msg = format_attempts_left(self.lang, remaining);
+                    self.pw_change_error = Some(msg.clone());
+                    self.show_toast(msg, true);
+                } else {
+                    self.pw_change_error = Some(e.clone());
+                    self.show_toast(e, true);
+                }
                 Task::none()
             }
 
@@ -2658,6 +2971,13 @@ impl App {
                         self.selected_service.as_deref(),
                         self.reveal_password,
                         self.editor.as_ref(),
+                        &self.passgen,
+                        views::logins::CategoryManagerView {
+                            open: self.cat_mgr_open,
+                            new_name: &self.cat_mgr_new_name,
+                            rename_target: self.cat_mgr_rename_target.as_deref(),
+                            rename_input: &self.cat_mgr_rename_input,
+                        },
                         &self.backup_codes_input,
                         self.pending_codes_import.as_ref(),
                         self.now_unix,
@@ -2754,6 +3074,8 @@ impl App {
                 &self.pw_new,
                 &self.pw_confirm,
                 self.pw_change_busy,
+                self.pw_change_error.as_deref(),
+                &self.passgen,
                 &self.backup_dir_input,
                 &self.export_backup_password,
                 &self.last_exported_backups,
@@ -2822,12 +3144,31 @@ impl App {
 
         workspace = workspace.push(main_content);
 
-        row![
-            sidebar,
-            v_hairline(tokens),
-            container(workspace).width(Length::Fill).height(Length::Fill)
-        ]
+        let resize_handle = mouse_area(
+            container(
+                container(Space::new())
+                    .width(Length::Fixed(if self.resizing_sidebar { 2.0 } else { 1.0 }))
+                    .height(Length::Fill)
+                    .style(resize_handle_style(tokens, self.resizing_sidebar)),
+            )
+            .width(Length::Fixed(6.0))
+            .height(Length::Fill)
+            .center_x(Length::Fixed(6.0)),
+        )
+        .on_press(Message::StartSidebarResize)
+        .interaction(mouse::Interaction::ResizingHorizontally);
+
+        container(
+            row![
+                sidebar,
+                resize_handle,
+                container(workspace).width(Length::Fill).height(Length::Fill)
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
         .height(Length::Fill)
+        .style(workspace_bg_style(tokens))
         .into()
     }
 
@@ -2867,12 +3208,6 @@ impl App {
         top_row = top_row
             .push(txt(timer_text).size(11).color(tokens.text_muted))
             .push(
-                button(icon(Icon::Settings, 15.0, tokens.text_muted))
-                    .on_press(Message::SelectTab(NavTab::Settings))
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn(tokens)),
-            )
-            .push(
                 button(icon(Icon::Lock, 15.0, tokens.danger))
                     .on_press(Message::LockVault)
                     .padding(Padding::from([6, 8]))
@@ -2880,29 +3215,29 @@ impl App {
             );
 
         container(top_row)
-        .height(Length::Fixed(46.0))
-        .width(Length::Fill)
-        .padding(Padding::from([0, 18]))
-        .center_y(Length::Fixed(46.0))
-        .style(topbar_style(tokens))
-        .into()
+            .height(Length::Fixed(46.0))
+            .width(Length::Fill)
+            .padding(Padding::from([0, 18]))
+            .center_y(Length::Fixed(46.0))
+            .style(topbar_style(tokens))
+            .into()
     }
 
     fn sidebar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
-        let tabs: [(NavTab, Icon, Key); 7] = [
+        // 6 primary vault tabs — each with a 100% unique SVG icon. Settings lives in footer below.
+        let tabs: [(NavTab, Icon, Key); 6] = [
             (NavTab::Logins, Icon::Key, Key::TabLogins),
-            (NavTab::Totp, Icon::Shield, Key::TabTotp),
-            (NavTab::Audit, Icon::Shield, Key::TabAudit),
-            (NavTab::Backups, Icon::Backup, Key::TabBackups),
+            (NavTab::Totp, Icon::ClockOtp, Key::TabTotp),
+            (NavTab::Audit, Icon::ShieldCheck, Key::TabAudit),
+            (NavTab::Backups, Icon::CloudUpload, Key::TabBackups),
             (NavTab::Wallets, Icon::Wallet, Key::TabWallets),
-            (NavTab::Safe, Icon::File, Key::TabSafe),
-            (NavTab::Settings, Icon::Settings, Key::TabSettings),
+            (NavTab::Safe, Icon::SafeVault, Key::TabSafe),
         ];
 
-        let expanded = self.rail_expanded;
-        let rail_width = if expanded { 190.0 } else { 58.0 };
+        let rail_width = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let show_labels = rail_width >= SIDEBAR_LABEL_THRESHOLD;
 
-        let top_header: Element<'_, Message> = if expanded {
+        let top_header: Element<'_, Message> = if show_labels {
             row![
                 icon(Icon::Lock, 15.0, tokens.accent),
                 txt(tr(self.lang, Key::AppName)).size(14),
@@ -2952,7 +3287,7 @@ impl App {
                 .height(Length::Fixed(18.0))
                 .style(accent_bar_style(bar_color));
 
-            let btn_content: Element<'_, Message> = if expanded {
+            let btn_content: Element<'_, Message> = if show_labels {
                 row![accent_bar, icon(ic, 16.0, ic_color), t(self.lang, key).size(13)]
                     .spacing(10)
                     .align_y(Alignment::Center)
@@ -2964,22 +3299,87 @@ impl App {
                     .into()
             };
 
-            nav = nav.push(
-                button(btn_content)
-                    .on_press(Message::SelectTab(tab))
-                    .width(Length::Fill)
-                    .padding(Padding::from([9, 8]))
-                    .style(nav_rail_btn(tokens, active)),
-            );
+            let raw_btn = button(btn_content)
+                .on_press(Message::SelectTab(tab))
+                .width(Length::Fill)
+                .padding(Padding::from([9, 8]))
+                .style(nav_rail_btn(tokens, active));
+
+            let nav_item: Element<'_, Message> = if show_labels {
+                raw_btn.into()
+            } else {
+                tooltip(
+                    raw_btn,
+                    container(t(self.lang, key).size(12))
+                        .padding(Padding::from([5, 10]))
+                        .style(tooltip_style(tokens)),
+                    tooltip::Position::Right,
+                )
+                .gap(8)
+                .into()
+            };
+
+            nav = nav.push(nav_item);
         }
 
-        let lock_btn: Element<'_, Message> = if expanded {
+        // Separated footer utility slot: Settings (above Lock) + Lock
+        let settings_active = self.active_tab == NavTab::Settings;
+        let settings_ic_color = if settings_active {
+            tokens.accent
+        } else {
+            tokens.text_muted
+        };
+        let settings_bar = container(Space::new())
+            .width(Length::Fixed(2.0))
+            .height(Length::Fixed(18.0))
+            .style(accent_bar_style(if settings_active {
+                tokens.accent
+            } else {
+                Color::TRANSPARENT
+            }));
+        let settings_raw = button(if show_labels {
+            Element::from(
+                row![
+                    settings_bar,
+                    icon(Icon::Sliders, 15.0, settings_ic_color),
+                    t(self.lang, Key::TabSettings).size(13),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+        } else {
+            Element::from(
+                row![settings_bar, icon(Icon::Sliders, 16.0, settings_ic_color)]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+            )
+        })
+        .on_press(Message::SelectTab(NavTab::Settings))
+        .width(Length::Fill)
+        .padding(Padding::from([8, 8]))
+        .style(nav_rail_btn(tokens, settings_active));
+
+        let settings_btn: Element<'_, Message> = if show_labels {
+            settings_raw.into()
+        } else {
+            tooltip(
+                settings_raw,
+                container(t(self.lang, Key::TabSettings).size(12))
+                    .padding(Padding::from([5, 10]))
+                    .style(tooltip_style(tokens)),
+                tooltip::Position::Right,
+            )
+            .gap(8)
+            .into()
+        };
+
+        let lock_btn: Element<'_, Message> = if show_labels {
             button(
                 row![
                     icon(Icon::Lock, 14.0, tokens.danger),
                     t(self.lang, Key::LockVault).size(13),
                 ]
-                .spacing(8)
+                .spacing(10)
                 .align_y(Alignment::Center),
             )
             .on_press(Message::LockVault)
@@ -2988,18 +3388,31 @@ impl App {
             .style(ghost_danger_btn(tokens))
             .into()
         } else {
-            container(
-                button(icon(Icon::Lock, 16.0, tokens.danger))
-                    .on_press(Message::LockVault)
-                    .padding(Padding::from([8, 9]))
-                    .style(ghost_danger_btn(tokens)),
+            tooltip(
+                container(
+                    button(icon(Icon::Lock, 16.0, tokens.danger))
+                        .on_press(Message::LockVault)
+                        .padding(Padding::from([8, 9]))
+                        .style(ghost_danger_btn(tokens)),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+                container(t(self.lang, Key::LockVault).size(12))
+                    .padding(Padding::from([5, 10]))
+                    .style(tooltip_style(tokens)),
+                tooltip::Position::Right,
             )
-            .width(Length::Fill)
-            .center_x(Length::Fill)
+            .gap(8)
             .into()
         };
 
-        let footer = column![hairline(tokens), Space::new().height(4), lock_btn].spacing(4);
+        let footer = column![
+            hairline(tokens),
+            Space::new().height(4),
+            settings_btn,
+            lock_btn,
+        ]
+        .spacing(4);
 
         container(
             column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
@@ -3165,7 +3578,24 @@ impl App {
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
+        .style(workspace_bg_style(tokens))
         .into()
+    }
+}
+
+fn format_attempts_left(lang: Lang, remaining: u8) -> String {
+    match lang {
+        Lang::En => {
+            let word = if remaining == 1 { "attempt" } else { "attempts" };
+            format!("Incorrect password — {remaining} {word} left")
+        }
+        Lang::Ar => {
+            if remaining == 1 {
+                "كلمة المرور خاطئة — تبقّت محاولة واحدة".to_string()
+            } else {
+                format!("كلمة المرور خاطئة — تبقّى {remaining} محاولات")
+            }
+        }
     }
 }
 

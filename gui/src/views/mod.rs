@@ -7,6 +7,7 @@ pub mod wallets;
 
 use iced::widget::{container, rule};
 use iced::{Color, Element, Length, Padding};
+use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 
 use crate::i18n::txt;
 use crate::theme::{hairline_rule, pill_style, ThemeTokens};
@@ -64,5 +65,42 @@ pub fn format_totp_code(code: &str) -> String {
         format!("{} {}", &code[..4], &code[4..])
     } else {
         code.to_string()
+    }
+}
+
+/// Format RFC 3339, Unix epoch (seconds/millis), or `YYYY-MM-DD` timestamps cleanly as
+/// `Dec 29, 2026 · 4:37 PM` (never raw epoch integers).
+pub fn format_timestamp_pretty(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let dt_opt: Option<DateTime<Utc>> = DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
+        .or_else(|| {
+            s.parse::<i64>().ok().and_then(|epoch| {
+                if epoch > 10_000_000_000 {
+                    Utc.timestamp_millis_opt(epoch).single()
+                } else {
+                    Utc.timestamp_opt(epoch, 0).single()
+                }
+            })
+        })
+        .or_else(|| {
+            NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .map(|ndt| Utc.from_utc_datetime(&ndt))
+        });
+
+    match dt_opt {
+        Some(dt) => {
+            let date_part = dt.format("%b %d, %Y").to_string();
+            let raw_time = dt.format("%I:%M %p").to_string();
+            let clean_time = raw_time.strip_prefix('0').unwrap_or(&raw_time);
+            format!("{date_part} · {clean_time}")
+        }
+        None => s.to_string(),
     }
 }

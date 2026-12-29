@@ -703,14 +703,38 @@ async fn get_unlocked_vault(
     }
 
     let legacy_salt = read_legacy_salt(salt_path);
-    let mut pass = prompt_password("Master Password: ");
-    let mut loaded = load_vault_with_password(vault_path, &pass, legacy_salt.as_deref())
-        .await
-        .map_err(|_| {
-            pass.zeroize();
-            "Invalid password or corrupted vault file.".to_string()
-        })?;
-    pass.zeroize();
+    let max_attempts: usize = if PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+        1
+    } else {
+        3
+    };
+
+    let mut loaded_opt = None;
+    for attempt in 1..=max_attempts {
+        let mut pass = prompt_password("Master Password: ");
+        match load_vault_with_password(vault_path, &pass, legacy_salt.as_deref()).await {
+            Ok(loaded) => {
+                pass.zeroize();
+                loaded_opt = Some(loaded);
+                break;
+            }
+            Err(_) => {
+                pass.zeroize();
+                let remaining = max_attempts - attempt;
+                if remaining > 0 {
+                    eprintln!(
+                        "{}: Incorrect password — {} {} left.",
+                        "Error".red().bold(),
+                        remaining,
+                        if remaining == 1 { "attempt" } else { "attempts" }
+                    );
+                } else {
+                    return Err("Incorrect password — 0 attempts left. Exiting.".to_string());
+                }
+            }
+        }
+    }
+    let mut loaded = loaded_opt.ok_or_else(|| "Vault unlock failed.".to_string())?;
 
     if loaded.upgraded {
         let _ = save_vault(
@@ -1602,6 +1626,7 @@ async fn main() {
 
             let entry = VaultEntry {
                 email,
+                username: String::new(),
                 password,
                 phone,
                 notes,
@@ -2708,7 +2733,45 @@ async fn main() {
             }
 
             let legacy_salt = read_legacy_salt(&salt_path);
-            let mut cur_pass = prompt_password("Current Master Password: ");
+            let max_attempts: usize = if PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+                1
+            } else {
+                3
+            };
+            let mut cur_pass = String::new();
+            for attempt in 1..=max_attempts {
+                let mut candidate = prompt_password("Current Master Password: ");
+                match masterpasswd_core::vault::load_vault_with_password(
+                    &vault_path,
+                    &candidate,
+                    legacy_salt.as_deref(),
+                )
+                .await
+                {
+                    Ok(_) => {
+                        cur_pass = candidate;
+                        break;
+                    }
+                    Err(_) => {
+                        candidate.zeroize();
+                        let remaining = max_attempts - attempt;
+                        if remaining > 0 {
+                            eprintln!(
+                                "{}: Incorrect password — {} {} left.",
+                                "Error".red().bold(),
+                                remaining,
+                                if remaining == 1 { "attempt" } else { "attempts" }
+                            );
+                        } else {
+                            eprintln!(
+                                "{}: Incorrect password — 0 attempts left. Exiting.",
+                                "Error".red().bold()
+                            );
+                            std::process::exit(1);
+                        }
+                    }
+                }
+            }
             let mut new_pass = prompt_password("New Master Password (min 8 chars): ");
             if new_pass.chars().count() < 8 {
                 cur_pass.zeroize();

@@ -3,15 +3,31 @@ use iced::{Color, Element, Length};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Lock,
-    Key,
-    Shield,
-    Wallet,
-    File,
-    Backup,
-    Settings,
+    // Primary Navigation (100% unique per tab)
+    Key,         // Logins
+    ClockOtp,    // 2FA / TOTP
+    ShieldCheck, // Security Audit
+    CloudUpload, // Backups
+    Wallet,      // Wallets
+    SafeVault,   // Digital Safe
+    Sliders,     // Settings (footer)
+    Lock,        // Lock Vault (footer)
+
+    // Field & Action Icons (zero Unicode emojis/symbols)
+    Star,
+    StarFilled,
+    LinkArrow,
+    Edit,
+    Refresh,
+    Mail,
+    User,
+    Phone,
+    Tag,
+    Notes,
+    Check,
     Copy,
     Eye,
+    EyeOff,
     Plus,
     Trash,
     Search,
@@ -20,17 +36,36 @@ pub enum Icon {
     Sidebar,
     Upload,
     Undo,
+    File,
+    Backup,
+    Shield,
 }
 
 const SVG_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##;
 const SVG_KEY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>"##;
-const SVG_SHIELD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>"##;
+const SVG_CLOCK_OTP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>"##;
+const SVG_SHIELD_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>"##;
+const SVG_CLOUD_UPLOAD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><polyline points="12 12 12 21"/><polyline points="8 16 12 12 16 16"/></svg>"##;
 const SVG_WALLET: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4z"/></svg>"##;
+const SVG_SAFE_VAULT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9v-2"/><path d="M12 17v-2"/><path d="M15 12h2"/><path d="M7 12h2"/></svg>"##;
+const SVG_SLIDERS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>"##;
+const SVG_SHIELD: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>"##;
 const SVG_FILE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>"##;
 const SVG_BACKUP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"##;
-const SVG_SETTINGS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>"##;
+const SVG_STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
+const SVG_STAR_FILLED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
+const SVG_LINK_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>"##;
+const SVG_EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>"##;
+const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>"##;
+const SVG_MAIL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 7L2 7"/></svg>"##;
+const SVG_USER: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>"##;
+const SVG_PHONE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>"##;
+const SVG_TAG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>"##;
+const SVG_NOTES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>"##;
+const SVG_CHECK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>"##;
 const SVG_COPY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"##;
 const SVG_EYE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>"##;
+const SVG_EYE_OFF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>"##;
 const SVG_PLUS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>"##;
 const SVG_TRASH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>"##;
 const SVG_SEARCH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>"##;
@@ -42,15 +77,28 @@ const SVG_UNDO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 fn bytes_for(kind: Icon) -> &'static [u8] {
     match kind {
-        Icon::Lock => SVG_LOCK,
         Icon::Key => SVG_KEY,
-        Icon::Shield => SVG_SHIELD,
+        Icon::ClockOtp => SVG_CLOCK_OTP,
+        Icon::ShieldCheck => SVG_SHIELD_CHECK,
+        Icon::CloudUpload => SVG_CLOUD_UPLOAD,
         Icon::Wallet => SVG_WALLET,
-        Icon::File => SVG_FILE,
-        Icon::Backup => SVG_BACKUP,
-        Icon::Settings => SVG_SETTINGS,
+        Icon::SafeVault => SVG_SAFE_VAULT,
+        Icon::Sliders => SVG_SLIDERS,
+        Icon::Lock => SVG_LOCK,
+        Icon::Star => SVG_STAR,
+        Icon::StarFilled => SVG_STAR_FILLED,
+        Icon::LinkArrow => SVG_LINK_ARROW,
+        Icon::Edit => SVG_EDIT,
+        Icon::Refresh => SVG_REFRESH,
+        Icon::Mail => SVG_MAIL,
+        Icon::User => SVG_USER,
+        Icon::Phone => SVG_PHONE,
+        Icon::Tag => SVG_TAG,
+        Icon::Notes => SVG_NOTES,
+        Icon::Check => SVG_CHECK,
         Icon::Copy => SVG_COPY,
         Icon::Eye => SVG_EYE,
+        Icon::EyeOff => SVG_EYE_OFF,
         Icon::Plus => SVG_PLUS,
         Icon::Trash => SVG_TRASH,
         Icon::Search => SVG_SEARCH,
@@ -59,6 +107,9 @@ fn bytes_for(kind: Icon) -> &'static [u8] {
         Icon::Sidebar => SVG_SIDEBAR,
         Icon::Upload => SVG_UPLOAD,
         Icon::Undo => SVG_UNDO,
+        Icon::File => SVG_FILE,
+        Icon::Backup => SVG_BACKUP,
+        Icon::Shield => SVG_SHIELD,
     }
 }
 
@@ -67,5 +118,131 @@ pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a,
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .into()
+}
+
+// ------------------------------------------------------------------
+// Custom Inline SVG Country Flags (Zero Emojis)
+// ------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountryDial {
+    pub code: &'static str,
+    pub dial: &'static str,
+    pub label: &'static str,
+}
+
+impl std::fmt::Display for CountryDial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.code, self.dial)
+    }
+}
+
+pub const COUNTRIES: &[CountryDial] = &[
+    CountryDial { code: "EG", dial: "+20", label: "Egypt" },
+    CountryDial { code: "US", dial: "+1", label: "United States" },
+    CountryDial { code: "GB", dial: "+44", label: "United Kingdom" },
+    CountryDial { code: "DE", dial: "+49", label: "Germany" },
+    CountryDial { code: "SA", dial: "+966", label: "Saudi Arabia" },
+    CountryDial { code: "AE", dial: "+971", label: "UAE" },
+    CountryDial { code: "FR", dial: "+33", label: "France" },
+    CountryDial { code: "TR", dial: "+90", label: "Turkey" },
+    CountryDial { code: "CA", dial: "+1", label: "Canada" },
+    CountryDial { code: "AU", dial: "+61", label: "Australia" },
+    CountryDial { code: "NL", dial: "+31", label: "Netherlands" },
+    CountryDial { code: "ES", dial: "+34", label: "Spain" },
+    CountryDial { code: "IT", dial: "+39", label: "Italy" },
+    CountryDial { code: "IN", dial: "+91", label: "India" },
+    CountryDial { code: "JP", dial: "+81", label: "Japan" },
+    CountryDial { code: "BR", dial: "+55", label: "Brazil" },
+];
+
+pub fn country_by_code(code: &str) -> &'static CountryDial {
+    COUNTRIES
+        .iter()
+        .find(|c| c.code.eq_ignore_ascii_case(code))
+        .unwrap_or(&COUNTRIES[0])
+}
+
+/// Split a stored phone string (e.g. `"+20 1012345678"` or `"+491701234567"`) into
+/// `(CountryDial, digits_only)` using longest dial-code prefix match.
+pub fn split_phone_dial(raw: &str) -> (&'static CountryDial, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (&COUNTRIES[0], String::new());
+    }
+    let mut best: Option<&'static CountryDial> = None;
+    for c in COUNTRIES {
+        if trimmed.starts_with(c.dial)
+            && best.map(|b| c.dial.len() > b.dial.len()).unwrap_or(true)
+        {
+            best = Some(c);
+        }
+    }
+    if let Some(country) = best {
+        let rest = &trimmed[country.dial.len()..];
+        let digits: String = rest.chars().filter(|ch| ch.is_ascii_digit()).collect();
+        (country, digits)
+    } else {
+        let digits: String = trimmed.chars().filter(|ch| ch.is_ascii_digit()).collect();
+        (&COUNTRIES[0], digits)
+    }
+}
+
+pub fn combine_phone_dial(country_code: &str, digits: &str) -> String {
+    let clean: String = digits.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    if clean.is_empty() {
+        String::new()
+    } else {
+        let c = country_by_code(country_code);
+        format!("{} {clean}", c.dial)
+    }
+}
+
+const FLAG_EG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#CE1126"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#111111"/><circle cx="10.5" cy="7.5" r="1.4" fill="#C09300"/></svg>"##;
+const FLAG_US: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FFFFFF"/><rect y="0" width="21" height="2.2" fill="#B22234"/><rect y="4.3" width="21" height="2.2" fill="#B22234"/><rect y="8.6" width="21" height="2.2" fill="#B22234"/><rect y="12.8" width="21" height="2.2" fill="#B22234"/><rect width="9" height="8.6" fill="#3C3B6E"/></svg>"##;
+const FLAG_GB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#012169"/><path d="M0 0 L21 15 M21 0 L0 15" stroke="#FFFFFF" stroke-width="2.6"/><path d="M0 0 L21 15 M21 0 L0 15" stroke="#C8102E" stroke-width="1.2"/><rect x="8.5" width="4" height="15" fill="#FFFFFF"/><rect y="5.5" width="21" height="4" fill="#FFFFFF"/><rect x="9.3" width="2.4" height="15" fill="#C8102E"/><rect y="6.3" width="21" height="2.4" fill="#C8102E"/></svg>"##;
+const FLAG_DE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#111111"/><rect y="5" width="21" height="5" fill="#DD0000"/><rect y="10" width="21" height="5" fill="#FFCE00"/></svg>"##;
+const FLAG_SA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#006C35"/><rect x="4" y="5.5" width="13" height="1.8" rx="0.9" fill="#FFFFFF"/><rect x="5" y="9.2" width="11" height="1.2" rx="0.6" fill="#FFFFFF"/></svg>"##;
+const FLAG_AE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect x="5.5" width="15.5" height="5" fill="#00732F"/><rect x="5.5" y="5" width="15.5" height="5" fill="#FFFFFF"/><rect x="5.5" y="10" width="15.5" height="5" fill="#111111"/><rect width="5.5" height="15" fill="#FF0000"/></svg>"##;
+const FLAG_FR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="7" height="15" fill="#002395"/><rect x="7" width="7" height="15" fill="#FFFFFF"/><rect x="14" width="7" height="15" fill="#ED2939"/></svg>"##;
+const FLAG_TR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#E30A17"/><circle cx="9" cy="7.5" r="3.6" fill="#FFFFFF"/><circle cx="10.1" cy="7.5" r="2.8" fill="#E30A17"/><circle cx="13.5" cy="7.5" r="1.2" fill="#FFFFFF"/></svg>"##;
+const FLAG_CA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="5.5" height="15" fill="#FF0000"/><rect x="5.5" width="10" height="15" fill="#FFFFFF"/><rect x="15.5" width="5.5" height="15" fill="#FF0000"/><polygon points="10.5,4 12.2,7.5 10.5,11 8.8,7.5" fill="#FF0000"/></svg>"##;
+const FLAG_AU: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#00008B"/><rect width="9" height="7" fill="#012169"/><rect x="3.8" width="1.4" height="7" fill="#FFFFFF"/><rect y="2.8" width="9" height="1.4" fill="#FFFFFF"/><rect x="4.1" width="0.8" height="7" fill="#C8102E"/><rect y="3.1" width="9" height="0.8" fill="#C8102E"/><circle cx="15.5" cy="5" r="1.1" fill="#FFFFFF"/><circle cx="16.5" cy="10.5" r="1.3" fill="#FFFFFF"/><circle cx="13" cy="8.5" r="0.9" fill="#FFFFFF"/></svg>"##;
+const FLAG_NL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#AE1C28"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#21468B"/></svg>"##;
+const FLAG_ES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="3.8" fill="#AA151B"/><rect y="3.8" width="21" height="7.4" fill="#F1BF00"/><rect y="11.2" width="21" height="3.8" fill="#AA151B"/></svg>"##;
+const FLAG_IT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="7" height="15" fill="#009246"/><rect x="7" width="7" height="15" fill="#FFFFFF"/><rect x="14" width="7" height="15" fill="#CE2B37"/></svg>"##;
+const FLAG_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#FF9933"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#138808"/><circle cx="10.5" cy="7.5" r="1.6" fill="none" stroke="#000080" stroke-width="0.9"/></svg>"##;
+const FLAG_JP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="4" fill="#BC002D"/></svg>"##;
+const FLAG_BR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#009B3A"/><polygon points="10.5,2 19,7.5 10.5,13 2,7.5" fill="#FFDF00"/><circle cx="10.5" cy="7.5" r="2.7" fill="#002776"/></svg>"##;
+
+fn flag_bytes(code: &str) -> &'static [u8] {
+    match code {
+        "EG" => FLAG_EG,
+        "US" => FLAG_US,
+        "GB" => FLAG_GB,
+        "DE" => FLAG_DE,
+        "SA" => FLAG_SA,
+        "AE" => FLAG_AE,
+        "FR" => FLAG_FR,
+        "TR" => FLAG_TR,
+        "CA" => FLAG_CA,
+        "AU" => FLAG_AU,
+        "NL" => FLAG_NL,
+        "ES" => FLAG_ES,
+        "IT" => FLAG_IT,
+        "IN" => FLAG_IN,
+        "JP" => FLAG_JP,
+        "BR" => FLAG_BR,
+        _ => FLAG_EG,
+    }
+}
+
+pub fn flag_icon<'a, Message: 'a>(country_code: &str, width: f32) -> Element<'a, Message> {
+    let height = (width * 15.0 / 21.0).round();
+    svg(svg::Handle::from_memory(flag_bytes(country_code)))
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(|_theme, _status| svg::Style { color: None })
         .into()
 }
