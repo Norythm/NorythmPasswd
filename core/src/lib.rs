@@ -6,6 +6,7 @@ pub mod autofill;
 pub mod backup;
 pub mod backup_codes;
 pub mod crypto;
+pub mod csv_import;
 pub mod email_sync;
 pub mod license;
 pub mod passgen;

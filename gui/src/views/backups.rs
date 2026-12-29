@@ -18,6 +18,7 @@ pub struct EmailSyncViewData<'a> {
     pub app_password: &'a str,
     pub save_in_vault: bool,
     pub backup_password: &'a str,
+    pub restore_overwrite: bool,
     pub busy: bool,
     pub list: &'a [EmailBackupInfo],
     pub error: Option<&'a str>,
@@ -211,7 +212,7 @@ pub fn backups_sections<'a>(
         restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
     }
 
-    let email_section = email_sync_section(email_sync, restore_overwrite, pw_vis, lang, tokens);
+    let email_section = email_sync_section(email_sync, pw_vis, lang, tokens);
 
     column![
         export_section,
@@ -228,7 +229,6 @@ pub fn backups_sections<'a>(
 
 fn email_sync_section<'a>(
     es: EmailSyncViewData<'a>,
-    restore_overwrite: bool,
     pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
@@ -372,6 +372,10 @@ fn email_sync_section<'a>(
         row![push_btn, refresh_btn]
             .spacing(8)
             .align_y(Alignment::Center),
+        checkbox(es.restore_overwrite)
+            .label(tr(lang, Key::OverwriteConflicts))
+            .text_shaping(text::Shaping::Advanced)
+            .on_toggle(Message::EmailRestoreOverwriteToggled),
     ]
     .spacing(9);
 
@@ -396,7 +400,7 @@ fn email_sync_section<'a>(
                 button(t(lang, Key::RestoreAndMerge).size(11))
                     .on_press(Message::EmailPullAndRestore {
                         uid: item.uid,
-                        overwrite: restore_overwrite,
+                        overwrite: es.restore_overwrite,
                     })
                     .padding(Padding::from([5, 10]))
                     .style(secondary_btn(tokens))

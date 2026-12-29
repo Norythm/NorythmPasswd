@@ -131,29 +131,43 @@ pub fn logins_view<'a>(
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
+    let mut search_bar_row = row![
+        icon(Icon::Search, 14.0, tokens.text_muted),
+        input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
+            .on_input(Message::SearchChanged)
+            .padding(Padding::from([8, 10]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if !search_query.is_empty() {
+        search_bar_row = search_bar_row.push(
+            button(t(lang, Key::Clear).size(11))
+                .on_press(Message::SearchChanged(String::new()))
+                .padding(Padding::from([7, 10]))
+                .style(ghost_btn(tokens)),
+        );
+    }
+
+    search_bar_row = search_bar_row.push(
+        button(
+            row![
+                icon(Icon::Plus, 14.0, tokens.accent_text),
+                t(lang, Key::AddLogin).size(12),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::StartAddEntry)
+        .padding(Padding::from([8, 14]))
+        .style(primary_btn(tokens)),
+    );
+
     let toolbar = column![
-        row![
-            icon(Icon::Search, 14.0, tokens.text_muted),
-            input(tr(lang, Key::SearchPlaceholder), search_query, lang)
-                .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
-                .on_input(Message::SearchChanged)
-                .padding(Padding::from([8, 10]))
-                .style(input_style(tokens))
-                .width(Length::Fill),
-            button(
-                row![
-                    icon(Icon::Plus, 14.0, tokens.accent_text),
-                    t(lang, Key::AddLogin).size(12),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::StartAddEntry)
-            .padding(Padding::from([8, 14]))
-            .style(primary_btn(tokens)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        search_bar_row,
         row![
             section_picker,
             space::horizontal(),
@@ -174,6 +188,17 @@ pub fn logins_view<'a>(
                 .align_y(Alignment::Center),
             )
             .on_press(Message::ToggleCategoryManager)
+            .padding(Padding::from([7, 10]))
+            .style(secondary_btn(tokens)),
+            button(
+                row![
+                    icon(Icon::Upload, 13.0, tokens.text_muted),
+                    t(lang, Key::ImportCsv).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::PickCsvImport)
             .padding(Padding::from([7, 10]))
             .style(secondary_btn(tokens)),
             button(
@@ -208,6 +233,8 @@ pub fn logins_view<'a>(
                 || name.to_lowercase().contains(&q)
                 || entry.email.to_lowercase().contains(&q)
                 || entry.username.to_lowercase().contains(&q)
+                || entry.phone.to_lowercase().contains(&q)
+                || entry.notes.to_lowercase().contains(&q)
                 || entry_sec.to_lowercase().contains(&q);
             matches_sec && matches_q
         })
@@ -1722,6 +1749,7 @@ fn editor_panel<'a>(
 pub fn totp_view<'a>(
     payload: &'a VaultPayload,
     sub_tab: TotpSubTab,
+    search_query: &'a str,
     now_unix: u64,
     backup_codes_service: &'a str,
     backup_codes_input: &'a str,
@@ -1731,14 +1759,32 @@ pub fn totp_view<'a>(
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let q = search_query.trim().to_lowercase();
     let mut totp_entries: Vec<(&String, &VaultEntry)> = payload
         .vault
         .iter()
-        .filter(|(_, e)| !e.totp_secret.trim().is_empty())
+        .filter(|(name, e)| {
+            !e.totp_secret.trim().is_empty()
+                && (q.is_empty()
+                    || name.to_lowercase().contains(&q)
+                    || e.email.to_lowercase().contains(&q)
+                    || e.username.to_lowercase().contains(&q))
+        })
         .collect();
     totp_entries.sort_by_key(|(k, _)| k.to_lowercase());
 
-    let all_groups = payload.all_backup_code_groups();
+    let all_groups: Vec<(String, Vec<String>, Option<String>)> = payload
+        .all_backup_code_groups()
+        .into_iter()
+        .filter(|(group_key, _, matched)| {
+            q.is_empty()
+                || group_key.to_lowercase().contains(&q)
+                || matched
+                    .as_deref()
+                    .map(|m| m.to_lowercase().contains(&q))
+                    .unwrap_or(false)
+        })
+        .collect();
 
     let live_btn = button(
         row![
@@ -1784,6 +1830,25 @@ pub fn totp_view<'a>(
         ghost_btn(tokens)
     });
 
+    let mut totp_search_row = row![
+        icon(Icon::Search, 13.0, tokens.text_muted),
+        input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .on_input(Message::TotpSearchChanged)
+            .padding(Padding::from([7, 10]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if !search_query.is_empty() {
+        totp_search_row = totp_search_row.push(
+            button(t(lang, Key::Clear).size(11))
+                .on_press(Message::TotpSearchChanged(String::new()))
+                .padding(Padding::from([6, 9]))
+                .style(ghost_btn(tokens)),
+        );
+    }
+
     let mut content = column![
         row![
             live_btn,
@@ -1803,6 +1868,7 @@ pub fn totp_view<'a>(
         ]
         .spacing(6)
         .align_y(Alignment::Center),
+        totp_search_row,
     ]
     .spacing(12);
 

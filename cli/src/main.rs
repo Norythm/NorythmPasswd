@@ -10,6 +10,7 @@ use colored::*;
 use masterpasswd_core::audit;
 use masterpasswd_core::backup::{self, BackupScope};
 use masterpasswd_core::crypto::{self, Argon2Params, SALT_LEN};
+use masterpasswd_core::csv_import;
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::totp;
@@ -17,6 +18,7 @@ use masterpasswd_core::vault::{
     self, load_vault_with_password, save_vault, LoadedVault, VaultEntry, VaultPayload, Wallet,
     WalletField,
 };
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 static PASSWORD_FROM_STDIN: AtomicBool = AtomicBool::new(false);
@@ -620,40 +622,32 @@ fn format_md_vault(payload: &VaultPayload) -> String {
     out
 }
 
-fn format_csv_vault(payload: &VaultPayload) -> String {
-    let mut out = String::from("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n");
-    for (name, item) in &payload.vault {
-        let folder = if item.section.is_empty() { "Uncategorized" } else { &item.section };
-        let fav = if item.starred { "1" } else { "0" };
-        let mut notes_parts = Vec::new();
-        if !item.phone.is_empty() {
-            notes_parts.push(format!("Phone: {}", item.phone));
+fn update_config_vault_path(cfg_path: &Path, new_vault_path: Option<&str>) -> Result<(), String> {
+    let mut obj = std::fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok())
+        .unwrap_or_default();
+
+    match new_vault_path {
+        Some(p) => {
+            obj.insert(
+                "vault_path".to_string(),
+                serde_json::Value::String(p.to_string()),
+            );
         }
-        if !item.notes.is_empty() {
-            notes_parts.push(item.notes.clone());
+        None => {
+            obj.remove("vault_path");
         }
-        for cf in &item.custom_fields {
-            notes_parts.push(format!("{}: {}", cf.key, cf.value));
-        }
-        if let Some(codes) = payload.backups.get(name) {
-            if !codes.is_empty() {
-                notes_parts.push("=== 2FA BACKUP CODES ===".to_string());
-                notes_parts.extend(codes.clone());
-            }
-        }
-        let notes_escaped = notes_parts.join("\n").replace('"', "\"\"");
-        out.push_str(&format!(
-            "\"{}\",{},login,\"{}\",\"{}\",\"\",0,\"\",\"{}\",\"{}\",\"{}\"\n",
-            folder,
-            fav,
-            name.replace('"', "\"\""),
-            notes_escaped,
-            item.email.replace('"', "\"\""),
-            item.password.replace('"', "\"\""),
-            item.totp_secret.replace('"', "\"\"")
-        ));
     }
-    out
+
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(obj))
+        .map_err(|e| e.to_string())?;
+    vault::write_file_atomic_private_sync(cfg_path, serialized.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
+fn format_csv_vault(payload: &VaultPayload) -> String {
+    csv_import::export_logins_bitwarden_csv(payload)
 }
 
 fn generate_random_password(len: usize) -> String {
@@ -856,44 +850,36 @@ async fn save_vault_and_sync(
 
 fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs: u64) {
     let mut copied = false;
+    let secret_hash = hex::encode(Sha256::digest(secret.as_bytes()));
 
-    if std::env::var("WAYLAND_DISPLAY").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("wl-copy")
-            .arg("-n")
-            .arg("--sensitive")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(secret.as_bytes());
-            }
-            if child.wait().map(|s| s.success()).unwrap_or(false) {
-                copied = true;
-                let _ = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(format!("sleep {} && wl-copy -c", timeout_secs))
-                    .stdin(std::process::Stdio::null())
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var("WAYLAND_DISPLAY").is_ok() {
+            let mut wl_ok = false;
+            for args in [vec!["-n", "--sensitive"], vec!["-n"]] {
+                if let Ok(mut child) = std::process::Command::new("wl-copy")
+                    .args(&args)
+                    .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
-                    .spawn();
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(secret.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        wl_ok = true;
+                        break;
+                    }
+                }
             }
-        }
-    }
-
-    if !copied && std::env::var("DISPLAY").is_ok() {
-        if let Ok(mut child) = std::process::Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(secret.as_bytes());
-            }
-            if child.wait().map(|s| s.success()).unwrap_or(false) {
+            if wl_ok {
                 copied = true;
+                let script = format!(
+                    "sleep {timeout_secs}; cur=$(wl-paste -n 2>/dev/null | sha256sum | cut -d' ' -f1); [ \"$cur\" = \"{secret_hash}\" ] && wl-copy -c"
+                );
                 let _ = std::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(format!("sleep {} && xclip -selection clipboard </dev/null", timeout_secs))
+                    .args(["-c", &script])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
@@ -901,10 +887,12 @@ fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs
             }
         }
 
-        if !copied {
-            if let Ok(mut child) = std::process::Command::new("xsel")
-                .args(["--clipboard", "--input"])
+        if !copied && std::env::var("DISPLAY").is_ok() {
+            if let Ok(mut child) = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard"])
                 .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
             {
                 if let Some(mut stdin) = child.stdin.take() {
@@ -912,13 +900,41 @@ fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs
                 }
                 if child.wait().map(|s| s.success()).unwrap_or(false) {
                     copied = true;
+                    let script = format!(
+                        "sleep {timeout_secs}; cur=$(xclip -o -selection clipboard 2>/dev/null | sha256sum | cut -d' ' -f1); [ \"$cur\" = \"{secret_hash}\" ] && xclip -selection clipboard </dev/null"
+                    );
                     let _ = std::process::Command::new("sh")
-                        .arg("-c")
-                        .arg(format!("sleep {} && xsel --clipboard --clear", timeout_secs))
+                        .args(["-c", &script])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn();
+                }
+            }
+
+            if !copied {
+                if let Ok(mut child) = std::process::Command::new("xsel")
+                    .args(["--clipboard", "--input"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(secret.as_bytes());
+                    }
+                    if child.wait().map(|s| s.success()).unwrap_or(false) {
+                        copied = true;
+                        let script = format!(
+                            "sleep {timeout_secs}; cur=$(xsel --clipboard --output 2>/dev/null | sha256sum | cut -d' ' -f1); [ \"$cur\" = \"{secret_hash}\" ] && xsel --clipboard --clear"
+                        );
+                        let _ = std::process::Command::new("sh")
+                            .args(["-c", &script])
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn();
+                    }
                 }
             }
         }
@@ -931,10 +947,17 @@ fn copy_to_clipboard_with_timeout(secret: &str, service_name: &str, timeout_secs
                 #[cfg(target_os = "windows")]
                 {
                     use std::os::windows::process::CommandExt;
+                    let ps = format!(
+                        "Start-Sleep -Seconds {timeout_secs}; $c = Get-Clipboard -Raw; if ($null -ne $c) {{ $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($c))).Replace('-','').ToLower(); if ($h -eq '{secret_hash}') {{ Set-Clipboard -Value '' }} }}"
+                    );
                     let _ = std::process::Command::new("powershell")
-                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Start-Sleep -Seconds {}; Set-Clipboard -Value ''", timeout_secs)])
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                         .creation_flags(0x08000000)
                         .spawn();
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = &secret_hash;
                 }
             }
         }
@@ -977,7 +1000,10 @@ async fn main() {
             let cfg_path = get_config_path();
             if reset {
                 if cfg_path.exists() {
-                    let _ = std::fs::remove_file(&cfg_path);
+                    if let Err(e) = update_config_vault_path(&cfg_path, None) {
+                        eprintln!("{}: Failed to update configuration: {}", "Error".red().bold(), e);
+                        std::process::exit(1);
+                    }
                 }
                 println!("{} Reset runtime vault path to default.", "✔".green().bold());
                 let (default_v, default_s) = resolve_vault_paths(None);
@@ -990,7 +1016,7 @@ async fn main() {
                 let abs = resolve_destination_path(&np);
                 let salt_target = abs.with_extension("salt");
                 if let Some(parent) = abs.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    let _ = vault::ensure_private_dir_sync(parent);
                 }
 
                 if !abs.exists() && vault_path.exists() {
@@ -1001,15 +1027,9 @@ async fn main() {
                     println!("{} Migrated existing vault data to new location!", "✔".green().bold());
                 }
 
-                if let Some(parent) = cfg_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let cfg_json = serde_json::json!({
-                    "vault_path": abs.to_string_lossy().to_string()
-                });
-                if let Err(e) = std::fs::write(&cfg_path, cfg_json.to_string()) {
+                if let Err(e) = update_config_vault_path(&cfg_path, Some(&abs.to_string_lossy())) {
                     eprintln!("{}: Failed to save configuration: {}", "Error".red().bold(), e);
-                    return;
+                    std::process::exit(1);
                 }
                 println!("{} Runtime vault path updated to {}", "✔".green().bold(), abs.display().to_string().cyan());
                 println!("  Salt file: {}", salt_target.display().to_string().cyan());
@@ -1031,7 +1051,7 @@ async fn main() {
             };
             if !parent_dir.join(".git").exists() {
                 eprintln!("{}: Vault directory is not a Git repository.", "Error".red().bold());
-                return;
+                std::process::exit(1);
             }
             println!("{}", "Syncing vault with Git repository...".cyan());
             let pull = std::process::Command::new("git")
@@ -1065,9 +1085,11 @@ async fn main() {
                 }
                 Ok(out) => {
                     eprintln!("{}: Git push failed: {}", "Error".red().bold(), String::from_utf8_lossy(&out.stderr).trim());
+                    std::process::exit(1);
                 }
                 Err(e) => {
                     eprintln!("{}: Failed to run git: {}", "Error".red().bold(), e);
+                    std::process::exit(1);
                 }
             }
         }
@@ -1092,6 +1114,7 @@ async fn main() {
                     let matches_q = q.is_empty()
                         || name.to_lowercase().contains(&q)
                         || entry.email.to_lowercase().contains(&q)
+                        || entry.username.to_lowercase().contains(&q)
                         || entry.section.to_lowercase().contains(&q);
                     let matches_sec =
                         sec_filter.is_empty() || entry.section.to_lowercase() == sec_filter;
@@ -1132,10 +1155,12 @@ async fn main() {
                 }
 
                 let star = if entry.starred { "⭐ " } else { "   " };
-                let email_str = if entry.email.is_empty() {
-                    "-".dimmed()
-                } else {
+                let email_str = if !entry.email.is_empty() {
                     entry.email.as_str().normal()
+                } else if !entry.username.is_empty() {
+                    entry.username.as_str().normal()
+                } else {
+                    "-".dimmed()
                 };
 
                 println!(
@@ -1175,6 +1200,9 @@ async fn main() {
             let payload = loaded.payload;
 
             let mut sec_counts: HashMap<String, usize> = HashMap::new();
+            for cat in payload.all_categories() {
+                sec_counts.entry(cat).or_insert(0);
+            }
             for entry in payload.vault.values() {
                 let s = if entry.section.trim().is_empty() {
                     "Uncategorized".to_string()
@@ -1227,7 +1255,10 @@ async fn main() {
                 println!("{}: {}", "Section".dimmed(), entry.section);
             }
             if !entry.email.is_empty() {
-                println!("{}: {}", "Username/Email".bold(), entry.email.green());
+                println!("{}: {}", "Email".bold(), entry.email.green());
+            }
+            if !entry.username.is_empty() {
+                println!("{}: {}", "Username".bold(), entry.username.green());
             }
 
             let live_totp = if !entry.totp_secret.is_empty() {
@@ -1238,13 +1269,36 @@ async fn main() {
 
             if let Some((ref code, ttl)) = live_totp {
                 println!("{}: {} (valid for {}s)", "🔑 Live 2FA Code".bold().green(), code.bold(), ttl);
+                if show {
+                    println!("{}: {}", "🔑 2FA / TOTP Secret".bold().yellow(), entry.totp_secret);
+                }
             } else if !entry.totp_secret.is_empty() {
-                println!("{}: {}", "🔑 2FA / TOTP Secret".bold().yellow(), entry.totp_secret);
+                if show {
+                    println!("{}: {}", "🔑 2FA / TOTP Secret".bold().yellow(), entry.totp_secret);
+                } else {
+                    println!(
+                        "{}: {}",
+                        "🔑 2FA / TOTP Secret".bold().yellow(),
+                        "•••••••• (invalid secret; use --show)".dimmed()
+                    );
+                }
             }
 
-            if let Some(codes) = payload.backups.get(name) {
-                if !codes.is_empty() {
-                    println!("{}: {}", "🛡️ 2FA Backup Codes".bold().magenta(), codes.join(", "));
+            let entry_backup_codes = payload.get_backup_codes_for(name);
+            if !entry_backup_codes.is_empty() {
+                if codes || show {
+                    println!(
+                        "{}: {}",
+                        "🛡️ 2FA Backup Codes".bold().magenta(),
+                        entry_backup_codes.join(", ")
+                    );
+                } else {
+                    println!(
+                        "{}: {} stored {}",
+                        "🛡️ 2FA Backup Codes".bold().magenta(),
+                        entry_backup_codes.len(),
+                        "(use --codes to view/copy)".dimmed()
+                    );
                 }
             }
             if !entry.phone.is_empty() {
@@ -1263,21 +1317,29 @@ async fn main() {
             if show {
                 println!("{}: {}", "Password".bold().yellow(), entry.password.bold());
             } else if email {
-                copy_to_clipboard_with_timeout(&entry.email, &format!("{} (email)", name), 20);
+                let target = if !entry.email.is_empty() {
+                    entry.email.as_str()
+                } else {
+                    entry.username.as_str()
+                };
+                copy_to_clipboard_with_timeout(target, &format!("{} (email)", name), 20);
             } else if totp {
                 if let Some((ref code, _)) = live_totp {
                     copy_to_clipboard_with_timeout(code, &format!("{} (2FA code)", name), 20);
                 } else {
-                    eprintln!("{}", "No 2FA secret configured for this account.".red());
+                    eprintln!("{}", "No valid 2FA secret configured for this account.".red());
+                    std::process::exit(1);
                 }
             } else if codes {
-                let backup_match = payload.backups.iter().find(|(k, _)| k.eq_ignore_ascii_case(name) || normalize_service_name(k) == normalize_service_name(name));
-                if let Some((b_name, b_codes)) = backup_match {
-                    if let Some(first_code) = b_codes.first() {
-                        copy_to_clipboard_with_timeout(first_code, &format!("{} (Backup Code #1)", b_name), 20);
-                    }
+                if let Some(first_code) = entry_backup_codes.first() {
+                    copy_to_clipboard_with_timeout(
+                        first_code,
+                        &format!("{} (Backup Code #1)", name),
+                        20,
+                    );
                 } else {
                     eprintln!("{}", "No 2FA backup codes found for this account.".red());
+                    std::process::exit(1);
                 }
             } else {
                 copy_to_clipboard_with_timeout(&entry.password, name, 20);
@@ -1306,7 +1368,7 @@ async fn main() {
 
             if entry.totp_secret.is_empty() {
                 eprintln!("{}: No 2FA secret configured for '{}'.", "Error".red().bold(), name);
-                return;
+                std::process::exit(1);
             }
 
             if let Some((code, ttl)) = generate_totp_code(&entry.totp_secret) {
@@ -1314,11 +1376,12 @@ async fn main() {
                 copy_to_clipboard_with_timeout(&code, &format!("{} (2FA)", name), 20);
             } else {
                 eprintln!("{}: Failed to generate 2FA code from secret.", "Error".red().bold());
+                std::process::exit(1);
             }
             println!();
         }
 
-        Commands::Codes { service, copy: _, add, rm } => {
+        Commands::Codes { service, copy, add, rm } => {
             let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -1336,7 +1399,7 @@ async fn main() {
                 };
                 if svc.trim().is_empty() {
                     eprintln!("{}: Service name cannot be empty.", "Error".red().bold());
-                    return;
+                    std::process::exit(1);
                 }
                 println!("{}", "Enter backup codes (comma-separated, space-separated, or file path):".cyan());
                 let input = prompt_line("Codes: ");
@@ -1388,13 +1451,13 @@ async fn main() {
 
                 if new_codes.is_empty() {
                     eprintln!("{}: No valid codes found.", "Error".red().bold());
-                    return;
+                    std::process::exit(1);
                 }
                 let count = new_codes.len();
                 loaded.payload.backups.insert(svc.clone(), new_codes);
                 if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                     eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
-                    return;
+                    std::process::exit(1);
                 }
                 println!("{} Saved {} backup codes for '{}'!", "✔".green().bold(), count.to_string().cyan(), svc.bold());
                 return;
@@ -1408,30 +1471,39 @@ async fn main() {
                 if loaded.payload.backups.remove(&svc).is_some() {
                     if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                         eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
-                        return;
+                        std::process::exit(1);
                     }
                     println!("{} Removed backup codes for '{}'.", "✔".green().bold(), svc.bold());
                 } else {
                     eprintln!("{}: No backup codes found for '{}'.", "Error".red().bold(), svc);
+                    std::process::exit(1);
                 }
                 return;
             }
 
             let payload = &loaded.payload;
+            let all_groups = payload.all_backup_code_groups();
 
             if let Some(svc) = service_input {
                 let norm = normalize_service_name(&svc);
-                let exact = payload.backups.iter().find(|(k, _)| k.eq_ignore_ascii_case(&svc) || normalize_service_name(k) == norm);
+                let exact = all_groups.iter().find(|(k, _, matched)| {
+                    k.eq_ignore_ascii_case(&svc)
+                        || normalize_service_name(k) == norm
+                        || matched
+                            .as_deref()
+                            .map(|m| m.eq_ignore_ascii_case(&svc) || normalize_service_name(m) == norm)
+                            .unwrap_or(false)
+                });
                 let (name, codes) = match exact {
-                    Some(pair) => pair,
+                    Some((k, c, _)) => (k, c),
                     None => {
-                        let matches: Vec<(&String, &Vec<String>)> = payload
-                            .backups
+                        let matches: Vec<(&String, &Vec<String>)> = all_groups
                             .iter()
-                            .filter(|(k, _)| {
+                            .filter(|(k, _, _)| {
                                 let k_norm = normalize_service_name(k);
                                 k.to_lowercase().contains(&svc.to_lowercase()) || k_norm.contains(&norm)
                             })
+                            .map(|(k, c, _)| (k, c))
                             .collect();
 
                         if matches.is_empty() {
@@ -1458,33 +1530,33 @@ async fn main() {
                 }
                 println!();
 
-                if let Some(first_code) = codes.first() {
-                    copy_to_clipboard_with_timeout(first_code, &format!("{} (Backup Code #1)", name), 20);
+                if copy {
+                    if let Some(first_code) = codes.first() {
+                        copy_to_clipboard_with_timeout(first_code, &format!("{} (Backup Code #1)", name), 20);
+                    }
                 }
                 return;
             }
 
-            if payload.backups.is_empty() {
+            if all_groups.is_empty() {
                 println!("{}", "No backup codes currently stored in the vault.".yellow());
                 println!("Run {} to add backup codes.", "np codes <service> --add".cyan());
                 return;
             }
 
-            let mut sorted: Vec<(&String, &Vec<String>)> = payload.backups.iter().collect();
-            sorted.sort_by_key(|a| a.0.to_lowercase());
-
-            let total_codes: usize = sorted.iter().map(|(_, c)| c.len()).sum();
+            let total_codes: usize = all_groups.iter().map(|(_, c, _)| c.len()).sum();
 
             println!(
                 "\n{} (Found {} services with {} total codes in {})\n",
                 "🛡️  2FA BACKUP RECOVERY CODES".bold().underline(),
-                sorted.len().to_string().cyan(),
+                all_groups.len().to_string().cyan(),
                 total_codes.to_string().green().bold(),
                 vault_path.display()
             );
 
-            for (name, codes) in sorted {
-                let linked_account = if let Some(acc) = payload.vault.get(name) {
+            for (name, codes, matched) in &all_groups {
+                let acc_key = matched.as_deref().unwrap_or(name.as_str());
+                let linked_account = if let Some(acc) = payload.vault.get(acc_key) {
                     if !acc.email.is_empty() {
                         format!(" [{}]", acc.email.dimmed())
                     } else {
@@ -1502,7 +1574,7 @@ async fn main() {
                 );
             }
 
-            println!("\n💡 Tip: Run {} to view or copy codes for a service.", "np codes <service>".green());
+            println!("\n💡 Tip: Run {} to view codes or {} to copy #1.", "np codes <service>".green(), "np codes <service> --copy".green());
             println!("💡 Tip: Run {} to add new emergency codes.\n", "np codes <service> --add".green());
         }
 
@@ -1523,23 +1595,24 @@ async fn main() {
                     let n = prompt_line("Service Name: ");
                     if n.is_empty() {
                         eprintln!("{}", "Service name cannot be empty.".red());
-                        return;
+                        std::process::exit(1);
                     }
                     n
                 }
             };
 
-            if payload.vault.contains_key(&name) {
+            if payload.vault.keys().any(|k| k.eq_ignore_ascii_case(&name)) {
                 eprintln!(
-                    "{} Service '{}' already exists. Use 'mp edit' instead.",
+                    "{} Service '{}' already exists. Use 'np edit' instead.",
                     "Error:".red().bold(),
                     name
                 );
-                return;
+                std::process::exit(1);
             }
 
-            let email = prompt_line("Username / Email: ");
-            let pass_input = prompt_line("Password (press [Enter] to auto-generate): ");
+            let email = prompt_line("Email [optional]: ");
+            let username = prompt_line("Username [optional]: ");
+            let pass_input = prompt_password("Password (press [Enter] to auto-generate): ");
             let password = if pass_input.is_empty() {
                 let generated = generate_random_password(20);
                 println!("Auto-generated password: {}", generated.bold().green());
@@ -1549,6 +1622,9 @@ async fn main() {
             };
 
             let mut sec_counts: HashMap<String, usize> = HashMap::new();
+            for cat in payload.all_categories() {
+                sec_counts.entry(cat).or_insert(0);
+            }
             for entry in payload.vault.values() {
                 let s = if entry.section.trim().is_empty() {
                     "Uncategorized".to_string()
@@ -1573,28 +1649,36 @@ async fn main() {
                 "Select section [1-{}] or type new name (Enter = Uncategorized): ",
                 sorted_secs.len()
             ));
-            let section = if sec_choice.is_empty() {
-                "Uncategorized".to_string()
+            let section = if sec_choice.is_empty() || sec_choice.eq_ignore_ascii_case("uncategorized") {
+                String::new()
             } else if let Ok(num) = sec_choice.parse::<usize>() {
                 if num > 0 && num <= sorted_secs.len() {
-                    sorted_secs[num - 1].0.clone()
+                    let chosen = sorted_secs[num - 1].0.clone();
+                    if chosen.eq_ignore_ascii_case("uncategorized") {
+                        String::new()
+                    } else {
+                        chosen
+                    }
                 } else {
                     sec_choice
                 }
             } else {
                 sec_choice
             };
-            let totp_secret = prompt_line("2FA / TOTP Secret [optional]: ");
+            if !section.is_empty() {
+                payload.add_category(&section);
+            }
+            let totp_secret = prompt_password("2FA / TOTP Secret [optional]: ");
             let phone = prompt_line("Phone [optional]: ");
             let notes = prompt_line("Notes [optional]: ");
             let star_ans = prompt_line("Star / Favorite? (y/N): ");
             let starred = star_ans.eq_ignore_ascii_case("y") || star_ans.eq_ignore_ascii_case("yes");
 
-            let now = chrono_lite_timestamp();
+            let now = audit::Utc::now().to_rfc3339();
 
             let entry = VaultEntry {
                 email,
-                username: String::new(),
+                username,
                 password,
                 phone,
                 notes,
@@ -1610,7 +1694,7 @@ async fn main() {
             payload.vault.insert(name.clone(), entry);
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
-                return;
+                std::process::exit(1);
             }
 
             println!(
@@ -1639,43 +1723,55 @@ async fn main() {
                 Some((k, _)) => k.clone(),
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_query);
-                    return;
+                    std::process::exit(1);
                 }
             };
 
-            let entry = loaded.payload.vault.get_mut(&target_name).unwrap();
+            let mut added_category = None;
+            {
+                let entry = loaded.payload.vault.get_mut(&target_name).unwrap();
 
-            println!("Editing '{}' (press [Enter] to keep current value):", target_name.cyan().bold());
-            let new_email = prompt_line(&format!("Username/Email [{}]: ", entry.email));
-            if !new_email.is_empty() {
-                entry.email = new_email;
+                println!("Editing '{}' (press [Enter] to keep current value):", target_name.cyan().bold());
+                let new_email = prompt_line(&format!("Email [{}]: ", entry.email));
+                if !new_email.is_empty() {
+                    entry.email = new_email;
+                }
+
+                let new_username = prompt_line(&format!("Username [{}]: ", entry.username));
+                if !new_username.is_empty() {
+                    entry.username = new_username;
+                }
+
+                let new_pass = prompt_password("Password [leave blank to keep]: ");
+                if !new_pass.is_empty() {
+                    entry.password = new_pass;
+                }
+
+                let new_sec = prompt_line(&format!("Section [{}]: ", entry.section));
+                if !new_sec.is_empty() {
+                    entry.section = new_sec.clone();
+                    added_category = Some(new_sec);
+                }
+
+                let new_totp = prompt_password("2FA / TOTP Secret [leave blank to keep]: ");
+                if !new_totp.is_empty() {
+                    entry.totp_secret = new_totp;
+                }
+
+                let new_notes = prompt_line(&format!("Notes [{}]: ", entry.notes));
+                if !new_notes.is_empty() {
+                    entry.notes = new_notes;
+                }
+
+                entry.last_modified = audit::Utc::now().to_rfc3339();
             }
-
-            let new_pass = prompt_line("Password [leave blank to keep]: ");
-            if !new_pass.is_empty() {
-                entry.password = new_pass;
+            if let Some(cat) = added_category {
+                loaded.payload.add_category(&cat);
             }
-
-            let new_sec = prompt_line(&format!("Section [{}]: ", entry.section));
-            if !new_sec.is_empty() {
-                entry.section = new_sec;
-            }
-
-            let new_totp = prompt_line(&format!("2FA / TOTP Secret [{}]: ", entry.totp_secret));
-            if !new_totp.is_empty() {
-                entry.totp_secret = new_totp;
-            }
-
-            let new_notes = prompt_line(&format!("Notes [{}]: ", entry.notes));
-            if !new_notes.is_empty() {
-                entry.notes = new_notes;
-            }
-
-            entry.last_modified = chrono_lite_timestamp();
 
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
-                return;
+                std::process::exit(1);
             }
 
             println!("{} Account '{}' updated!", "✔".green().bold(), target_name.cyan());
@@ -1695,7 +1791,7 @@ async fn main() {
                 Some((k, _)) => k.clone(),
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_query);
-                    return;
+                    std::process::exit(1);
                 }
             };
 
@@ -1713,7 +1809,7 @@ async fn main() {
             loaded.payload.vault.remove(&target_name);
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
-                return;
+                std::process::exit(1);
             }
 
             println!("{} Account '{}' deleted.", "✔".green().bold(), target_name.cyan());
@@ -1754,13 +1850,13 @@ async fn main() {
                 Ok(b) => b,
                 Err(e) => {
                     eprintln!("{}: Failed to encrypt vault: {}", "Error".red().bold(), e);
-                    return;
+                    std::process::exit(1);
                 }
             };
             let salt_hex = hex::encode(loaded.salt);
             if let Err(e) = create_vault_archive(&enc_file, &salt_hex, &enc_bytes) {
                 eprintln!("{}: Failed to write encrypted backup: {}", "Error".red().bold(), e);
-                return;
+                std::process::exit(1);
             }
 
             println!("\n{} Encrypted backup created successfully!", "✔".green().bold());
@@ -1772,14 +1868,14 @@ async fn main() {
             let abs_file = resolve_destination_path(&file);
             if !abs_file.exists() {
                 eprintln!("{}: File '{}' not found.", "Error".red().bold(), abs_file.display());
-                return;
+                std::process::exit(1);
             }
 
             let file_bytes = match std::fs::read(&abs_file) {
                 Ok(b) => b,
                 Err(e) => {
                     eprintln!("{}: Failed to read file: {}", "Error".red().bold(), e);
-                    return;
+                    std::process::exit(1);
                 }
             };
 
@@ -1798,7 +1894,7 @@ async fn main() {
                         } else {
                             pass.zeroize();
                             eprintln!("{}: Invalid salt in backup archive.", "Error".red().bold());
-                            return;
+                            std::process::exit(1);
                         };
                         match dec_res {
                             Ok(plain) => {
@@ -1807,19 +1903,19 @@ async fn main() {
                                     imported_payload = Some(p);
                                 } else {
                                     eprintln!("{}: Failed to parse decrypted payload as JSON.", "Error".red().bold());
-                                    return;
+                                    std::process::exit(1);
                                 }
                             }
                             Err(_) => {
                                 pass.zeroize();
                                 eprintln!("{}: Incorrect master password for backup file.", "Error".red().bold());
-                                return;
+                                std::process::exit(1);
                             }
                         }
                     }
                     Err(e) => {
                         eprintln!("{}: Failed to read zip archive: {}", "Error".red().bold(), e);
-                        return;
+                        std::process::exit(1);
                     }
                 }
             } else if crypto::is_v3_vault(&file_bytes) {
@@ -1832,13 +1928,13 @@ async fn main() {
                             imported_payload = Some(p);
                         } else {
                             eprintln!("{}: Failed to parse decrypted payload as JSON.", "Error".red().bold());
-                            return;
+                            std::process::exit(1);
                         }
                     }
                     Err(_) => {
                         pass.zeroize();
                         eprintln!("{}: Incorrect master password for backup file.", "Error".red().bold());
-                        return;
+                        std::process::exit(1);
                     }
                 }
             } else if file_bytes.len() >= 20 && &file_bytes[..4] == b"MVE1" {
@@ -1853,13 +1949,13 @@ async fn main() {
                             imported_payload = Some(p);
                         } else {
                             eprintln!("{}: Failed to parse decrypted payload as JSON.", "Error".red().bold());
-                            return;
+                            std::process::exit(1);
                         }
                     }
                     Err(_) => {
                         pass.zeroize();
                         eprintln!("{}: Incorrect master password for backup file.", "Error".red().bold());
-                        return;
+                        std::process::exit(1);
                     }
                 }
             } else if abs_file.extension().and_then(|x| x.to_str()) == Some("enc") && abs_file.with_extension("salt").exists() {
@@ -1877,7 +1973,7 @@ async fn main() {
                         Err(_) => {
                             pass.zeroize();
                             eprintln!("{}: Incorrect master password for backup file.", "Error".red().bold());
-                            return;
+                            std::process::exit(1);
                         }
                     }
                 }
@@ -1907,34 +2003,16 @@ async fn main() {
                         }
                         imported_payload = Some(p);
                     }
-                } else if content.starts_with("folder,") || content.contains(",favorite,type,") {
+                } else if let Ok(entries) = csv_import::parse_logins_csv(content) {
                     let mut p = VaultPayload::default();
-                    let lines: Vec<&str> = content.lines().collect();
-                    for line in lines.iter().skip(1) {
-                        let cols: Vec<&str> = line.split(',').collect();
-                        if cols.len() >= 10 {
-                            let folder = cols[0].trim_matches('"');
-                            let name = cols[3].trim_matches('"');
-                            let username = cols[8].trim_matches('"');
-                            let password = cols[9].trim_matches('"');
-                            let totp = if cols.len() >= 11 { cols[10].trim_matches('"') } else { "" };
-                            if !name.is_empty() {
-                                let mut entry = VaultEntry::default();
-                                entry.email = username.to_string();
-                                entry.password = password.to_string();
-                                entry.section = folder.to_string();
-                                entry.totp_secret = totp.to_string();
-                                p.vault.insert(name.to_string(), entry);
-                            }
-                        }
-                    }
+                    csv_import::merge_csv_logins(&mut p, entries, true);
                     imported_payload = Some(p);
                 }
             }
 
             let Some(mut new_data) = imported_payload else {
                 eprintln!("{}: Unsupported or unrecognizable file format for '{}'.", "Error".red().bold(), abs_file.display());
-                return;
+                std::process::exit(1);
             };
 
             let mut loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
@@ -1947,6 +2025,9 @@ async fn main() {
 
             let mut count = 0;
             for (k, v) in new_data.vault.drain() {
+                if !v.section.trim().is_empty() {
+                    loaded.payload.add_category(&v.section);
+                }
                 loaded.payload.vault.insert(k, v);
                 count += 1;
             }
@@ -1956,7 +2037,7 @@ async fn main() {
 
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save imported vault".red().bold(), e);
-                return;
+                std::process::exit(1);
             }
 
             println!(
@@ -1968,11 +2049,11 @@ async fn main() {
 
         Commands::Export { md, txt, csv, json, vault } => {
             if md.is_none() && txt.is_none() && csv.is_none() && json.is_none() && vault.is_none() {
-                println!(
+                eprintln!(
                     "{}",
                     "Please specify at least one export format: --vault, --json, --txt, --csv, or --md".yellow()
                 );
-                return;
+                std::process::exit(1);
             }
 
             let loaded = match get_unlocked_vault(&vault_path, &salt_path).await {
@@ -1999,19 +2080,19 @@ async fn main() {
                     Ok(b) => b,
                     Err(e) => {
                         eprintln!("{}: Failed to encrypt vault: {}", "Error".red().bold(), e);
-                        return;
+                        std::process::exit(1);
                     }
                 };
                 let salt_hex = hex::encode(loaded.salt);
 
                 if abs.extension().and_then(|x| x.to_str()) == Some("enc") {
-                    if let Err(e) = std::fs::write(&abs, &enc_bytes) {
+                    if let Err(e) = vault::write_file_atomic_private_sync(&abs, &enc_bytes) {
                         eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
-                        return;
+                        std::process::exit(1);
                     }
                 } else if let Err(e) = create_vault_archive(&abs, &salt_hex, &enc_bytes) {
                     eprintln!("{}: Failed to write {}: {}", "Error".red().bold(), abs.display(), e);
-                    return;
+                    std::process::exit(1);
                 }
                 println!("{} Exported Encrypted Vault to {}", "✔".green().bold(), abs.display().to_string().cyan());
             }
@@ -2369,7 +2450,7 @@ async fn main() {
                         let n = prompt_line("Wallet Name: ");
                         if n.is_empty() {
                             eprintln!("{}: Wallet name cannot be empty.", "Error".red().bold());
-                            return;
+                            std::process::exit(1);
                         }
                         n
                     }
@@ -2397,10 +2478,14 @@ async fn main() {
                     if f_name.is_empty() {
                         break;
                     }
-                    let f_val = prompt_line("Field Value: ");
                     let sec_ans = prompt_line("Mark as secret? (y/N): ");
                     let is_secret =
                         sec_ans.eq_ignore_ascii_case("y") || sec_ans.eq_ignore_ascii_case("yes");
+                    let f_val = if is_secret {
+                        prompt_password("Field Value (hidden): ")
+                    } else {
+                        prompt_line("Field Value: ")
+                    };
                     let mut wf = WalletField::default();
                     wf.name = f_name;
                     wf.value = f_val;
@@ -3053,15 +3138,6 @@ async fn main() {
     }
 }
 
-fn chrono_lite_timestamp() -> String {
-    use std::time::SystemTime;
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format!("{now}")
-}
-
 fn format_backup_timestamp(dt: audit::DateTime<audit::Utc>) -> String {
     dt.format("%Y-%m-%d_%H%M").to_string()
 }
@@ -3070,6 +3146,36 @@ fn format_backup_timestamp(dt: audit::DateTime<audit::Utc>) -> String {
 mod tests {
     use super::*;
     use masterpasswd_core::audit::TimeZone;
+
+    #[test]
+    fn update_config_vault_path_preserves_gui_settings_on_set_and_reset() {
+        let dir = std::env::temp_dir().join(format!("np-cli-cfg-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.json");
+        std::fs::write(
+            &cfg,
+            r#"{"lang":"ar","theme":"glassy","sidebar_width":200.0,"auto_check_updates":false}"#,
+        )
+        .unwrap();
+
+        update_config_vault_path(&cfg, Some("/custom/vault.enc")).expect("set path");
+        let after_set: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(after_set["vault_path"], "/custom/vault.enc");
+        assert_eq!(after_set["lang"], "ar");
+        assert_eq!(after_set["theme"], "glassy");
+        assert_eq!(after_set["auto_check_updates"], false);
+
+        update_config_vault_path(&cfg, None).expect("reset path");
+        let after_reset: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(after_reset.get("vault_path").is_none());
+        assert_eq!(after_reset["lang"], "ar");
+        assert_eq!(after_reset["theme"], "glassy");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn backup_timestamp_handles_late_february_and_leap_day() {

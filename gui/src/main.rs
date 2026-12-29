@@ -18,6 +18,7 @@ use iced::{mouse, Alignment, Color, Element, Length, Padding, Size, Subscription
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
+use masterpasswd_core::csv_import;
 use masterpasswd_core::email_sync::{self, EmailBackupInfo};
 use masterpasswd_core::license::{
     self, ActivationResult, ActiveDeviceSlot, LicenseStatus, ProFeature,
@@ -47,6 +48,7 @@ const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
 const MAX_PASSWORD_ATTEMPTS: u8 = 3;
 const MAX_DROPPED_TEXT_BYTES: u64 = 1_048_576;
+const MAX_CSV_IMPORT_BYTES: u64 = 8 * 1_048_576;
 const SIDEBAR_MIN_W: f32 = 58.0;
 const SIDEBAR_MAX_W: f32 = 230.0;
 const SIDEBAR_LABEL_THRESHOLD: f32 = 115.0;
@@ -486,6 +488,15 @@ pub enum Message {
 
     // Logins & Backup Codes
     SearchChanged(String),
+    TotpSearchChanged(String),
+    WalletsSearchChanged(String),
+    SafeSearchChanged(String),
+    PickCsvImport,
+    CsvImportPicked(Option<PathBuf>),
+    CsvImportLoaded {
+        session_id: u64,
+        result: Result<String, String>,
+    },
     SelectSection(SectionFilter),
     SelectService(String),
     OpenLoginFromAudit(String),
@@ -572,6 +583,7 @@ pub enum Message {
     RunRestoreBackup,
     RestoreCompleted {
         session_id: u64,
+        from_email: bool,
         result: Result<(VaultPayload, String, MergeStats), String>,
     },
 
@@ -584,6 +596,7 @@ pub enum Message {
     EmailAppPasswordChanged(String),
     EmailSaveInVaultToggled(bool),
     EmailBackupPasswordChanged(String),
+    EmailRestoreOverwriteToggled(bool),
     EmailPushBackup,
     EmailPushCompleted {
         session_id: u64,
@@ -685,6 +698,7 @@ impl Message {
                 | Message::LicenseDeactivationFinished(_)
                 | Message::PasswordChanged { .. }
                 | Message::BackupCodesFileLoaded { .. }
+                | Message::CsvImportLoaded { .. }
                 | Message::UpdateCheckFinished { .. }
                 | Message::UpdateInstallFinished(_)
         )
@@ -843,6 +857,9 @@ struct App {
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
+    totp_search_query: String,
+    wallets_search_query: String,
+    safe_search_query: String,
     selected_section: SectionFilter,
     selected_service: Option<String>,
     reveal_password: bool,
@@ -886,6 +903,7 @@ struct App {
     email_app_password: String,
     email_save_in_vault: bool,
     email_backup_password: String,
+    email_restore_overwrite: bool,
     email_sync_busy: bool,
     email_backups: Vec<EmailBackupInfo>,
     email_sync_error: Option<String>,
@@ -984,6 +1002,9 @@ impl App {
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
             search_query: String::new(),
+            totp_search_query: String::new(),
+            wallets_search_query: String::new(),
+            safe_search_query: String::new(),
             selected_section: SectionFilter::All,
             selected_service: None,
             reveal_password: false,
@@ -1024,6 +1045,7 @@ impl App {
             email_app_password: String::new(),
             email_save_in_vault: false,
             email_backup_password: String::new(),
+            email_restore_overwrite: false,
             email_sync_busy: false,
             email_backups: Vec::new(),
             email_sync_error: None,
@@ -1205,12 +1227,16 @@ impl App {
         self.email_app_password.zeroize();
         self.email_save_in_vault = false;
         self.email_backup_password.zeroize();
+        self.email_restore_overwrite = false;
         self.email_backups.clear();
         self.email_sync_error = None;
         self.email_sync_busy = false;
         self.backup_codes_input.zeroize();
         self.totp_codes_service.zeroize();
         self.search_query.zeroize();
+        self.totp_search_query.zeroize();
+        self.wallets_search_query.zeroize();
+        self.safe_search_query.zeroize();
         self.safe_notes_input.zeroize();
         self.last_exported_backups.clear();
         self.restore_file_input.clear();
@@ -1859,6 +1885,100 @@ impl App {
             Message::SearchChanged(q) => {
                 self.search_query = q;
                 Task::none()
+            }
+
+            Message::TotpSearchChanged(q) => {
+                self.totp_search_query = q;
+                Task::none()
+            }
+
+            Message::WalletsSearchChanged(q) => {
+                self.wallets_search_query = q;
+                Task::none()
+            }
+
+            Message::SafeSearchChanged(q) => {
+                self.safe_search_query = q;
+                Task::none()
+            }
+
+            Message::PickCsvImport => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Import Browser / Bitwarden CSV")
+                            .add_filter("CSV", &["csv"])
+                            .pick_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::CsvImportPicked,
+                )
+            }
+
+            Message::CsvImportPicked(None) => Task::none(),
+
+            Message::CsvImportPicked(Some(path)) => {
+                if !self.app_state.is_unlocked() {
+                    return Task::none();
+                }
+                let session_id = self.session_id;
+                Task::perform(
+                    async move {
+                        let meta = tokio::fs::metadata(&path)
+                            .await
+                            .map_err(|e| format!("Failed to read CSV: {e}"))?;
+                        if meta.len() > MAX_CSV_IMPORT_BYTES {
+                            return Err(format!(
+                                "CSV file too large ({} bytes; max 8 MB)",
+                                meta.len()
+                            ));
+                        }
+                        tokio::fs::read_to_string(&path)
+                            .await
+                            .map_err(|e| format!("Could not read CSV file: {e}"))
+                    },
+                    move |result| Message::CsvImportLoaded { session_id, result },
+                )
+            }
+
+            Message::CsvImportLoaded { session_id, result } => {
+                if !self.is_active_session(session_id) || self.vault_write_busy() {
+                    return Task::none();
+                }
+                let content = match result {
+                    Ok(c) => Zeroizing::new(c),
+                    Err(e) => {
+                        self.show_toast(e, true);
+                        return Task::none();
+                    }
+                };
+                let parsed = match csv_import::parse_logins_csv(&content) {
+                    Ok(entries) => entries,
+                    Err(e) => {
+                        self.show_toast(e, true);
+                        return Task::none();
+                    }
+                };
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let stats = csv_import::merge_csv_logins(&mut next_payload, parsed, false);
+                let msg = match self.lang {
+                    Lang::En => format!(
+                        "CSV imported: +{} added, {} skipped",
+                        stats.added, stats.skipped
+                    ),
+                    Lang::Ar => format!(
+                        "تم استيراد CSV: +{} جديد، تم تخطي {}",
+                        stats.added, stats.skipped
+                    ),
+                };
+                self.show_toast(msg, false);
+                self.persist_payload(next_payload)
             }
 
             Message::SelectSection(sec) => {
@@ -2651,11 +2771,19 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok((payload, scope, stats))
                     },
-                    move |result| Message::RestoreCompleted { session_id, result },
+                    move |result| Message::RestoreCompleted {
+                        session_id,
+                        from_email: false,
+                        result,
+                    },
                 )
             }
 
-            Message::RestoreCompleted { session_id, result } => {
+            Message::RestoreCompleted {
+                session_id,
+                from_email,
+                result,
+            } => {
                 if !self.is_active_session(session_id) {
                     return Task::none();
                 }
@@ -2663,6 +2791,9 @@ impl App {
                 self.email_sync_busy = false;
                 match result {
                     Ok((merged_payload, scope, stats)) => {
+                        if from_email {
+                            self.email_sync_error = None;
+                        }
                         self.app_state.set_vault(merged_payload.clone());
                         self.vault_snapshot = Some(merged_payload);
                         self.refresh_audit();
@@ -2678,6 +2809,9 @@ impl App {
                         self.show_toast(summary, false);
                     }
                     Err(e) => {
+                        if from_email {
+                            self.email_sync_error = Some(e.clone());
+                        }
                         self.show_toast(e, true);
                     }
                 }
@@ -2734,6 +2868,11 @@ impl App {
 
             Message::EmailBackupPasswordChanged(v) => {
                 self.email_backup_password = v;
+                Task::none()
+            }
+
+            Message::EmailRestoreOverwriteToggled(v) => {
+                self.email_restore_overwrite = v;
                 Task::none()
             }
 
@@ -2924,7 +3063,11 @@ impl App {
                             .map_err(|e| e.to_string())?;
                         Ok((payload, scope, stats))
                     },
-                    move |result| Message::RestoreCompleted { session_id, result },
+                    move |result| Message::RestoreCompleted {
+                        session_id,
+                        from_email: true,
+                        result,
+                    },
                 )
             }
 
@@ -3881,6 +4024,7 @@ impl App {
             app_password: &self.email_app_password,
             save_in_vault: self.email_save_in_vault,
             backup_password: &self.email_backup_password,
+            restore_overwrite: self.email_restore_overwrite,
             busy: self.email_sync_busy,
             list: &self.email_backups,
             error: self.email_sync_error.as_deref(),
@@ -4013,6 +4157,7 @@ impl App {
                     views::logins::totp_view(
                         payload,
                         self.totp_sub_tab,
+                        &self.totp_search_query,
                         self.now_unix,
                         &self.totp_codes_service,
                         &self.backup_codes_input,
@@ -4055,6 +4200,7 @@ impl App {
                 if let Some(ref payload) = self.vault_snapshot {
                     views::wallets::wallets_view(
                         payload,
+                        &self.wallets_search_query,
                         self.selected_wallet_id.as_deref(),
                         &self.revealed_wallet_fields,
                         &self.pw_vis.wallet_editor_fields,
@@ -4073,6 +4219,7 @@ impl App {
                 if let Some(ref payload) = self.vault_snapshot {
                     views::safe::safe_view(
                         payload,
+                        &self.safe_search_query,
                         &self.safe_notes_input,
                         self.pending_safe_delete_id.as_deref(),
                         self.is_pro_enabled(ProFeature::DigitalSafe),

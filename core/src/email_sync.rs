@@ -8,7 +8,14 @@ use std::sync::Arc;
 #[cfg(feature = "email-sync")]
 use crate::vault::EmailSyncConfig;
 
+#[cfg(feature = "email-sync")]
+use std::time::Duration;
+
 const SUBJECT_PREFIX: &str = "[NorythmPasswd] Encrypted Backup";
+#[cfg(feature = "email-sync")]
+const IMAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(feature = "email-sync")]
+const IMAP_OP_TIMEOUT: Duration = Duration::from_secs(45);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailBackupInfo {
@@ -227,6 +234,33 @@ fn decode_base64_body(body: &[u8]) -> Result<Vec<u8>, EmailSyncError> {
         .map_err(|e| EmailSyncError::Mime(format!("invalid base64 attachment: {e}")))
 }
 
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn split_bytes_by_marker<'a>(mut data: &'a [u8], marker: &[u8]) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    while let Some(pos) = find_subslice(data, marker) {
+        parts.push(&data[..pos]);
+        data = &data[pos + marker.len()..];
+    }
+    parts.push(data);
+    parts
+}
+
+fn strip_trailing_crlf(bytes: &[u8]) -> &[u8] {
+    if let Some(rest) = bytes.strip_suffix(b"\r\n") {
+        rest
+    } else if let Some(rest) = bytes.strip_suffix(b"\n") {
+        rest
+    } else {
+        bytes
+    }
+}
+
 /// Extract the `.npbak` filename and raw encrypted bytes from an RFC 2822 MIME message.
 pub fn extract_npbak_from_mime(raw_rfc822: &[u8]) -> Result<(String, Vec<u8>), EmailSyncError> {
     let (hdr_bytes, body_bytes) = split_headers_and_body(raw_rfc822)
@@ -263,22 +297,24 @@ pub fn extract_npbak_from_mime(raw_rfc822: &[u8]) -> Result<(String, Vec<u8>), E
         EmailSyncError::Mime("missing multipart boundary in Content-Type".to_string())
     })?;
     let marker = format!("--{boundary}");
-    let body_text = String::from_utf8_lossy(body_bytes);
 
     let mut fallback_octet: Option<(String, Vec<u8>)> = None;
 
-    for raw_part in body_text.split(&marker).skip(1) {
-        if raw_part.starts_with("--") {
+    for raw_part in split_bytes_by_marker(body_bytes, marker.as_bytes())
+        .into_iter()
+        .skip(1)
+    {
+        if raw_part.starts_with(b"--") {
             break;
         }
         let part_trimmed = raw_part
-            .strip_prefix("\r\n")
-            .or_else(|| raw_part.strip_prefix('\n'))
+            .strip_prefix(b"\r\n")
+            .or_else(|| raw_part.strip_prefix(b"\n"))
             .unwrap_or(raw_part);
-        let Some((p_hdr_bytes, p_body_bytes)) = split_headers_and_body(part_trimmed.as_bytes())
-        else {
+        let Some((p_hdr_bytes, p_body_raw)) = split_headers_and_body(part_trimmed) else {
             continue;
         };
+        let p_body_bytes = strip_trailing_crlf(p_body_raw);
         let p_headers = parse_headers(p_hdr_bytes);
         let p_ct = get_header(&p_headers, "content-type").unwrap_or("");
         let p_cd = get_header(&p_headers, "content-disposition").unwrap_or("");
@@ -355,6 +391,30 @@ fn validate_config(cfg: &EmailSyncConfig, app_password: &str) -> Result<(), Emai
 }
 
 #[cfg(feature = "email-sync")]
+async fn with_timeout<T, F>(dur: Duration, label: &str, fut: F) -> Result<T, EmailSyncError>
+where
+    F: std::future::Future<Output = Result<T, EmailSyncError>>,
+{
+    tokio::time::timeout(dur, fut).await.map_err(|_| {
+        EmailSyncError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("{label} timed out after {}s", dur.as_secs()),
+        ))
+    })?
+}
+
+#[cfg(feature = "email-sync")]
+fn is_missing_mailbox_error(err_msg: &str) -> bool {
+    let lower = err_msg.to_ascii_lowercase();
+    lower.contains("nonexistent")
+        || lower.contains("doesn't exist")
+        || lower.contains("does not exist")
+        || lower.contains("no such mailbox")
+        || lower.contains("not found")
+        || lower.contains("trycreate")
+}
+
+#[cfg(feature = "email-sync")]
 async fn connect_imap_session(
     cfg: &EmailSyncConfig,
     app_password: &str,
@@ -363,10 +423,15 @@ async fn connect_imap_session(
     use tokio_rustls::TlsConnector;
 
     validate_config(cfg, app_password)?;
-    let host = cfg.host.trim();
+    let host = cfg.host.trim().to_string();
     let addr = format!("{host}:{}", cfg.port);
 
-    let tcp = tokio::net::TcpStream::connect(&addr).await?;
+    let tcp = with_timeout(IMAP_CONNECT_TIMEOUT, "IMAP TCP connect", async {
+        tokio::net::TcpStream::connect(&addr)
+            .await
+            .map_err(EmailSyncError::Io)
+    })
+    .await?;
 
     let mut root_store = RootCertStore::empty();
     root_store.add_trust_anchors(webpki_roots::TLS_SERVER_ROOTS.iter().map(|ta| {
@@ -383,25 +448,34 @@ async fn connect_imap_session(
         .with_no_client_auth();
     let connector = TlsConnector::from(Arc::new(tls_cfg));
 
-    let server_name = ServerName::try_from(host)
+    let server_name = ServerName::try_from(host.as_str())
         .map_err(|_| EmailSyncError::Tls(format!("invalid TLS server name: {host}")))?;
 
-    let tls_stream = connector
-        .connect(server_name, tcp)
-        .await
-        .map_err(|e| EmailSyncError::Tls(e.to_string()))?;
+    let tls_stream = with_timeout(IMAP_CONNECT_TIMEOUT, "IMAP TLS handshake", async {
+        connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| EmailSyncError::Tls(e.to_string()))
+    })
+    .await?;
 
     let mut client = async_imap::Client::new(tls_stream);
-    client
-        .read_response()
-        .await
-        .map_err(|e| EmailSyncError::Imap(e.to_string()))?
-        .ok_or_else(|| EmailSyncError::Imap("server closed connection before greeting".into()))?;
+    with_timeout(IMAP_CONNECT_TIMEOUT, "IMAP greeting", async {
+        client
+            .read_response()
+            .await
+            .map_err(|e| EmailSyncError::Imap(e.to_string()))?
+            .ok_or_else(|| EmailSyncError::Imap("server closed connection before greeting".into()))
+    })
+    .await?;
 
-    client
-        .login(cfg.email.trim(), app_password.trim())
-        .await
-        .map_err(|(e, _)| EmailSyncError::Auth(e.to_string()))
+    with_timeout(IMAP_CONNECT_TIMEOUT, "IMAP login", async {
+        client
+            .login(cfg.email.trim(), app_password.trim())
+            .await
+            .map_err(|(e, _)| EmailSyncError::Auth(e.to_string()))
+    })
+    .await
 }
 
 #[cfg(feature = "email-sync")]
@@ -410,7 +484,7 @@ fn parse_filename_from_subject(subject: &str, uid: u32) -> String {
         if close > open + 1 {
             let candidate = subject[open + 1..close].trim();
             if candidate.ends_with(".npbak") {
-                return candidate.to_string();
+                return sanitize_filename(candidate);
             }
         }
     }
@@ -438,37 +512,39 @@ pub async fn push_backup_to_imap(
 
     let mut session = connect_imap_session(cfg, app_password).await?;
 
-    if session.select(mailbox).await.is_err() {
-        let _ = session.create(mailbox).await;
+    with_timeout(IMAP_OP_TIMEOUT, "IMAP push backup", async {
+        if session.select(mailbox).await.is_err() {
+            let _ = session.create(mailbox).await;
+            session.select(mailbox).await.map_err(|e| {
+                EmailSyncError::Imap(format!("failed to select mailbox '{mailbox}': {e}"))
+            })?;
+        }
+
         session
-            .select(mailbox)
+            .append(mailbox, Some("(\\Seen)"), None, &mime)
             .await
-            .map_err(|e| EmailSyncError::Imap(format!("failed to select mailbox '{mailbox}': {e}")))?;
-    }
+            .map_err(|e| EmailSyncError::Imap(format!("IMAP APPEND failed: {e}")))?;
 
-    session
-        .append(mailbox, Some("(\\Seen)"), None, &mime)
-        .await
-        .map_err(|e| EmailSyncError::Imap(format!("IMAP APPEND failed: {e}")))?;
+        // Re-select so the server reflects the newly appended message UID
+        let _ = session.select(mailbox).await;
+        let uid = session
+            .uid_search("SUBJECT \"[NorythmPasswd]\"")
+            .await
+            .ok()
+            .and_then(|set| set.into_iter().max())
+            .unwrap_or(0);
 
-    // Re-select so the server reflects the newly appended message UID
-    let _ = session.select(mailbox).await;
-    let uid = session
-        .uid_search("ALL")
-        .await
-        .ok()
-        .and_then(|set| set.into_iter().max())
-        .unwrap_or(0);
+        let _ = session.logout().await;
 
-    let _ = session.logout().await;
-
-    Ok(EmailBackupInfo {
-        uid,
-        subject: format!("{SUBJECT_PREFIX} ({safe_filename})"),
-        date: now.to_rfc3339(),
-        filename: safe_filename,
-        size_bytes: npbak_bytes.len(),
+        Ok(EmailBackupInfo {
+            uid,
+            subject: format!("{SUBJECT_PREFIX} ({safe_filename})"),
+            date: now.to_rfc3339(),
+            filename: safe_filename,
+            size_bytes: npbak_bytes.len(),
+        })
     })
+    .await
 }
 
 /// List encrypted backups stored in `cfg.mailbox`, sorted newest first (highest UID first).
@@ -482,82 +558,94 @@ pub async fn list_imap_backups(
     let mailbox = cfg.mailbox.trim();
     let mut session = connect_imap_session(cfg, app_password).await?;
 
-    if session.select(mailbox).await.is_err() {
-        let _ = session.logout().await;
-        return Ok(Vec::new());
-    }
-
-    let uid_set = session
-        .uid_search("ALL")
-        .await
-        .map_err(|e| EmailSyncError::Imap(format!("UID SEARCH failed: {e}")))?;
-    if uid_set.is_empty() {
-        let _ = session.logout().await;
-        return Ok(Vec::new());
-    }
-
-    let mut uids: Vec<u32> = uid_set.into_iter().collect();
-    uids.sort_unstable_by(|a, b| b.cmp(a));
-    uids.truncate(100);
-
-    let query_uids = uids
-        .iter()
-        .map(|u| u.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-
-    let mut items: Vec<EmailBackupInfo> = Vec::new();
-    {
-        let mut fetches = session
-            .uid_fetch(
-                &query_uids,
-                "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (SUBJECT DATE X-NORYTHMPASSWD-FILENAME X-NORYTHMPASSWD-BACKUP-SIZE)])",
-            )
-            .await
-            .map_err(|e| EmailSyncError::Imap(format!("UID FETCH headers failed: {e}")))?;
-
-        while let Some(fetch) = fetches
-            .try_next()
-            .await
-            .map_err(|e| EmailSyncError::Imap(e.to_string()))?
-        {
-            let Some(uid) = fetch.uid else {
-                continue;
-            };
-            let headers = fetch.header().map(parse_headers).unwrap_or_default();
-            let subject = get_header(&headers, "subject")
-                .unwrap_or("")
-                .to_string();
-            let date = get_header(&headers, "date").unwrap_or("").to_string();
-            let x_filename = get_header(&headers, "x-norythmpasswd-filename");
-            let x_size = get_header(&headers, "x-norythmpasswd-backup-size")
-                .and_then(|s| s.parse::<usize>().ok());
-
-            let looks_like_backup = x_filename.is_some()
-                || subject.contains("[NorythmPasswd]")
-                || subject.to_ascii_lowercase().contains(".npbak");
-            if !looks_like_backup {
-                continue;
+    with_timeout(IMAP_OP_TIMEOUT, "IMAP list backups", async {
+        if let Err(err) = session.select(mailbox).await {
+            let msg = err.to_string();
+            let _ = session.logout().await;
+            if is_missing_mailbox_error(&msg) {
+                return Ok(Vec::new());
             }
-
-            let filename = x_filename
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| parse_filename_from_subject(&subject, uid));
-            let size_bytes = x_size.unwrap_or_else(|| fetch.size.unwrap_or(0) as usize);
-
-            items.push(EmailBackupInfo {
-                uid,
-                subject,
-                date,
-                filename,
-                size_bytes,
-            });
+            return Err(EmailSyncError::Imap(format!(
+                "failed to select mailbox '{mailbox}': {msg}"
+            )));
         }
-    }
 
-    let _ = session.logout().await;
-    items.sort_unstable_by_key(|a| std::cmp::Reverse(a.uid));
-    Ok(items)
+        let uid_set = match session.uid_search("SUBJECT \"[NorythmPasswd]\"").await {
+            Ok(set) => set,
+            Err(_) => session
+                .uid_search("ALL")
+                .await
+                .map_err(|e| EmailSyncError::Imap(format!("UID SEARCH failed: {e}")))?,
+        };
+        if uid_set.is_empty() {
+            let _ = session.logout().await;
+            return Ok(Vec::new());
+        }
+
+        let mut uids: Vec<u32> = uid_set.into_iter().collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(100);
+
+        let query_uids = uids
+            .iter()
+            .map(|u| u.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+
+        let mut items: Vec<EmailBackupInfo> = Vec::new();
+        {
+            let mut fetches = session
+                .uid_fetch(
+                    &query_uids,
+                    "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (SUBJECT DATE X-NORYTHMPASSWD-FILENAME X-NORYTHMPASSWD-BACKUP-SIZE)])",
+                )
+                .await
+                .map_err(|e| EmailSyncError::Imap(format!("UID FETCH headers failed: {e}")))?;
+
+            while let Some(fetch) = fetches
+                .try_next()
+                .await
+                .map_err(|e| EmailSyncError::Imap(e.to_string()))?
+            {
+                let Some(uid) = fetch.uid else {
+                    continue;
+                };
+                let headers = fetch.header().map(parse_headers).unwrap_or_default();
+                let subject = get_header(&headers, "subject")
+                    .unwrap_or("")
+                    .to_string();
+                let date = get_header(&headers, "date").unwrap_or("").to_string();
+                let x_filename = get_header(&headers, "x-norythmpasswd-filename");
+                let x_size = get_header(&headers, "x-norythmpasswd-backup-size")
+                    .and_then(|s| s.parse::<usize>().ok());
+
+                let looks_like_backup = x_filename.is_some()
+                    || subject.contains("[NorythmPasswd]")
+                    || subject.to_ascii_lowercase().contains(".npbak");
+                if !looks_like_backup {
+                    continue;
+                }
+
+                let filename = x_filename
+                    .map(sanitize_filename)
+                    .unwrap_or_else(|| parse_filename_from_subject(&subject, uid));
+                let size_bytes = x_size.unwrap_or_else(|| fetch.size.unwrap_or(0) as usize);
+
+                items.push(EmailBackupInfo {
+                    uid,
+                    subject,
+                    date,
+                    filename,
+                    size_bytes,
+                });
+            }
+        }
+
+        let _ = session.logout().await;
+        items.sort_unstable_by_key(|a| std::cmp::Reverse(a.uid));
+        Ok(items)
+    })
+    .await
 }
 
 /// Pull a specific encrypted backup message by IMAP UID and extract its `.npbak` bytes.
@@ -572,32 +660,35 @@ pub async fn pull_imap_backup(
     let mailbox = cfg.mailbox.trim();
     let mut session = connect_imap_session(cfg, app_password).await?;
 
-    session
-        .select(mailbox)
-        .await
-        .map_err(|e| EmailSyncError::Imap(format!("failed to select mailbox '{mailbox}': {e}")))?;
+    let raw_body = with_timeout(IMAP_OP_TIMEOUT, "IMAP pull backup", async {
+        session.select(mailbox).await.map_err(|e| {
+            EmailSyncError::Imap(format!("failed to select mailbox '{mailbox}': {e}"))
+        })?;
 
-    let raw_body: Option<Vec<u8>> = {
-        let mut fetches = session
-            .uid_fetch(uid.to_string(), "RFC822")
-            .await
-            .map_err(|e| EmailSyncError::Imap(format!("UID FETCH RFC822 failed: {e}")))?;
+        let raw_body: Option<Vec<u8>> = {
+            let mut fetches = session
+                .uid_fetch(uid.to_string(), "RFC822")
+                .await
+                .map_err(|e| EmailSyncError::Imap(format!("UID FETCH RFC822 failed: {e}")))?;
 
-        let mut found = None;
-        while let Some(fetch) = fetches
-            .try_next()
-            .await
-            .map_err(|e| EmailSyncError::Imap(e.to_string()))?
-        {
-            if let Some(body) = fetch.body() {
-                found = Some(body.to_vec());
-                break;
+            let mut found = None;
+            while let Some(fetch) = fetches
+                .try_next()
+                .await
+                .map_err(|e| EmailSyncError::Imap(e.to_string()))?
+            {
+                if let Some(body) = fetch.body() {
+                    found = Some(body.to_vec());
+                    break;
+                }
             }
-        }
-        found
-    };
+            found
+        };
 
-    let _ = session.logout().await;
+        let _ = session.logout().await;
+        Ok(raw_body)
+    })
+    .await?;
 
     let raw = raw_body
         .ok_or_else(|| EmailSyncError::NotFound(format!("no backup message found for UID {uid}")))?;
@@ -702,5 +793,24 @@ mod tests {
 
         let no_attach = b"From: a@b.com\r\nContent-Type: text/plain\r\n\r\njust text";
         assert!(extract_npbak_from_mime(no_attach).is_err());
+    }
+
+    #[test]
+    fn extract_preserves_raw_non_utf8_binary_multipart_bytes() {
+        let binary_payload: Vec<u8> = vec![0x4E, 0x50, 0x56, 0x33, 0xFF, 0xFE, 0x00, 0x80, 0xAB, 0xCD];
+        let mut mime = Vec::new();
+        mime.extend_from_slice(
+            b"From: a@b.com\r\nContent-Type: multipart/mixed; boundary=\"bnd_bin\"\r\n\r\n\
+              --bnd_bin\r\nContent-Type: application/octet-stream; name=\"raw.npbak\"\r\n\
+              Content-Disposition: attachment; filename=\"../evil/raw.npbak\"\r\n\
+              Content-Transfer-Encoding: binary\r\n\r\n",
+        );
+        mime.extend_from_slice(&binary_payload);
+        mime.extend_from_slice(b"\r\n--bnd_bin--\r\n");
+
+        let (fname, bytes) = extract_npbak_from_mime(&mime).expect("binary multipart extract");
+        assert_eq!(fname, "..evilraw.npbak");
+        assert!(!fname.contains('/'));
+        assert_eq!(bytes, binary_payload);
     }
 }

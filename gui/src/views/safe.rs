@@ -13,6 +13,7 @@ use crate::{Message, NavTab};
 #[allow(clippy::too_many_arguments)]
 pub fn safe_view<'a>(
     payload: &'a VaultPayload,
+    search_query: &'a str,
     safe_notes_input: &'a str,
     pending_delete_id: Option<&'a str>,
     safe_pro_enabled: bool,
@@ -62,6 +63,25 @@ pub fn safe_view<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let mut search_row = row![
+        icon(Icon::Search, 13.0, tokens.text_muted),
+        input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .on_input(Message::SafeSearchChanged)
+            .padding(Padding::from([7, 10]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if !search_query.is_empty() {
+        search_row = search_row.push(
+            button(t(lang, Key::Clear).size(11))
+                .on_press(Message::SafeSearchChanged(String::new()))
+                .padding(Padding::from([6, 9]))
+                .style(ghost_btn(tokens)),
+        );
+    }
+
     let mut content = column![
         row![
             icon(Icon::File, 18.0, tokens.accent),
@@ -73,16 +93,33 @@ pub fn safe_view<'a>(
         .align_y(Alignment::Center),
         hairline(tokens),
         toolbar,
+        search_row,
     ]
     .spacing(12);
+
+    let q = search_query.trim().to_lowercase();
+    let filtered_files: Vec<_> = payload
+        .safe_files
+        .iter()
+        .filter(|sf| {
+            q.is_empty()
+                || sf.original_name.to_lowercase().contains(&q)
+                || sf.notes.to_lowercase().contains(&q)
+        })
+        .collect();
 
     if payload.safe_files.is_empty() {
         content = content.push(
             container(t(lang, Key::NoSafeFiles).size(13).color(tokens.text_muted))
                 .padding(Padding::from([16, 0])),
         );
+    } else if filtered_files.is_empty() {
+        content = content.push(
+            container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted))
+                .padding(Padding::from([16, 0])),
+        );
     } else {
-        for sf in &payload.safe_files {
+        for sf in filtered_files {
             let short_sha = &sf.sha256[..sf.sha256.len().min(16)];
             let confirming = pending_delete_id == Some(sf.id.as_str());
 

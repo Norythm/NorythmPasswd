@@ -90,64 +90,76 @@ pub fn parse_backup_codes_file(
             continue;
         }
 
+        if is_spent_code_line(line) {
+            continue;
+        }
+
         let cleaned = strip_leading_marker(line);
         if cleaned.is_empty() || cleaned.contains('@') {
             continue;
         }
 
-        // Check for whole-line space-grouped codes like "1234 5678" or "1234 5678 9012"
-        if let Some(grouped) = try_parse_space_grouped(cleaned) {
-            if seen.insert(grouped.clone()) {
-                codes.push(grouped);
-            }
-            continue;
-        }
-
-        // Skip prose sentences (>= 4 whitespace tokens with majority pure alphabetic words)
-        let words: Vec<&str> = cleaned.split_whitespace().collect();
-        if words.len() >= 4 {
-            let alpha_words = words
-                .iter()
-                .filter(|w| {
-                    let t = trim_token_punct(w);
-                    !t.is_empty() && t.chars().all(|c| c.is_ascii_alphabetic())
-                })
-                .count();
-            if alpha_words * 2 >= words.len() {
-                continue;
-            }
-        }
-
-        // Extract individual strict code tokens on the line (handles 2-column dumps too)
-        let mut i = 0;
-        let tokens: Vec<&str> = cleaned
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-            .map(trim_token_punct)
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        while i < tokens.len() {
-            // Pair of 4-digit chunks side-by-side (e.g. Google two-column "1234 5678   9012 3456")
-            if i + 1 < tokens.len()
-                && is_digit_group(tokens[i], 4)
-                && is_digit_group(tokens[i + 1], 4)
-            {
-                let combined = format!("{} {}", tokens[i], tokens[i + 1]);
-                if seen.insert(combined.clone()) {
-                    codes.push(combined);
-                }
-                i += 2;
+        // Split multi-space or tab-separated columns before trying space-grouped codes
+        // so two-column rows like "1234 5678    9012 3456" yield two separate codes.
+        let columns = split_multi_space_columns(cleaned);
+        for col in columns {
+            let col_cleaned = strip_leading_marker(col);
+            if col_cleaned.is_empty() || col_cleaned.contains('@') || is_spent_code_line(col) {
                 continue;
             }
 
-            let tok = tokens[i];
-            if is_valid_code_token(tok) {
-                let owned = tok.to_string();
-                if seen.insert(owned.clone()) {
-                    codes.push(owned);
+            if let Some(grouped) = try_parse_space_grouped(col_cleaned) {
+                if seen.insert(grouped.clone()) {
+                    codes.push(grouped);
+                }
+                continue;
+            }
+
+            // Skip prose sentences (>= 4 whitespace tokens with majority pure alphabetic words)
+            let words: Vec<&str> = col_cleaned.split_whitespace().collect();
+            if words.len() >= 4 {
+                let alpha_words = words
+                    .iter()
+                    .filter(|w| {
+                        let t = trim_token_punct(w);
+                        !t.is_empty() && t.chars().all(|c| c.is_ascii_alphabetic())
+                    })
+                    .count();
+                if alpha_words * 2 >= words.len() {
+                    continue;
                 }
             }
-            i += 1;
+
+            // Extract individual strict code tokens on the column
+            let mut i = 0;
+            let tokens: Vec<&str> = col_cleaned
+                .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                .map(trim_token_punct)
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            while i < tokens.len() {
+                if i + 1 < tokens.len()
+                    && is_digit_group(tokens[i], 4)
+                    && is_digit_group(tokens[i + 1], 4)
+                {
+                    let combined = format!("{} {}", tokens[i], tokens[i + 1]);
+                    if seen.insert(combined.clone()) {
+                        codes.push(combined);
+                    }
+                    i += 2;
+                    continue;
+                }
+
+                let tok = tokens[i];
+                if is_valid_code_token(tok) {
+                    let owned = tok.to_string();
+                    if seen.insert(owned.clone()) {
+                        codes.push(owned);
+                    }
+                }
+                i += 1;
+            }
         }
     }
 
@@ -159,10 +171,61 @@ pub fn parse_backup_codes_file(
     }
 }
 
+fn is_spent_code_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    for spent_prefix in ["[x]", "[X]", "☑", "✓", "✔", "✗", "✘", "- [x]", "- [X]", "* [x]", "* [X]"] {
+        if trimmed.starts_with(spent_prefix) {
+            return true;
+        }
+    }
+    let lower = trimmed.to_lowercase();
+    lower.contains("(used)") || lower.contains("[used]") || lower.ends_with(" used")
+}
+
+fn split_multi_space_columns(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut cols = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\t' {
+            let slice = line[start..i].trim();
+            if !slice.is_empty() {
+                cols.push(slice);
+            }
+            i += 1;
+            while i < bytes.len() && (bytes[i] == b'\t' || bytes[i] == b' ') {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b' ' && i + 1 < bytes.len() && bytes[i + 1] == b' ' {
+            let slice = line[start..i].trim();
+            if !slice.is_empty() {
+                cols.push(slice);
+            }
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    let tail = line[start..].trim();
+    if !tail.is_empty() {
+        cols.push(tail);
+    }
+    if cols.is_empty() {
+        vec![line]
+    } else {
+        cols
+    }
+}
+
 fn strip_leading_marker(line: &str) -> &str {
     let mut s = line.trim();
-    // Strip checkbox prefixes like "[ ]" or "[x]"
-    for prefix in ["[ ]", "[x]", "[X]", "☐", "☑", "•", "▪", "-", "*"] {
+    // Strip unchecked checkbox or bullet prefixes (spent prefixes are skipped earlier)
+    for prefix in ["[ ]", "☐", "•", "▪", "-", "*"] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = rest.trim_start();
         }
@@ -274,7 +337,13 @@ fn is_valid_code_token(tok: &str) -> bool {
         let all_hex = parts
             .iter()
             .all(|p| p.len() >= 4 && p.bytes().all(|b| b.is_ascii_hexdigit()));
-        return has_digit || all_hex;
+        let uniform_alpha_groups = parts.iter().all(|p| {
+            p.len() == parts[0].len()
+                && (4..=6).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_alphabetic())
+        }) && (parts.len() >= 3
+            || tok.bytes().all(|b| b.is_ascii_uppercase() || b == b'-'));
+        return has_digit || all_hex || uniform_alpha_groups;
     }
 
     // Ungrouped standalone token: 8..=32 ASCII alnum
@@ -320,7 +389,16 @@ fn extract_email(text: &str) -> Option<String> {
 }
 
 fn infer_service(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
+    // Strip email tokens so an account email like `alice@gmail.com` inside a generic file
+    // does not falsely force the detected service to "Google".
+    let filtered: String = text
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';')
+        })
+        .filter(|tok| !tok.contains('@'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lower = filtered.to_lowercase();
     for &(needle, canonical) in KNOWN_SERVICES {
         if lower.contains(needle) {
             return Some(canonical.to_string());
@@ -512,6 +590,35 @@ Timestamp: 1735424800
                 "0123456789abcdef",
                 "deadbeefcafebabe",
                 "9f8e7d6c5b4a3210",
+            ]
+        );
+    }
+
+    #[test]
+    fn skips_spent_checkbox_codes_splits_columns_ignores_email_domain_and_accepts_alpha_groups() {
+        let content = "\
+Account: alice@gmail.com
+[x] 1111-2222
+☑ 3333-4444
+[ ] 5555-6666    7777-8888
+1234 5678    9012 3456
+WXYZ-MNOP
+abcd-efgh-ijkl
+Do not parse one-time or step-back prose words.
+";
+        let res = parse_backup_codes_file("recovery_export.txt", content, &sample_accounts());
+        // Email domain alice@gmail.com must NOT force detected_service to "Google"
+        assert_eq!(res.detected_service, None);
+        assert_eq!(res.detected_email.as_deref(), Some("alice@gmail.com"));
+        assert_eq!(
+            res.codes,
+            vec![
+                "5555-6666",
+                "7777-8888",
+                "1234 5678",
+                "9012 3456",
+                "WXYZ-MNOP",
+                "abcd-efgh-ijkl",
             ]
         );
     }

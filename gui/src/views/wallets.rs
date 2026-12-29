@@ -31,6 +31,7 @@ fn wallet_type_label(raw: &str, lang: Lang) -> &str {
 #[allow(clippy::too_many_arguments)]
 pub fn wallets_view<'a>(
     payload: &'a VaultPayload,
+    search_query: &'a str,
     selected_wallet_id: Option<&'a str>,
     revealed_fields: &'a HashSet<(String, usize)>,
     revealed_editor_fields: &'a HashSet<usize>,
@@ -51,14 +52,36 @@ pub fn wallets_view<'a>(
         pro_badge_btn(lang, tokens)
     };
 
+    let q = search_query.trim().to_lowercase();
+    let filtered_wallets: Vec<&Wallet> = payload
+        .wallets
+        .iter()
+        .filter(|w| {
+            q.is_empty()
+                || w.name.to_lowercase().contains(&q)
+                || w.wallet_type.to_lowercase().contains(&q)
+                || wallet_type_label(w.wallet_type.as_str(), lang)
+                    .to_lowercase()
+                    .contains(&q)
+                || w.fields.iter().any(|f| {
+                    f.name.to_lowercase().contains(&q)
+                        || (!f.is_secret && f.value.to_lowercase().contains(&q))
+                })
+        })
+        .collect();
+
     let mut list_col = column![].spacing(2).padding(Padding::from([4, 8]));
     if payload.wallets.is_empty() {
         list_col = list_col.push(
             container(t(lang, Key::NoWallets).size(13).color(tokens.text_muted)).padding(14),
         );
+    } else if filtered_wallets.is_empty() {
+        list_col = list_col.push(
+            container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted)).padding(14),
+        );
     } else {
-        let total = payload.wallets.len();
-        for (idx, w) in payload.wallets.iter().enumerate() {
+        let total = filtered_wallets.len();
+        for (idx, w) in filtered_wallets.into_iter().enumerate() {
             let selected = selected_wallet_id == Some(w.id.as_str()) && editor.is_none();
             let wtype = wallet_type_label(w.wallet_type.as_str(), lang);
             let item = column![
@@ -89,15 +112,38 @@ pub fn wallets_view<'a>(
         }
     }
 
+    let mut search_row = row![
+        icon(Icon::Search, 12.0, tokens.text_muted),
+        input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .on_input(Message::WalletsSearchChanged)
+            .padding(Padding::from([6, 8]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+    if !search_query.is_empty() {
+        search_row = search_row.push(
+            button(t(lang, Key::Clear).size(10))
+                .on_press(Message::WalletsSearchChanged(String::new()))
+                .padding(Padding::from([5, 7]))
+                .style(ghost_btn(tokens)),
+        );
+    }
+
     let left_header = container(
-        row![
-            icon(Icon::Wallet, 15.0, tokens.accent),
-            t(lang, Key::TabWallets).size(15),
-            space::horizontal(),
-            add_btn,
+        column![
+            row![
+                icon(Icon::Wallet, 15.0, tokens.accent),
+                t(lang, Key::TabWallets).size(15),
+                space::horizontal(),
+                add_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            search_row,
         ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+        .spacing(8),
     )
     .padding(Padding::from([12, 12]));
 

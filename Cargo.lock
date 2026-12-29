@@ -2933,6 +2933,7 @@ dependencies = [
  "masterpasswd-core",
  "rpassword",
  "serde_json",
+ "sha2",
  "tokio",
  "zeroize",
  "zip",
