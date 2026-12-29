@@ -2,8 +2,22 @@ use std::path::{Path, PathBuf};
 
 use masterpasswd_core::crypto::SALT_LEN;
 use masterpasswd_core::vault;
+use serde::{Deserialize, Serialize};
 
-fn get_config_path() -> PathBuf {
+use crate::i18n::Lang;
+use crate::theme::AppTheme;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub vault_path: Option<String>,
+    #[serde(default)]
+    pub lang: Lang,
+    #[serde(default)]
+    pub theme: AppTheme,
+}
+
+pub fn get_config_path() -> PathBuf {
     if let Some(b) = directories::BaseDirs::new() {
         let np_path = b.config_dir().join("norythmpasswd").join("config.json");
         if np_path.exists() {
@@ -16,6 +30,79 @@ fn get_config_path() -> PathBuf {
         return np_path;
     }
     PathBuf::from(".np_config.json")
+}
+
+pub fn load_app_config() -> AppConfig {
+    let path = get_config_path();
+    if let Ok(content) = std::fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+            return cfg;
+        }
+    }
+    AppConfig::default()
+}
+
+pub fn save_app_config(cfg: &AppConfig) {
+    let path = get_config_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut obj = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&s).ok())
+        .unwrap_or_default();
+
+    if let Some(ref vp) = cfg.vault_path {
+        if !vp.trim().is_empty() {
+            obj.insert(
+                "vault_path".to_string(),
+                serde_json::Value::String(vp.clone()),
+            );
+        }
+    }
+    if let Ok(v) = serde_json::to_value(cfg.lang) {
+        obj.insert("lang".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.theme) {
+        obj.insert("theme".to_string(), v);
+    }
+
+    if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
+        let _ = std::fs::write(&path, serialized);
+    }
+}
+
+pub fn license_key_path() -> PathBuf {
+    if let Some(b) = directories::BaseDirs::new() {
+        return b.config_dir().join("masterpasswd").join("license.key");
+    }
+    PathBuf::from(".license.key")
+}
+
+pub fn load_license_key() -> Option<String> {
+    let content = std::fs::read_to_string(license_key_path()).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn save_license_key(token: &str) -> Result<(), String> {
+    let path = license_key_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, token.trim()).map_err(|e| e.to_string())
+}
+
+pub fn remove_license_key() -> Result<(), String> {
+    let path = license_key_path();
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn resolve_abs(p: &Path) -> PathBuf {
@@ -36,16 +123,10 @@ pub fn resolve_default_vault_path() -> PathBuf {
         }
     }
 
-    let cfg_path = get_config_path();
-    if cfg_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&cfg_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                if let Some(s) = val.get("vault_path").and_then(|x| x.as_str()) {
-                    if !s.trim().is_empty() {
-                        return resolve_abs(&PathBuf::from(s.trim()));
-                    }
-                }
-            }
+    let cfg = load_app_config();
+    if let Some(ref s) = cfg.vault_path {
+        if !s.trim().is_empty() {
+            return resolve_abs(&PathBuf::from(s.trim()));
         }
     }
 

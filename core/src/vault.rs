@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use rand::{rngs::OsRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::crypto::{self, Argon2Params, MasterKey, KEY_LEN, SALT_LEN};
 
@@ -222,6 +222,8 @@ pub enum VaultError {
     Io(std::io::Error),
     Crypto(crypto::CryptoError),
     Json(serde_json::Error),
+    WeakPassword(String),
+    Safe(String),
 }
 
 impl std::fmt::Display for VaultError {
@@ -230,6 +232,8 @@ impl std::fmt::Display for VaultError {
             Self::Io(e) => write!(f, "vault I/O error: {e}"),
             Self::Crypto(e) => write!(f, "vault crypto error: {e}"),
             Self::Json(e) => write!(f, "vault JSON error: {e}"),
+            Self::WeakPassword(e) => write!(f, "weak password: {e}"),
+            Self::Safe(e) => write!(f, "digital safe error: {e}"),
         }
     }
 }
@@ -240,6 +244,7 @@ impl std::error::Error for VaultError {
             Self::Io(e) => Some(e),
             Self::Crypto(e) => Some(e),
             Self::Json(e) => Some(e),
+            Self::WeakPassword(_) | Self::Safe(_) => None,
         }
     }
 }
@@ -365,6 +370,108 @@ pub async fn save_vault(
 
     tokio::fs::rename(&tmp_path, path).await?;
     Ok(())
+}
+
+pub type PasswordChangeResult = (
+    VaultPayload,
+    Zeroizing<[u8; KEY_LEN]>,
+    [u8; SALT_LEN],
+    Argon2Params,
+);
+
+/// Rotate the master password for an existing vault:
+/// 1. Validates `new_password` (>= 8 chars).
+/// 2. Verifies `current_password` by decrypting `vault_path`.
+/// 3. Derives a brand-new NPV3 Argon2id key with a fresh 16-byte `OsRng` salt.
+/// 4. Re-encrypts every file in `payload.safe_files` to `.tmp` (verifying SHA-256) and
+///    aborts + cleans up `.tmp` files before modifying any live `.npsafe` or `vault.enc` on error.
+/// 5. Atomically renames all `.npsafe` files, then atomically saves `vault.enc` in NPV3.
+pub async fn change_master_password(
+    vault_path: &Path,
+    current_password: &str,
+    new_password: &str,
+    legacy_salt: Option<&[u8]>,
+) -> Result<PasswordChangeResult, VaultError> {
+    use tokio::io::AsyncWriteExt;
+
+    if new_password.is_empty() || new_password.chars().count() < 8 {
+        return Err(VaultError::WeakPassword(
+            "new master password must be at least 8 characters".to_string(),
+        ));
+    }
+
+    let loaded = load_vault_with_password(vault_path, current_password, legacy_salt).await?;
+
+    let new_salt = crypto::generate_salt();
+    let new_params = Argon2Params::default();
+    let new_key =
+        crypto::derive_key_argon2id_with_params(new_password.as_bytes(), &new_salt, new_params)?;
+
+    let vault_dir = vault_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    // Stage all safe file re-encryptions to .tmp first; roll back on any failure.
+    let mut staged_renames: Vec<(PathBuf, PathBuf)> =
+        Vec::with_capacity(loaded.payload.safe_files.len());
+
+    let stage_result: Result<(), VaultError> = async {
+        for meta in &loaded.payload.safe_files {
+            let dest_path = crate::safe::safe_file_path(vault_dir, &meta.id)
+                .map_err(|e| VaultError::Safe(e.to_string()))?;
+            let plaintext = crate::safe::read_safe_file(vault_dir, meta, &loaded.key)
+                .await
+                .map_err(|e| VaultError::Safe(e.to_string()))?;
+
+            let encrypted = crypto::encrypt_vault_v3_with_key(
+                plaintext.as_slice(),
+                new_key.as_ref(),
+                new_salt,
+                new_params,
+            )?;
+
+            let tmp_path = match dest_path.file_name() {
+                Some(name) => {
+                    let mut tmp_name = name.to_os_string();
+                    tmp_name.push(".tmp");
+                    dest_path.with_file_name(tmp_name)
+                }
+                None => dest_path.with_extension("tmp"),
+            };
+
+            let mut file = tokio::fs::File::create(&tmp_path).await?;
+            file.write_all(&encrypted).await?;
+            file.sync_all().await?;
+            drop(file);
+
+            staged_renames.push((tmp_path, dest_path));
+        }
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = stage_result {
+        for (tmp_path, _) in staged_renames {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+        }
+        return Err(err);
+    }
+
+    for (tmp_path, dest_path) in staged_renames {
+        tokio::fs::rename(&tmp_path, &dest_path).await?;
+    }
+
+    save_vault(
+        vault_path,
+        new_key.as_ref(),
+        new_salt,
+        new_params,
+        &loaded.payload,
+    )
+    .await?;
+
+    Ok((loaded.payload, new_key, new_salt, new_params))
 }
 
 pub fn user_data_dirs() -> Vec<PathBuf> {
@@ -712,5 +819,98 @@ mod tests {
         let removed = payload.remove_wallet(&assigned_id).expect("remove wallet");
         assert_eq!(removed.name, "Hardware Cold");
         assert!(payload.get_wallet(&assigned_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn change_master_password_rejects_wrong_or_weak_and_rotates_vault_plus_safe() {
+        let dir = std::env::temp_dir().join(format!("mp-passwd-test-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await.expect("mkdir");
+
+        let vault_path = dir.join("vault.enc");
+        let old_password = "OldMasterPassword!1";
+        let new_password = "NewMasterPassword!2";
+
+        // Initialize V3 vault + add a Digital Safe file
+        let old_salt = crypto::generate_salt();
+        let old_params = Argon2Params {
+            m_cost: 8192,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let old_key =
+            crypto::derive_key_argon2id_with_params(old_password.as_bytes(), &old_salt, old_params)
+                .expect("derive old");
+
+        let src_doc = dir.join("seed.txt");
+        let doc_bytes = b"SECRET-RECOVERY-DOCUMENT-PAYLOAD";
+        tokio::fs::write(&src_doc, doc_bytes)
+            .await
+            .expect("write doc");
+
+        let safe_meta = crate::safe::add_safe_file(
+            &dir,
+            &src_doc,
+            "Recovery".to_string(),
+            &old_key,
+            old_salt,
+            old_params,
+        )
+        .await
+        .expect("add safe");
+
+        let mut payload = mock_payload();
+        payload.safe_files.push(safe_meta.clone());
+        save_vault(&vault_path, old_key.as_ref(), old_salt, old_params, &payload)
+            .await
+            .expect("save initial vault");
+
+        // 1. Weak new password rejected before modifying anything
+        assert!(matches!(
+            change_master_password(&vault_path, old_password, "short", None).await,
+            Err(VaultError::WeakPassword(_))
+        ));
+
+        // 2. Wrong current password fails and leaves vault + safe file intact
+        assert!(change_master_password(&vault_path, "WrongCurrentPw", new_password, None)
+            .await
+            .is_err());
+        let still_old = load_vault_with_password(&vault_path, old_password, None)
+            .await
+            .expect("old password still unlocks");
+        assert_eq!(still_old.payload, payload);
+        let safe_before = crate::safe::read_safe_file(&dir, &safe_meta, &old_key)
+            .await
+            .expect("old key still reads safe file");
+        assert_eq!(safe_before.as_slice(), doc_bytes);
+
+        // 3. Valid password change rotates vault.enc + safe file with fresh salt
+        let (rotated_payload, new_key, new_salt, _new_params) =
+            change_master_password(&vault_path, old_password, new_password, None)
+                .await
+                .expect("change password");
+        assert_eq!(rotated_payload, payload);
+        assert_ne!(new_salt, old_salt);
+        assert_ne!(new_key.as_ref(), old_key.as_ref());
+
+        // Old password now fails on vault.enc, old key fails on safe file
+        assert!(load_vault_with_password(&vault_path, old_password, None)
+            .await
+            .is_err());
+        assert!(crate::safe::read_safe_file(&dir, &safe_meta, &old_key)
+            .await
+            .is_err());
+
+        // New password decrypts both vault.enc and safe file with verified SHA-256
+        let reopened = load_vault_with_password(&vault_path, new_password, None)
+            .await
+            .expect("new password unlocks");
+        assert_eq!(reopened.payload, payload);
+        let safe_after = crate::safe::read_safe_file(&dir, &safe_meta, &reopened.key)
+            .await
+            .expect("new key reads safe file with matching SHA-256");
+        assert_eq!(safe_after.as_slice(), doc_bytes);
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

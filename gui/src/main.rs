@@ -1,34 +1,51 @@
 mod clipboard;
+mod i18n;
+mod icons;
 mod paths;
+mod theme;
 mod views;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iced::widget::{
-    button, column, container, horizontal_rule, horizontal_space, row, text, text_input,
-};
-use iced::{Color, Element, Length, Padding, Subscription, Task, Theme};
+use iced::widget::{button, column, container, row, rule, space};
+use iced::{Alignment, Element, Length, Padding, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
-use masterpasswd_core::backup::{self, MergeStats};
+use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::crypto::{self, Argon2Params};
+use masterpasswd_core::license::{self, LicenseStatus, ProFeature};
 use masterpasswd_core::passgen::{self, PasswordOptions};
+use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
-use masterpasswd_core::vault::{self, LoadedVault, VaultEntry, VaultPayload};
+use masterpasswd_core::vault::{
+    self, LoadedVault, SafeFileMeta, VaultEntry, VaultPayload, Wallet, WalletField,
+};
 use zeroize::Zeroize;
 
+use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
+use crate::icons::{icon, Icon};
+use crate::paths::AppConfig;
+use crate::theme::{
+    card_style, danger_btn, input_style, nav_btn, primary_btn, secondary_btn, sidebar_style,
+    toast_style, AppTheme,
+};
+use crate::views::badge;
+
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
+const TOAST_TTL_SECS: u64 = 4;
 
 pub type LoadedVaultSlot = Arc<Mutex<Option<LoadedVault>>>;
 pub type UnlockPayload = (PathBuf, LoadedVaultSlot, bool);
 
 fn main() -> iced::Result {
-    iced::application(App::title, App::update, App::view)
+    iced::application(App::new, App::update, App::view)
+        .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
-        .window_size((1220.0, 780.0))
-        .run_with(App::new)
+        .window_size((1260.0, 800.0))
+        .run()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +111,73 @@ impl EditorState {
 }
 
 #[derive(Debug, Clone)]
+pub struct WalletFieldDraft {
+    pub name: String,
+    pub value: String,
+    pub is_secret: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WalletEditorState {
+    pub id: Option<String>,
+    pub name: String,
+    pub wallet_type: String,
+    pub fields: Vec<WalletFieldDraft>,
+}
+
+impl WalletEditorState {
+    fn new_empty() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            wallet_type: "CRYPTO".to_string(),
+            fields: vec![
+                WalletFieldDraft {
+                    name: "Address".to_string(),
+                    value: String::new(),
+                    is_secret: false,
+                },
+                WalletFieldDraft {
+                    name: "Seed / Private Key".to_string(),
+                    value: String::new(),
+                    is_secret: true,
+                },
+            ],
+        }
+    }
+
+    fn from_wallet(w: &Wallet) -> Self {
+        Self {
+            id: Some(w.id.clone()),
+            name: w.name.clone(),
+            wallet_type: if w.wallet_type.is_empty() {
+                "CRYPTO".to_string()
+            } else {
+                w.wallet_type.clone()
+            },
+            fields: w
+                .fields
+                .iter()
+                .map(|f| WalletFieldDraft {
+                    name: f.name.clone(),
+                    value: f.value.clone(),
+                    is_secret: f.is_secret,
+                })
+                .collect(),
+        }
+    }
+
+    fn zeroize_secrets(&mut self) {
+        for f in &mut self.fields {
+            f.value.zeroize();
+            f.name.zeroize();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
-    // Unlock / Create flow
+    // Unlock / Create
     VaultPathChanged(String),
     BrowseVaultFile,
     BrowseNewVaultFile,
@@ -106,13 +188,16 @@ pub enum Message {
     SubmitUnlockOrCreate,
     VaultUnlocked(Result<UnlockPayload, String>),
 
-    // Shell / Security
+    // Shell / Preferences / Security
     SelectTab(NavTab),
     LockVault,
     Tick,
     UserActivity,
+    SetLang(Lang),
+    SetTheme(AppTheme),
+    SetAutoLock(u64),
 
-    // Logins & Editor
+    // Logins & Backup Codes
     SearchChanged(String),
     SelectSection(Option<String>),
     SelectService(String),
@@ -133,6 +218,12 @@ pub enum Message {
     SaveEntry,
     DeleteEntry(String),
     VaultSaved(Result<VaultPayload, String>),
+    BackupCodesInputChanged(String),
+    TotpCodesServiceChanged(String),
+    AddBackupCodes(String),
+    AddBackupCodesFromTotpTab,
+    UseBackupCode { service: String, index: usize },
+    RemoveBackupCode { service: String, index: usize },
 
     // Audit & HIBP
     RefreshAudit,
@@ -143,6 +234,7 @@ pub enum Message {
     BackupDirChanged(String),
     PickBackupDir,
     BackupDirPicked(Option<PathBuf>),
+    RunFullBackup,
     RunGranularBackup,
     BackupCompleted(Result<Vec<PathBuf>, String>),
     RestoreFileChanged(String),
@@ -152,10 +244,57 @@ pub enum Message {
     RestoreOverwriteToggled(bool),
     RunRestoreBackup,
     RestoreCompleted(Result<(VaultPayload, String, MergeStats), String>),
+
+    // Wallets
+    SelectWallet(String),
+    ToggleWalletFieldReveal(String, usize),
+    StartAddWallet,
+    StartEditWallet(String),
+    CancelWalletEdit,
+    WalletEditorNameChanged(String),
+    WalletEditorTypeChanged(String),
+    WalletEditorAddField,
+    WalletEditorRemoveField(usize),
+    WalletEditorFieldNameChanged(usize, String),
+    WalletEditorFieldValueChanged(usize, String),
+    WalletEditorFieldSecretChanged(usize, bool),
+    SaveWallet,
+    DeleteWallet(String),
+
+    // Digital Safe
+    SafeNotesChanged(String),
+    PickSafeFileToAdd,
+    SafeFilePickedToAdd(Option<PathBuf>),
+    SafeFileAdded(Result<(SafeFileMeta, VaultPayload), String>),
+    PickSafeExportDest(String),
+    SafeExportDestPicked(String, Option<PathBuf>),
+    SafeFileExported(Result<PathBuf, String>),
+    RequestDeleteSafeFile(String),
+    CancelDeleteSafeFile,
+    ConfirmDeleteSafeFile(String),
+    SafeFileDeleted(Result<VaultPayload, String>),
+
+    // License
+    LicenseInputChanged(String),
+    ActivateLicense,
+    RemoveLicense,
+
+    // Change Master Password
+    PwCurrentChanged(String),
+    PwNewChanged(String),
+    PwConfirmChanged(String),
+    SubmitChangePassword,
+    PasswordChanged(Result<LoadedVaultSlot, String>),
 }
 
 struct App {
     app_state: AppState,
+    lang: Lang,
+    current_theme: AppTheme,
+    license_status: LicenseStatus,
+    license_input: String,
+
+    // Unlock screen
     vault_path_input: String,
     master_password: String,
     confirm_password: String,
@@ -163,7 +302,7 @@ struct App {
     unlock_busy: bool,
     unlock_error: Option<String>,
 
-    // Unlocked session
+    // Session
     active_tab: NavTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
@@ -171,8 +310,10 @@ struct App {
     selected_service: Option<String>,
     reveal_password: bool,
     editor: Option<EditorState>,
+    backup_codes_input: String,
+    totp_codes_service: String,
     saving: bool,
-    status_banner: Option<(String, bool)>,
+    toast: Option<(String, bool, Instant)>,
 
     // Audit
     audit_report: Option<AuditReport>,
@@ -190,6 +331,22 @@ struct App {
     restore_busy: bool,
     restore_summary: Option<String>,
 
+    // Wallets
+    selected_wallet_id: Option<String>,
+    revealed_wallet_fields: HashSet<(String, usize)>,
+    wallet_editor: Option<WalletEditorState>,
+
+    // Digital Safe
+    safe_notes_input: String,
+    pending_safe_delete_id: Option<String>,
+    safe_busy: bool,
+
+    // Change Master Password
+    pw_current: String,
+    pw_new: String,
+    pw_confirm: String,
+    pw_change_busy: bool,
+
     // Timers
     now_unix: u64,
     last_activity: Instant,
@@ -197,6 +354,7 @@ struct App {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
+        let cfg = paths::load_app_config();
         let default_path = paths::resolve_default_vault_path();
         let create_mode = !default_path.exists();
         let default_backup_dir = default_path
@@ -204,8 +362,26 @@ impl App {
             .map(|p| p.join("ENCRYPTED-BACKUPS"))
             .unwrap_or_else(|| PathBuf::from("ENCRYPTED-BACKUPS"));
 
+        let license_status = match paths::load_license_key() {
+            Some(tok) => license::verify_production_license(&tok, audit::Utc::now()),
+            None => LicenseStatus::Unlicensed,
+        };
+
+        let pro_themes = cfg!(feature = "dev-pro")
+            || license::is_feature_enabled(&license_status, ProFeature::Themes);
+        let initial_theme = if cfg.theme.can_use(pro_themes) {
+            cfg.theme
+        } else {
+            AppTheme::ObsidianDark
+        };
+
         let app = Self {
             app_state: AppState::new(),
+            lang: cfg.lang,
+            current_theme: initial_theme,
+            license_status,
+            license_input: String::new(),
+
             vault_path_input: default_path.to_string_lossy().to_string(),
             master_password: String::new(),
             confirm_password: String::new(),
@@ -220,8 +396,10 @@ impl App {
             selected_service: None,
             reveal_password: false,
             editor: None,
+            backup_codes_input: String::new(),
+            totp_codes_service: String::new(),
             saving: false,
-            status_banner: None,
+            toast: None,
 
             audit_report: None,
             hibp_running: false,
@@ -237,6 +415,19 @@ impl App {
             restore_busy: false,
             restore_summary: None,
 
+            selected_wallet_id: None,
+            revealed_wallet_fields: HashSet::new(),
+            wallet_editor: None,
+
+            safe_notes_input: String::new(),
+            pending_safe_delete_id: None,
+            safe_busy: false,
+
+            pw_current: String::new(),
+            pw_new: String::new(),
+            pw_confirm: String::new(),
+            pw_change_busy: false,
+
             now_unix: current_unix_secs(),
             last_activity: Instant::now(),
         };
@@ -244,25 +435,32 @@ impl App {
         (app, Task::none())
     }
 
-    fn title(&self) -> String {
-        if self.app_state.is_unlocked() {
-            "NorythmPasswd — Offline Vault".to_string()
-        } else {
-            "NorythmPasswd — Unlock Vault".to_string()
+    fn is_pro_enabled(&self, feature: ProFeature) -> bool {
+        if cfg!(feature = "dev-pro") {
+            return true;
         }
+        license::is_feature_enabled(&self.license_status, feature)
+    }
+
+    fn save_preferences(&self) {
+        let cfg = AppConfig {
+            vault_path: Some(self.vault_path_input.trim().to_string()),
+            lang: self.lang,
+            theme: self.current_theme,
+        };
+        paths::save_app_config(&cfg);
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.toast = Some((msg.into(), is_error, Instant::now()));
+    }
+
+    fn title(&self) -> String {
+        tr(self.lang, Key::AppName).to_string()
     }
 
     fn theme(&self) -> Theme {
-        Theme::custom(
-            "Norythm Dark".to_string(),
-            iced::theme::Palette {
-                background: Color::from_rgb(0.055, 0.064, 0.085),
-                text: Color::from_rgb(0.90, 0.93, 0.96),
-                primary: Color::from_rgb(0.24, 0.54, 0.95),
-                success: Color::from_rgb(0.22, 0.70, 0.34),
-                danger: Color::from_rgb(0.88, 0.27, 0.25),
-            },
-        )
+        self.current_theme.iced_theme()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -279,12 +477,25 @@ impl App {
         Subscription::batch([ticker, activity])
     }
 
+    /// Returns 0 for "Never", otherwise idle timeout in seconds.
     fn auto_lock_secs(&self) -> u64 {
-        self.vault_snapshot
+        match self
+            .vault_snapshot
             .as_ref()
             .and_then(|v| v.section_settings.auto_lock_time)
-            .filter(|&secs| secs >= 60)
-            .unwrap_or(DEFAULT_AUTO_LOCK_SECS)
+        {
+            Some(0) => 0,
+            Some(secs) if secs >= 60 => secs,
+            _ => DEFAULT_AUTO_LOCK_SECS,
+        }
+    }
+
+    fn vault_dir(&self) -> PathBuf {
+        PathBuf::from(self.vault_path_input.trim())
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
     }
 
     fn lock_and_clear(&mut self, reason: Option<String>) {
@@ -292,12 +503,23 @@ impl App {
         self.master_password.zeroize();
         self.confirm_password.zeroize();
         self.restore_password.zeroize();
+        self.backup_codes_input.zeroize();
+        self.pw_current.zeroize();
+        self.pw_new.zeroize();
+        self.pw_confirm.zeroize();
+        self.pw_change_busy = false;
         if let Some(mut ed) = self.editor.take() {
             ed.zeroize_secrets();
+        }
+        if let Some(mut wed) = self.wallet_editor.take() {
+            wed.zeroize_secrets();
         }
         self.vault_snapshot = None;
         self.selected_service = None;
         self.selected_section = None;
+        self.selected_wallet_id = None;
+        self.revealed_wallet_fields.clear();
+        self.pending_safe_delete_id = None;
         self.reveal_password = false;
         self.audit_report = None;
         self.hibp_results = None;
@@ -306,8 +528,9 @@ impl App {
         self.saving = false;
         self.backup_busy = false;
         self.restore_busy = false;
+        self.safe_busy = false;
         self.restore_summary = None;
-        self.status_banner = None;
+        self.toast = None;
         self.unlock_error = reason;
         self.active_tab = NavTab::Logins;
     }
@@ -326,12 +549,7 @@ impl App {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let Some(key) = key_opt else {
-            self.status_banner = Some(("Vault is locked.".to_string(), true));
-            return Task::none();
-        };
-        let Some(salt) = self.app_state.salt() else {
-            self.status_banner = Some(("Missing vault salt in memory.".to_string(), true));
+        let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
             return Task::none();
         };
         let params = self.app_state.argon2_params().unwrap_or_default();
@@ -358,15 +576,42 @@ impl App {
 
             Message::Tick => {
                 self.now_unix = current_unix_secs();
+                if let Some((_, _, shown_at)) = self.toast {
+                    if shown_at.elapsed() >= Duration::from_secs(TOAST_TTL_SECS) {
+                        self.toast = None;
+                    }
+                }
                 if self.app_state.is_unlocked() {
-                    let timeout = Duration::from_secs(self.auto_lock_secs());
-                    if self.last_activity.elapsed() >= timeout {
-                        self.lock_and_clear(Some(
-                            "Vault auto-locked after inactivity.".to_string(),
-                        ));
+                    let secs = self.auto_lock_secs();
+                    if secs > 0 && self.last_activity.elapsed() >= Duration::from_secs(secs) {
+                        let msg = tr(self.lang, Key::ErrAutoLocked).to_string();
+                        self.lock_and_clear(Some(msg));
                     }
                 }
                 Task::none()
+            }
+
+            Message::SetLang(lang) => {
+                self.lang = lang;
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::SetTheme(theme) => {
+                if theme.can_use(self.is_pro_enabled(ProFeature::Themes)) {
+                    self.current_theme = theme;
+                    self.save_preferences();
+                }
+                Task::none()
+            }
+
+            Message::SetAutoLock(secs) => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                next_payload.section_settings.auto_lock_time = Some(secs);
+                self.last_activity = Instant::now();
+                self.persist_payload(next_payload)
             }
 
             Message::VaultPathChanged(path) => {
@@ -379,8 +624,8 @@ impl App {
             Message::BrowseVaultFile => Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Select vault.enc")
-                        .add_filter("Vault Files", &["enc", "vault"])
+                        .set_title("vault.enc")
+                        .add_filter("Vault", &["enc", "vault"])
                         .pick_file()
                         .await
                         .map(|h| h.path().to_path_buf())
@@ -391,9 +636,9 @@ impl App {
             Message::BrowseNewVaultFile => Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Create New V3 Vault")
+                        .set_title("vault.enc")
                         .set_file_name("vault.enc")
-                        .add_filter("Vault Files", &["enc"])
+                        .add_filter("Vault", &["enc"])
                         .save_file()
                         .await
                         .map(|h| h.path().to_path_buf())
@@ -440,19 +685,18 @@ impl App {
                 }
                 let path_str = self.vault_path_input.trim().to_string();
                 if path_str.is_empty() {
-                    self.unlock_error = Some("Vault file path cannot be empty.".to_string());
+                    self.unlock_error = Some(tr(self.lang, Key::ErrEmptyPath).to_string());
                     return Task::none();
                 }
                 if self.master_password.is_empty() {
-                    self.unlock_error = Some("Master password cannot be empty.".to_string());
+                    self.unlock_error = Some(tr(self.lang, Key::ErrEmptyPassword).to_string());
                     return Task::none();
                 }
 
                 let vault_path = PathBuf::from(&path_str);
                 let is_create = self.create_mode || !vault_path.exists();
-
                 if is_create && self.master_password != self.confirm_password {
-                    self.unlock_error = Some("Master passwords do not match.".to_string());
+                    self.unlock_error = Some(tr(self.lang, Key::ErrPasswordMismatch).to_string());
                     return Task::none();
                 }
 
@@ -460,6 +704,7 @@ impl App {
                 self.confirm_password.zeroize();
                 self.unlock_busy = true;
                 self.unlock_error = None;
+                let invalid_msg = tr(self.lang, Key::ErrInvalidPassword).to_string();
 
                 Task::perform(
                     async move {
@@ -471,11 +716,11 @@ impl App {
                                 &salt,
                                 params,
                             )
-                            .map_err(|e| format!("Key derivation failed: {e}"))?;
+                            .map_err(|e| e.to_string())?;
                             let payload = VaultPayload::default();
                             vault::save_vault(&vault_path, key.as_ref(), salt, params, &payload)
                                 .await
-                                .map_err(|e| format!("Failed to create V3 vault: {e}"))?;
+                                .map_err(|e| e.to_string())?;
                             Ok((
                                 vault_path,
                                 Arc::new(Mutex::new(Some(LoadedVault {
@@ -495,9 +740,7 @@ impl App {
                                 legacy_salt.as_deref(),
                             )
                             .await
-                            .map_err(|_| {
-                                "Invalid master password or corrupted vault file.".to_string()
-                            })?;
+                            .map_err(|_| invalid_msg)?;
                             if loaded.upgraded {
                                 let _ = vault::save_vault(
                                     &vault_path,
@@ -525,12 +768,12 @@ impl App {
                     .unwrap_or_else(|e| e.into_inner())
                     .take()
                 else {
-                    self.unlock_error = Some("Failed to transfer unlocked vault.".to_string());
                     return Task::none();
                 };
                 self.unlock_error = None;
                 self.create_mode = false;
                 self.vault_path_input = vault_path.to_string_lossy().to_string();
+                self.save_preferences();
                 if let Some(parent) = vault_path.parent() {
                     *self
                         .app_state
@@ -548,14 +791,12 @@ impl App {
                 self.vault_snapshot = Some(loaded.payload);
                 self.refresh_audit();
                 self.last_activity = Instant::now();
-                self.status_banner = Some((
-                    if created {
-                        "Created new NPV3 Argon2id vault.".to_string()
-                    } else {
-                        "Vault unlocked.".to_string()
-                    },
-                    false,
-                ));
+                let toast_key = if created {
+                    Key::ToastVaultCreated
+                } else {
+                    Key::ToastVaultUnlocked
+                };
+                self.show_toast(tr(self.lang, toast_key), false);
                 Task::none()
             }
 
@@ -594,6 +835,7 @@ impl App {
                 }
                 self.selected_service = Some(name);
                 self.reveal_password = false;
+                self.backup_codes_input.zeroize();
                 Task::none()
             }
 
@@ -602,25 +844,14 @@ impl App {
                 Task::none()
             }
 
-            Message::CopySecret { label, value } => {
+            Message::CopySecret { label: _, value } => {
                 if value.is_empty() {
-                    self.status_banner = Some((format!("Nothing to copy for {label}."), true));
                     return Task::none();
                 }
                 match clipboard::copy_secret_with_autoclear(value, clipboard::CLIPBOARD_CLEAR_SECS)
                 {
-                    Ok(()) => {
-                        self.status_banner = Some((
-                            format!(
-                                "Copied {label} (SHA-256 verified auto-clear in {}s).",
-                                clipboard::CLIPBOARD_CLEAR_SECS
-                            ),
-                            false,
-                        ));
-                    }
-                    Err(e) => {
-                        self.status_banner = Some((e, true));
-                    }
+                    Ok(()) => self.show_toast(tr(self.lang, Key::ToastCopied), false),
+                    Err(e) => self.show_toast(e, true),
                 }
                 Task::none()
             }
@@ -660,49 +891,42 @@ impl App {
                 }
                 Task::none()
             }
-
             Message::EditorEmailChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.email = v;
                 }
                 Task::none()
             }
-
             Message::EditorPasswordChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.password = v;
                 }
                 Task::none()
             }
-
             Message::EditorSectionChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.section = v;
                 }
                 Task::none()
             }
-
             Message::EditorTotpChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.totp_secret = v;
                 }
                 Task::none()
             }
-
             Message::EditorPhoneChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.phone = v;
                 }
                 Task::none()
             }
-
             Message::EditorNotesChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.notes = v;
                 }
                 Task::none()
             }
-
             Message::EditorStarredChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.starred = v;
@@ -732,10 +956,8 @@ impl App {
                 };
                 let service_name = ed.service.trim().to_string();
                 if service_name.is_empty() {
-                    self.status_banner = Some(("Service name cannot be empty.".to_string(), true));
                     return Task::none();
                 }
-
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -777,18 +999,79 @@ impl App {
                 self.persist_payload(next_payload)
             }
 
+            Message::BackupCodesInputChanged(v) => {
+                self.backup_codes_input = v;
+                Task::none()
+            }
+
+            Message::TotpCodesServiceChanged(v) => {
+                self.totp_codes_service = v;
+                Task::none()
+            }
+
+            Message::AddBackupCodes(service) => self.append_backup_codes(service),
+
+            Message::AddBackupCodesFromTotpTab => {
+                let svc = self.totp_codes_service.trim().to_string();
+                if svc.is_empty() {
+                    return Task::none();
+                }
+                self.totp_codes_service.clear();
+                self.append_backup_codes(svc)
+            }
+
+            Message::UseBackupCode { service, index } => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if let Some(list) = next_payload.backups.get_mut(&service) {
+                    if index < list.len() {
+                        let code = list.remove(index);
+                        if list.is_empty() {
+                            next_payload.backups.remove(&service);
+                        }
+                        if let Err(e) = clipboard::copy_secret_with_autoclear(
+                            code,
+                            clipboard::CLIPBOARD_CLEAR_SECS,
+                        ) {
+                            self.show_toast(e, true);
+                        } else {
+                            self.show_toast(tr(self.lang, Key::ToastCodeUsed), false);
+                        }
+                        return self.persist_payload(next_payload);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::RemoveBackupCode { service, index } => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if let Some(list) = next_payload.backups.get_mut(&service) {
+                    if index < list.len() {
+                        list.remove(index);
+                        if list.is_empty() {
+                            next_payload.backups.remove(&service);
+                        }
+                        return self.persist_payload(next_payload);
+                    }
+                }
+                Task::none()
+            }
+
             Message::VaultSaved(Ok(saved_payload)) => {
                 self.saving = false;
                 self.app_state.set_vault(saved_payload.clone());
                 self.vault_snapshot = Some(saved_payload);
                 self.refresh_audit();
-                self.status_banner = Some(("Vault saved atomically (NPV3).".to_string(), false));
+                self.show_toast(tr(self.lang, Key::ToastSaved), false);
                 Task::none()
             }
 
             Message::VaultSaved(Err(e)) => {
                 self.saving = false;
-                self.status_banner = Some((format!("Failed to save vault: {e}"), true));
+                self.show_toast(e, true);
                 Task::none()
             }
 
@@ -798,7 +1081,7 @@ impl App {
             }
 
             Message::RunHibpCheck => {
-                if self.hibp_running {
+                if self.hibp_running || !self.is_pro_enabled(ProFeature::HibpScanner) {
                     return Task::none();
                 }
                 let Some(payload) = self.vault_snapshot.clone() else {
@@ -837,7 +1120,7 @@ impl App {
             Message::PickBackupDir => Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Choose Encrypted Backup Directory")
+                        .set_title("Backup Folder")
                         .pick_folder()
                         .await
                         .map(|h| h.path().to_path_buf())
@@ -852,61 +1135,29 @@ impl App {
 
             Message::BackupDirPicked(None) => Task::none(),
 
-            Message::RunGranularBackup => {
-                if self.backup_busy {
-                    return Task::none();
-                }
-                let dir_str = self.backup_dir_input.trim().to_string();
-                if dir_str.is_empty() {
-                    self.status_banner = Some(("Select a backup target directory first.".to_string(), true));
-                    return Task::none();
-                }
-                let Some(payload) = self.vault_snapshot.clone() else {
-                    return Task::none();
-                };
-                let key_opt = self
-                    .app_state
-                    .master_key
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
-                    return Task::none();
-                };
-                let params = self.app_state.argon2_params().unwrap_or_default();
-                let target_dir = PathBuf::from(dir_str);
+            Message::RunFullBackup => self.trigger_backup(false),
 
-                self.backup_busy = true;
-                Task::perform(
-                    async move {
-                        backup::export_all_granular_backups(
-                            &target_dir,
-                            &payload,
-                            &key,
-                            salt,
-                            params,
-                        )
-                        .await
-                        .map_err(|e| e.to_string())
-                    },
-                    Message::BackupCompleted,
-                )
+            Message::RunGranularBackup => {
+                if !self.is_pro_enabled(ProFeature::GranularBackups) {
+                    return Task::none();
+                }
+                self.trigger_backup(true)
             }
 
             Message::BackupCompleted(Ok(paths)) => {
                 self.backup_busy = false;
                 let count = paths.len();
                 self.last_exported_backups = paths;
-                self.status_banner = Some((
-                    format!("Exported {count} encrypted NPV3 backup snapshot(s)."),
+                self.show_toast(
+                    format!("{} ({count})", tr(self.lang, Key::ExportedFiles)),
                     false,
-                ));
+                );
                 Task::none()
             }
 
             Message::BackupCompleted(Err(e)) => {
                 self.backup_busy = false;
-                self.status_banner = Some((format!("Backup export failed: {e}"), true));
+                self.show_toast(e, true);
                 Task::none()
             }
 
@@ -918,8 +1169,8 @@ impl App {
             Message::PickRestoreFile => Task::perform(
                 async {
                     rfd::AsyncFileDialog::new()
-                        .set_title("Select Encrypted .npbak Backup")
-                        .add_filter("Encrypted Backup", &["npbak"])
+                        .set_title(".npbak")
+                        .add_filter("Backup", &["npbak"])
                         .pick_file()
                         .await
                         .map(|h| h.path().to_path_buf())
@@ -949,12 +1200,7 @@ impl App {
                     return Task::none();
                 }
                 let file_str = self.restore_file_input.trim().to_string();
-                if file_str.is_empty() {
-                    self.status_banner = Some(("Choose a .npbak file to restore.".to_string(), true));
-                    return Task::none();
-                }
-                if self.restore_password.is_empty() {
-                    self.status_banner = Some(("Enter the backup master password.".to_string(), true));
+                if file_str.is_empty() || self.restore_password.is_empty() {
                     return Task::none();
                 }
                 let Some(mut payload) = self.vault_snapshot.clone() else {
@@ -982,13 +1228,13 @@ impl App {
                     async move {
                         let env = backup::restore_encrypted_backup(&backup_path, &password)
                             .await
-                            .map_err(|e| format!("Failed to decrypt backup: {e}"))?;
+                            .map_err(|e| e.to_string())?;
                         password.zeroize();
                         let scope = env.scope.to_string();
                         let stats = backup::merge_backup_into_vault(&mut payload, env, overwrite);
                         vault::save_vault(&vault_path, key.as_ref(), salt, params, &payload)
                             .await
-                            .map_err(|e| format!("Failed to save merged vault: {e}"))?;
+                            .map_err(|e| e.to_string())?;
                         Ok((payload, scope, stats))
                     },
                     Message::RestoreCompleted,
@@ -1001,34 +1247,591 @@ impl App {
                 self.vault_snapshot = Some(merged_payload);
                 self.refresh_audit();
                 let summary = format!(
-                    "Restored {scope}: entries +{} ~{} (skipped {}), TOTP ~{}, backup codes +{} ~{}.",
+                    "{scope}: +{} ~{} (skip {}) · TOTP ~{} · codes +{}",
                     stats.entries_added,
                     stats.entries_updated,
                     stats.entries_skipped,
                     stats.totp_updated,
                     stats.backup_codes_added,
-                    stats.backup_codes_updated,
                 );
                 self.restore_summary = Some(summary.clone());
-                self.status_banner = Some((summary, false));
+                self.show_toast(summary, false);
                 Task::none()
             }
 
             Message::RestoreCompleted(Err(e)) => {
                 self.restore_busy = false;
-                self.status_banner = Some((e, true));
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            // Wallets
+            Message::SelectWallet(id) => {
+                if let Some(mut ed) = self.wallet_editor.take() {
+                    ed.zeroize_secrets();
+                }
+                self.selected_wallet_id = Some(id);
+                Task::none()
+            }
+
+            Message::ToggleWalletFieldReveal(id, idx) => {
+                let key = (id, idx);
+                if !self.revealed_wallet_fields.remove(&key) {
+                    self.revealed_wallet_fields.insert(key);
+                }
+                Task::none()
+            }
+
+            Message::StartAddWallet => {
+                if !self.is_pro_enabled(ProFeature::Wallets) {
+                    return Task::none();
+                }
+                self.wallet_editor = Some(WalletEditorState::new_empty());
+                Task::none()
+            }
+
+            Message::StartEditWallet(id) => {
+                if !self.is_pro_enabled(ProFeature::Wallets) {
+                    return Task::none();
+                }
+                if let Some(w) = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.get_wallet(&id))
+                {
+                    self.wallet_editor = Some(WalletEditorState::from_wallet(w));
+                }
+                Task::none()
+            }
+
+            Message::CancelWalletEdit => {
+                if let Some(mut ed) = self.wallet_editor.take() {
+                    ed.zeroize_secrets();
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorNameChanged(v) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    ed.name = v;
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorTypeChanged(v) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    ed.wallet_type = v;
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorAddField => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    ed.fields.push(WalletFieldDraft {
+                        name: String::new(),
+                        value: String::new(),
+                        is_secret: false,
+                    });
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorRemoveField(idx) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    if idx < ed.fields.len() {
+                        ed.fields.remove(idx);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorFieldNameChanged(idx, v) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    if let Some(f) = ed.fields.get_mut(idx) {
+                        f.name = v;
+                    }
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorFieldValueChanged(idx, v) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    if let Some(f) = ed.fields.get_mut(idx) {
+                        f.value = v;
+                    }
+                }
+                Task::none()
+            }
+
+            Message::WalletEditorFieldSecretChanged(idx, v) => {
+                if let Some(ed) = self.wallet_editor.as_mut() {
+                    if let Some(f) = ed.fields.get_mut(idx) {
+                        f.is_secret = v;
+                    }
+                }
+                Task::none()
+            }
+
+            Message::SaveWallet => {
+                if self.saving || !self.is_pro_enabled(ProFeature::Wallets) {
+                    return Task::none();
+                }
+                let Some(ed) = self.wallet_editor.clone() else {
+                    return Task::none();
+                };
+                if ed.name.trim().is_empty() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let mut w = Wallet::default();
+                if let Some(id) = ed.id {
+                    w.id = id;
+                }
+                w.name = ed.name.trim().to_string();
+                w.wallet_type = ed.wallet_type;
+                w.fields = ed
+                    .fields
+                    .into_iter()
+                    .filter(|f| !f.name.trim().is_empty() || !f.value.is_empty())
+                    .map(|f| {
+                        let mut wf = WalletField::default();
+                        wf.name = f.name.trim().to_string();
+                        wf.value = f.value;
+                        wf.is_secret = f.is_secret;
+                        wf
+                    })
+                    .collect();
+
+                let id = next_payload.add_wallet(w);
+                self.selected_wallet_id = Some(id);
+                if let Some(mut old_ed) = self.wallet_editor.take() {
+                    old_ed.zeroize_secrets();
+                }
+                self.persist_payload(next_payload)
+            }
+
+            Message::DeleteWallet(id) => {
+                if self.saving {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                next_payload.remove_wallet(&id);
+                if self.selected_wallet_id.as_deref() == Some(id.as_str()) {
+                    self.selected_wallet_id = None;
+                }
+                self.persist_payload(next_payload)
+            }
+
+            // Digital Safe
+            Message::SafeNotesChanged(v) => {
+                self.safe_notes_input = v;
+                Task::none()
+            }
+
+            Message::PickSafeFileToAdd => {
+                if self.safe_busy || !self.is_pro_enabled(ProFeature::DigitalSafe) {
+                    return Task::none();
+                }
+                Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Encrypt File")
+                            .pick_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::SafeFilePickedToAdd,
+                )
+            }
+
+            Message::SafeFilePickedToAdd(None) => Task::none(),
+
+            Message::SafeFilePickedToAdd(Some(src_path)) => {
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let key_opt = self
+                    .app_state
+                    .master_key
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
+                    return Task::none();
+                };
+                let params = self.app_state.argon2_params().unwrap_or_default();
+                let vault_path = PathBuf::from(self.vault_path_input.trim());
+                let vault_dir = self.vault_dir();
+                let notes = std::mem::take(&mut self.safe_notes_input);
+
+                self.safe_busy = true;
+                Task::perform(
+                    async move {
+                        let meta =
+                            safe::add_safe_file(&vault_dir, &src_path, notes, &key, salt, params)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        next_payload.safe_files.push(meta.clone());
+                        vault::save_vault(&vault_path, key.as_ref(), salt, params, &next_payload)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok((meta, next_payload))
+                    },
+                    Message::SafeFileAdded,
+                )
+            }
+
+            Message::SafeFileAdded(Ok((_meta, saved_payload))) => {
+                self.safe_busy = false;
+                self.app_state.set_vault(saved_payload.clone());
+                self.vault_snapshot = Some(saved_payload);
+                self.show_toast(tr(self.lang, Key::ToastFileAdded), false);
+                Task::none()
+            }
+
+            Message::SafeFileAdded(Err(e)) => {
+                self.safe_busy = false;
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            Message::PickSafeExportDest(id) => {
+                let default_name = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.safe_files.iter().find(|f| f.id == id))
+                    .map(|f| f.original_name.clone())
+                    .unwrap_or_else(|| "decrypted.bin".to_string());
+                Task::perform(
+                    async move {
+                        let picked = rfd::AsyncFileDialog::new()
+                            .set_title("Export Safe File")
+                            .set_file_name(&default_name)
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf());
+                        (id, picked)
+                    },
+                    |(id, dest)| Message::SafeExportDestPicked(id, dest),
+                )
+            }
+
+            Message::SafeExportDestPicked(_, None) => Task::none(),
+
+            Message::SafeExportDestPicked(id, Some(dest_path)) => {
+                let Some(meta) = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.safe_files.iter().find(|f| f.id == id))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let key_opt = self
+                    .app_state
+                    .master_key
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let Some(key) = key_opt else {
+                    return Task::none();
+                };
+                let vault_dir = self.vault_dir();
+                Task::perform(
+                    async move {
+                        safe::export_safe_file(&vault_dir, &meta, &dest_path, &key)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    Message::SafeFileExported,
+                )
+            }
+
+            Message::SafeFileExported(Ok(_path)) => {
+                self.show_toast(tr(self.lang, Key::ToastFileExported), false);
+                Task::none()
+            }
+
+            Message::SafeFileExported(Err(e)) => {
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            Message::RequestDeleteSafeFile(id) => {
+                self.pending_safe_delete_id = Some(id);
+                Task::none()
+            }
+
+            Message::CancelDeleteSafeFile => {
+                self.pending_safe_delete_id = None;
+                Task::none()
+            }
+
+            Message::ConfirmDeleteSafeFile(id) => {
+                self.pending_safe_delete_id = None;
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let key_opt = self
+                    .app_state
+                    .master_key
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
+                    return Task::none();
+                };
+                let params = self.app_state.argon2_params().unwrap_or_default();
+                let vault_path = PathBuf::from(self.vault_path_input.trim());
+                let vault_dir = self.vault_dir();
+
+                self.safe_busy = true;
+                Task::perform(
+                    async move {
+                        if let Err(e) = safe::delete_safe_file(&vault_dir, &id).await {
+                            if !matches!(e, safe::SafeError::NotFound(_)) {
+                                return Err(e.to_string());
+                            }
+                        }
+                        next_payload.safe_files.retain(|f| f.id != id);
+                        vault::save_vault(&vault_path, key.as_ref(), salt, params, &next_payload)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(next_payload)
+                    },
+                    Message::SafeFileDeleted,
+                )
+            }
+
+            Message::SafeFileDeleted(Ok(saved_payload)) => {
+                self.safe_busy = false;
+                self.app_state.set_vault(saved_payload.clone());
+                self.vault_snapshot = Some(saved_payload);
+                self.show_toast(tr(self.lang, Key::ToastFileDeleted), false);
+                Task::none()
+            }
+
+            Message::SafeFileDeleted(Err(e)) => {
+                self.safe_busy = false;
+                self.show_toast(e, true);
+                Task::none()
+            }
+
+            // Offline Ed25519 License
+            Message::LicenseInputChanged(v) => {
+                self.license_input = v;
+                Task::none()
+            }
+
+            Message::ActivateLicense => {
+                let tok = self.license_input.trim().to_string();
+                let status = license::verify_production_license(&tok, audit::Utc::now());
+                match status {
+                    LicenseStatus::Active(_) => {
+                        if let Err(e) = paths::save_license_key(&tok) {
+                            self.show_toast(e, true);
+                        } else {
+                            self.license_status = status;
+                            self.license_input.clear();
+                            self.show_toast(tr(self.lang, Key::ToastLicenseActivated), false);
+                        }
+                    }
+                    other => {
+                        let err_msg = match &other {
+                            LicenseStatus::Invalid(r) => r.clone(),
+                            LicenseStatus::Expired(_) => {
+                                tr(self.lang, Key::StatusExpired).to_string()
+                            }
+                            _ => tr(self.lang, Key::StatusInvalid).to_string(),
+                        };
+                        self.license_status = other;
+                        self.show_toast(err_msg, true);
+                    }
+                }
+                Task::none()
+            }
+
+            Message::RemoveLicense => {
+                let _ = paths::remove_license_key();
+                self.license_status = LicenseStatus::Unlicensed;
+                self.license_input.clear();
+                if !self
+                    .current_theme
+                    .can_use(self.is_pro_enabled(ProFeature::Themes))
+                {
+                    self.current_theme = AppTheme::ObsidianDark;
+                    self.save_preferences();
+                }
+                self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false);
+                Task::none()
+            }
+
+            // Change Master Password
+            Message::PwCurrentChanged(v) => {
+                self.pw_current = v;
+                Task::none()
+            }
+            Message::PwNewChanged(v) => {
+                self.pw_new = v;
+                Task::none()
+            }
+            Message::PwConfirmChanged(v) => {
+                self.pw_confirm = v;
+                Task::none()
+            }
+            Message::SubmitChangePassword => {
+                if self.pw_change_busy {
+                    return Task::none();
+                }
+                if self.pw_current.is_empty() {
+                    self.show_toast(tr(self.lang, Key::ErrEmptyPassword), true);
+                    return Task::none();
+                }
+                if self.pw_new.chars().count() < 8 {
+                    self.show_toast(tr(self.lang, Key::ErrWeakNewPassword), true);
+                    return Task::none();
+                }
+                if self.pw_new != self.pw_confirm {
+                    self.show_toast(tr(self.lang, Key::ErrPasswordMismatch), true);
+                    return Task::none();
+                }
+
+                let vault_path = PathBuf::from(self.vault_path_input.trim());
+                let mut cur_pw = std::mem::take(&mut self.pw_current);
+                let mut new_pw = std::mem::take(&mut self.pw_new);
+                self.pw_confirm.zeroize();
+                self.pw_change_busy = true;
+
+                Task::perform(
+                    async move {
+                        let legacy_salt = paths::read_legacy_salt_for_vault(&vault_path);
+                        let res = vault::change_master_password(
+                            &vault_path,
+                            &cur_pw,
+                            &new_pw,
+                            legacy_salt.as_deref(),
+                        )
+                        .await
+                        .map(|(payload, key, salt, params)| {
+                            Arc::new(Mutex::new(Some(LoadedVault {
+                                payload,
+                                key,
+                                salt,
+                                params,
+                                upgraded: false,
+                            })))
+                        })
+                        .map_err(|e| e.to_string());
+                        cur_pw.zeroize();
+                        new_pw.zeroize();
+                        res
+                    },
+                    Message::PasswordChanged,
+                )
+            }
+            Message::PasswordChanged(Ok(slot)) => {
+                self.pw_change_busy = false;
+                if let Some(loaded) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    self.app_state
+                        .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
+                    self.app_state.set_vault(loaded.payload.clone());
+                    self.vault_snapshot = Some(loaded.payload);
+                    self.refresh_audit();
+                    self.show_toast(tr(self.lang, Key::ToastPasswordChanged), false);
+                }
+                Task::none()
+            }
+            Message::PasswordChanged(Err(e)) => {
+                self.pw_change_busy = false;
+                self.show_toast(e, true);
                 Task::none()
             }
         }
     }
 
+    fn append_backup_codes(&mut self, service: String) -> Task<Message> {
+        let parsed: Vec<String> = self
+            .backup_codes_input
+            .split([',', '\n', '\r', '\t', ' '])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.backup_codes_input.zeroize();
+        if parsed.is_empty() {
+            return Task::none();
+        }
+        let Some(mut next_payload) = self.vault_snapshot.clone() else {
+            return Task::none();
+        };
+        let entry = next_payload.backups.entry(service).or_default();
+        for code in parsed {
+            if !entry.contains(&code) {
+                entry.push(code);
+            }
+        }
+        self.persist_payload(next_payload)
+    }
+
+    fn trigger_backup(&mut self, granular: bool) -> Task<Message> {
+        if self.backup_busy {
+            return Task::none();
+        }
+        let dir_str = self.backup_dir_input.trim().to_string();
+        if dir_str.is_empty() {
+            return Task::none();
+        }
+        let Some(payload) = self.vault_snapshot.clone() else {
+            return Task::none();
+        };
+        let key_opt = self
+            .app_state
+            .master_key
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (Some(key), Some(salt)) = (key_opt, self.app_state.salt()) else {
+            return Task::none();
+        };
+        let params = self.app_state.argon2_params().unwrap_or_default();
+        let target_dir = PathBuf::from(dir_str);
+
+        self.backup_busy = true;
+        Task::perform(
+            async move {
+                if granular {
+                    backup::export_all_granular_backups(&target_dir, &payload, &key, salt, params)
+                        .await
+                        .map_err(|e| e.to_string())
+                } else {
+                    let p = backup::export_encrypted_backup(
+                        &target_dir,
+                        &payload,
+                        BackupScope::FullVault,
+                        &key,
+                        salt,
+                        params,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    Ok(vec![p])
+                }
+            },
+            Message::BackupCompleted,
+        )
+    }
+
     fn view(&self) -> Element<'_, Message> {
+        let tokens = self.current_theme.tokens();
         if !self.app_state.is_unlocked() {
-            return self.unlock_view();
+            return self.unlock_view(tokens);
         }
 
-        let sidebar = self.sidebar_view();
-        let main_content = match self.active_tab {
+        let sidebar = self.sidebar_view(tokens);
+        let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Logins => {
                 if let Some(ref payload) = self.vault_snapshot {
                     views::logins::logins_view(
@@ -1038,250 +1841,375 @@ impl App {
                         self.selected_service.as_deref(),
                         self.reveal_password,
                         self.editor.as_ref(),
+                        &self.backup_codes_input,
                         self.now_unix,
                         self.saving,
+                        self.lang,
+                        tokens,
                     )
                 } else {
-                    text("Loading vault...").into()
+                    txt("").into()
                 }
             }
             NavTab::Totp => {
                 if let Some(ref payload) = self.vault_snapshot {
-                    views::logins::totp_view(payload, self.now_unix)
+                    views::logins::totp_view(
+                        payload,
+                        self.now_unix,
+                        &self.totp_codes_service,
+                        &self.backup_codes_input,
+                        self.lang,
+                        tokens,
+                    )
                 } else {
-                    text("Loading vault...").into()
+                    txt("").into()
                 }
             }
             NavTab::Audit => views::audit::audit_view(
                 self.audit_report.as_ref(),
+                self.is_pro_enabled(ProFeature::HibpScanner),
                 self.hibp_running,
                 self.hibp_results.as_deref(),
                 self.hibp_error.as_deref(),
+                self.lang,
+                tokens,
             ),
             NavTab::Backups => views::backups::backups_view(
                 &self.backup_dir_input,
                 &self.last_exported_backups,
                 self.backup_busy,
+                self.is_pro_enabled(ProFeature::GranularBackups),
                 &self.restore_file_input,
                 &self.restore_password,
                 self.restore_overwrite,
                 self.restore_busy,
                 self.restore_summary.as_deref(),
+                self.lang,
+                tokens,
             ),
-            NavTab::Wallets => views::placeholders::wallets_placeholder(
-                self.vault_snapshot
-                    .as_ref()
-                    .map(|v| v.wallets.len())
-                    .unwrap_or(0),
-            ),
-            NavTab::Safe => views::placeholders::safe_placeholder(
-                self.vault_snapshot
-                    .as_ref()
-                    .map(|v| v.safe_files.len())
-                    .unwrap_or(0),
-            ),
-            NavTab::Settings => views::placeholders::settings_placeholder(
-                &self.vault_path_input,
-                self.auto_lock_secs() / 60,
+            NavTab::Wallets => {
+                if let Some(ref payload) = self.vault_snapshot {
+                    views::wallets::wallets_view(
+                        payload,
+                        self.selected_wallet_id.as_deref(),
+                        &self.revealed_wallet_fields,
+                        self.wallet_editor.as_ref(),
+                        self.is_pro_enabled(ProFeature::Wallets),
+                        self.saving,
+                        self.lang,
+                        tokens,
+                    )
+                } else {
+                    txt("").into()
+                }
+            }
+            NavTab::Safe => {
+                if let Some(ref payload) = self.vault_snapshot {
+                    views::safe::safe_view(
+                        payload,
+                        &self.safe_notes_input,
+                        self.pending_safe_delete_id.as_deref(),
+                        self.is_pro_enabled(ProFeature::DigitalSafe),
+                        self.safe_busy,
+                        self.lang,
+                        tokens,
+                    )
+                } else {
+                    txt("").into()
+                }
+            }
+            NavTab::Settings => views::settings::settings_view(
+                self.lang,
+                self.current_theme,
+                self.is_pro_enabled(ProFeature::Themes),
+                self.auto_lock_secs(),
+                &self.license_status,
+                &self.license_input,
+                &self.pw_current,
+                &self.pw_new,
+                &self.pw_confirm,
+                self.pw_change_busy,
+                cfg!(feature = "dev-pro"),
+                tokens,
             ),
         };
 
-        let mut workspace = column![].spacing(10).padding(18).height(Length::Fill);
-        if let Some((ref msg, is_err)) = self.status_banner {
+        let mut workspace = column![].spacing(10).padding(14).height(Length::Fill);
+        if let Some((ref msg, is_err, _)) = self.toast {
             workspace = workspace.push(
-                container(text(msg).size(13).color(if is_err {
-                    views::ACCENT_RED
-                } else {
-                    views::ACCENT_GREEN
-                }))
-                .padding(Padding::from([8, 12]))
-                .width(Length::Fill)
-                .style(views::surface_style),
+                row![
+                    space::horizontal(),
+                    container(txt(msg).size(12).color(if is_err {
+                        tokens.danger
+                    } else {
+                        tokens.success
+                    }))
+                    .padding(Padding::from([6, 12]))
+                    .style(toast_style(tokens, is_err)),
+                ]
+                .width(Length::Fill),
             );
         }
         workspace = workspace.push(main_content);
 
-        row![sidebar, container(workspace).width(Length::Fill).height(Length::Fill)]
-            .height(Length::Fill)
-            .into()
+        row![
+            sidebar,
+            container(workspace).width(Length::Fill).height(Length::Fill)
+        ]
+        .height(Length::Fill)
+        .into()
     }
 
-    fn sidebar_view(&self) -> Element<'_, Message> {
-        let tabs: [(NavTab, &str); 7] = [
-            (NavTab::Logins, "Logins"),
-            (NavTab::Totp, "2FA / TOTP"),
-            (NavTab::Audit, "Security Audit"),
-            (NavTab::Backups, "Backups"),
-            (NavTab::Wallets, "Wallets"),
-            (NavTab::Safe, "Digital Safe"),
-            (NavTab::Settings, "Settings & Pro"),
+    fn sidebar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
+        let tabs: [(NavTab, Icon, Key); 7] = [
+            (NavTab::Logins, Icon::Key, Key::TabLogins),
+            (NavTab::Totp, Icon::Shield, Key::TabTotp),
+            (NavTab::Audit, Icon::Shield, Key::TabAudit),
+            (NavTab::Backups, Icon::Backup, Key::TabBackups),
+            (NavTab::Wallets, Icon::Wallet, Key::TabWallets),
+            (NavTab::Safe, Icon::File, Key::TabSafe),
+            (NavTab::Settings, Icon::Settings, Key::TabSettings),
         ];
 
+        let tier_badge = if cfg!(feature = "dev-pro") {
+            badge(tr(self.lang, Key::DevProBadge), tokens.success)
+        } else if self.is_pro_enabled(ProFeature::Themes) {
+            badge(tr(self.lang, Key::ProTier), tokens.success)
+        } else {
+            badge(tr(self.lang, Key::FreeTier), tokens.text_muted)
+        };
+
         let mut nav = column![
-            text("NorythmPasswd").size(19),
-            text("Offline NPV3 Vault").size(11).color(views::TEXT_MUTED),
-            horizontal_rule(1),
+            row![
+                icon(Icon::Lock, 17.0, tokens.accent),
+                txt(tr(self.lang, Key::AppName)).size(16),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                badge(tr(self.lang, Key::OfflineBadge), tokens.accent),
+                tier_badge,
+            ]
+            .spacing(6),
+            rule::horizontal(1),
         ]
         .spacing(8);
 
-        for (tab, label) in tabs {
+        for (tab, ic, key) in tabs {
             let active = self.active_tab == tab;
+            let ic_color = if active { tokens.accent } else { tokens.text_muted };
             nav = nav.push(
-                button(text(label).size(14))
-                    .on_press(Message::SelectTab(tab))
-                    .width(Length::Fill)
-                    .padding(Padding::from([10, 12]))
-                    .style(if active {
-                        button::primary
-                    } else {
-                        button::text
-                    }),
+                button(
+                    row![
+                        icon(ic, 15.0, ic_color),
+                        t(self.lang, key).size(13),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectTab(tab))
+                .width(Length::Fill)
+                .padding(Padding::from([9, 10]))
+                .style(nav_btn(tokens, active)),
             );
         }
 
-        let remaining = self
-            .auto_lock_secs()
-            .saturating_sub(self.last_activity.elapsed().as_secs());
-
-        let footer = column![
-            horizontal_rule(1),
-            text(format!(
-                "Auto-lock in {:02}:{:02}",
+        let lock_secs = self.auto_lock_secs();
+        let timer_text = if lock_secs == 0 {
+            format!(
+                "{}: {}",
+                tr(self.lang, Key::AutoLockPrefix),
+                tr(self.lang, Key::Never)
+            )
+        } else {
+            let remaining = lock_secs.saturating_sub(self.last_activity.elapsed().as_secs());
+            format!(
+                "{}: {:02}:{:02}",
+                tr(self.lang, Key::AutoLockPrefix),
                 remaining / 60,
                 remaining % 60
-            ))
-            .size(11)
-            .color(views::TEXT_MUTED),
-            button(text("Lock Vault").size(14))
-                .on_press(Message::LockVault)
-                .width(Length::Fill)
-                .padding(Padding::from([10, 12]))
-                .style(button::danger),
+            )
+        };
+
+        let footer = column![
+            rule::horizontal(1),
+            txt(timer_text).size(11).color(tokens.text_muted),
+            button(
+                row![
+                    icon(Icon::Lock, 14.0, tokens.danger),
+                    t(self.lang, Key::LockVault).size(13),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::LockVault)
+            .width(Length::Fill)
+            .padding(Padding::from([9, 10]))
+            .style(danger_btn(tokens)),
         ]
         .spacing(8);
 
         container(
-            column![
-                nav,
-                container(column![]).height(Length::Fill),
-                footer,
-            ]
-            .height(Length::Fill),
+            column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
         )
-        .width(Length::Fixed(220.0))
+        .width(Length::Fixed(210.0))
         .height(Length::Fill)
-        .padding(14)
-        .style(views::sidebar_style)
+        .padding(12)
+        .style(sidebar_style(tokens))
         .into()
     }
 
-    fn unlock_view(&self) -> Element<'_, Message> {
+    fn unlock_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
         let vault_exists = PathBuf::from(self.vault_path_input.trim()).exists();
         let is_create = self.create_mode || !vault_exists;
 
-        let action_label = if self.unlock_busy {
+        let action_key = if self.unlock_busy {
             if is_create {
-                "Deriving Argon2id Key & Creating..."
+                Key::Creating
             } else {
-                "Deriving Argon2id Key & Unlocking..."
+                Key::Unlocking
             }
         } else if is_create {
-            "Create V3 Vault"
+            Key::CreateVault
         } else {
-            "Unlock Vault"
+            Key::Unlock
         };
 
         let submit_btn = if self.unlock_busy {
-            button(text(action_label).size(15))
+            button(t(self.lang, action_key).size(14))
                 .width(Length::Fill)
-                .padding(Padding::from([12, 18]))
-                .style(button::primary)
+                .padding(Padding::from([11, 16]))
+                .style(primary_btn(tokens))
         } else {
-            button(text(action_label).size(15))
+            button(t(self.lang, action_key).size(14))
                 .on_press(Message::SubmitUnlockOrCreate)
                 .width(Length::Fill)
-                .padding(Padding::from([12, 18]))
-                .style(button::primary)
+                .padding(Padding::from([11, 16]))
+                .style(primary_btn(tokens))
         };
 
+        let lang_toggle = row![
+            icon(Icon::Globe, 14.0, tokens.text_muted),
+            button(txt("EN").size(11))
+                .on_press(Message::SetLang(Lang::En))
+                .padding(Padding::from([4, 9]))
+                .style(if self.lang == Lang::En {
+                    primary_btn(tokens)
+                } else {
+                    secondary_btn(tokens)
+                }),
+            button(txt("عربي").size(11))
+                .on_press(Message::SetLang(Lang::Ar))
+                .padding(Padding::from([4, 9]))
+                .style(if self.lang == Lang::Ar {
+                    primary_btn(tokens)
+                } else {
+                    secondary_btn(tokens)
+                }),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center);
+
         let mut card = column![
-            text("NorythmPasswd").size(28),
-            text("100% Offline-First Authenticated Vault (NPV3 / Argon2id + AES-256-GCM)")
-                .size(12)
-                .color(views::TEXT_MUTED),
-            horizontal_rule(1),
             row![
-                button(text("Open Existing").size(13))
+                row![
+                    icon(Icon::Lock, 20.0, tokens.accent),
+                    txt(tr(self.lang, Key::AppName)).size(22),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                space::horizontal(),
+                lang_toggle,
+            ]
+            .align_y(Alignment::Center),
+            row![badge(tr(self.lang, Key::OfflineBadge), tokens.accent)],
+            rule::horizontal(1),
+            row![
+                button(t(self.lang, Key::OpenVault).size(12))
                     .on_press(Message::ToggleCreateMode(false))
                     .padding(Padding::from([7, 14]))
                     .style(if !is_create {
-                        button::primary
+                        primary_btn(tokens)
                     } else {
-                        button::secondary
+                        secondary_btn(tokens)
                     }),
-                button(text("Create New Vault").size(13))
+                button(t(self.lang, Key::NewVault).size(12))
                     .on_press(Message::ToggleCreateMode(true))
                     .padding(Padding::from([7, 14]))
                     .style(if is_create {
-                        button::primary
+                        primary_btn(tokens)
                     } else {
-                        button::secondary
+                        secondary_btn(tokens)
                     }),
-                horizontal_space(),
             ]
             .spacing(8),
-            text("Vault File Path").size(12).color(views::TEXT_MUTED),
+            t(self.lang, Key::VaultPath)
+                .size(11)
+                .color(tokens.text_muted),
             row![
-                text_input("/path/to/vault.enc", &self.vault_path_input)
+                input("/path/to/vault.enc", &self.vault_path_input, self.lang)
                     .on_input(Message::VaultPathChanged)
-                    .padding(10)
+                    .padding(9)
+                    .style(input_style(tokens))
                     .width(Length::Fill),
-                button(text("Browse").size(13))
+                button(t(self.lang, Key::Browse).size(12))
                     .on_press(if is_create {
                         Message::BrowseNewVaultFile
                     } else {
                         Message::BrowseVaultFile
                     })
-                    .padding(Padding::from([10, 14]))
-                    .style(button::secondary),
+                    .padding(Padding::from([9, 12]))
+                    .style(secondary_btn(tokens)),
             ]
             .spacing(8),
-            text("Master Password").size(12).color(views::TEXT_MUTED),
-            text_input("Enter master password...", &self.master_password)
-                .on_input(Message::MasterPasswordChanged)
-                .on_submit(Message::SubmitUnlockOrCreate)
-                .secure(true)
-                .padding(10),
+            t(self.lang, Key::MasterPassword)
+                .size(11)
+                .color(tokens.text_muted),
+            input(
+                tr(self.lang, Key::MasterPassword),
+                &self.master_password,
+                self.lang
+            )
+            .on_input(Message::MasterPasswordChanged)
+            .on_submit(Message::SubmitUnlockOrCreate)
+            .secure(true)
+            .padding(9)
+            .style(input_style(tokens)),
         ]
         .spacing(10);
 
         if is_create {
             card = card
                 .push(
-                    text("Confirm Master Password")
-                        .size(12)
-                        .color(views::TEXT_MUTED),
+                    t(self.lang, Key::ConfirmPassword)
+                        .size(11)
+                        .color(tokens.text_muted),
                 )
                 .push(
-                    text_input("Re-enter master password...", &self.confirm_password)
-                        .on_input(Message::ConfirmPasswordChanged)
-                        .on_submit(Message::SubmitUnlockOrCreate)
-                        .secure(true)
-                        .padding(10),
+                    input(
+                        tr(self.lang, Key::ConfirmPassword),
+                        &self.confirm_password,
+                        self.lang,
+                    )
+                    .on_input(Message::ConfirmPasswordChanged)
+                    .on_submit(Message::SubmitUnlockOrCreate)
+                    .secure(true)
+                    .padding(9)
+                    .style(input_style(tokens)),
                 );
         }
 
         if let Some(ref err) = self.unlock_error {
-            card = card.push(text(err).size(13).color(views::ACCENT_RED));
+            card = card.push(txt_block(err, self.lang).size(12).color(tokens.danger));
         }
 
         card = card.push(submit_btn);
 
         container(
             container(card)
-                .width(Length::Fixed(520.0))
-                .padding(26)
-                .style(views::card_style),
+                .width(Length::Fixed(480.0))
+                .padding(24)
+                .style(card_style(tokens)),
         )
         .width(Length::Fill)
         .height(Length::Fill)

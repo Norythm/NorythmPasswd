@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto;
 
+pub const REVOKED_LICENSE_IDS: &[&str] = &[];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LicenseTier {
@@ -52,6 +54,15 @@ pub fn verify_license(
     verifying_key: &VerifyingKey,
     now: DateTime<Utc>,
 ) -> LicenseStatus {
+    verify_license_with_revocations(token, verifying_key, now, REVOKED_LICENSE_IDS)
+}
+
+pub fn verify_license_with_revocations(
+    token: &str,
+    verifying_key: &VerifyingKey,
+    now: DateTime<Utc>,
+    revoked_ids: &[&str],
+) -> LicenseStatus {
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return LicenseStatus::Unlicensed;
@@ -68,6 +79,13 @@ pub fn verify_license(
 
     if claims.sub.trim().is_empty() {
         return LicenseStatus::Invalid("license subject is empty".to_string());
+    }
+
+    if revoked_ids
+        .iter()
+        .any(|id| id.trim().eq_ignore_ascii_case(claims.sub.trim()))
+    {
+        return LicenseStatus::Invalid("license has been revoked".to_string());
     }
 
     match claims.plan {
@@ -241,6 +259,31 @@ mod tests {
         assert_eq!(free_status, LicenseStatus::Active(free_claims));
         for feature in ALL_FEATURES {
             assert!(!is_feature_enabled(&free_status, feature));
+        }
+    }
+
+    #[test]
+    fn revoked_license_id_rejected_and_features_disabled() {
+        let (priv_hex, vk) = generate_ephemeral_keypair();
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let claims = LicenseClaims {
+            sub: "user_revoked_42".to_string(),
+            tier: LicenseTier::Pro,
+            plan: LicensePlan::Lifetime,
+            issued_at: now - Duration::days(10),
+            expires_at: None,
+        };
+        let token = sign_claims(&priv_hex, &claims);
+
+        assert_eq!(
+            verify_license_with_revocations(&token, &vk, now, &[]),
+            LicenseStatus::Active(claims)
+        );
+
+        let revoked = verify_license_with_revocations(&token, &vk, now, &["user_revoked_42"]);
+        assert!(matches!(revoked, LicenseStatus::Invalid(_)));
+        for feature in ALL_FEATURES {
+            assert!(!is_feature_enabled(&revoked, feature));
         }
     }
 }

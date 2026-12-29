@@ -223,6 +223,10 @@ enum Commands {
         #[command(subcommand)]
         action: SafeAction,
     },
+
+    /// Change the vault master password (re-encrypts vault.enc and Digital Safe files)
+    #[command(alias = "change-password")]
+    Passwd,
 }
 
 #[derive(Subcommand)]
@@ -2660,6 +2664,70 @@ async fn main() {
                         "✔".green().bold(),
                         target_name.cyan()
                     );
+                }
+            }
+        }
+
+        Commands::Passwd => {
+            if !vault_path.exists() {
+                eprintln!(
+                    "{}: Vault file '{}' not found.",
+                    "Error".red().bold(),
+                    vault_path.display()
+                );
+                std::process::exit(1);
+            }
+
+            let legacy_salt = read_legacy_salt(&salt_path);
+            let mut cur_pass = prompt_password("Current Master Password: ");
+            let mut new_pass = prompt_password("New Master Password (min 8 chars): ");
+            if new_pass.chars().count() < 8 {
+                cur_pass.zeroize();
+                new_pass.zeroize();
+                eprintln!(
+                    "{}: New master password must be at least 8 characters.",
+                    "Error".red().bold()
+                );
+                std::process::exit(1);
+            }
+
+            if !PASSWORD_FROM_STDIN.load(Ordering::Relaxed) {
+                let mut confirm = prompt_password("Confirm New Master Password: ");
+                if new_pass != confirm {
+                    cur_pass.zeroize();
+                    new_pass.zeroize();
+                    confirm.zeroize();
+                    eprintln!("{}: New passwords do not match.", "Error".red().bold());
+                    std::process::exit(1);
+                }
+                confirm.zeroize();
+            }
+
+            let res = masterpasswd_core::vault::change_master_password(
+                &vault_path,
+                &cur_pass,
+                &new_pass,
+                legacy_salt.as_deref(),
+            )
+            .await;
+            cur_pass.zeroize();
+            new_pass.zeroize();
+
+            match res {
+                Ok((payload, _key, _salt, _params)) => {
+                    println!(
+                        "{} Master password updated (NPV3, {} safe file(s) re-encrypted).",
+                        "✔".green().bold(),
+                        payload.safe_files.len()
+                    );
+                }
+                Err(e) => {
+                    eprintln!(
+                        "{}: Failed to change master password: {}",
+                        "Error".red().bold(),
+                        e
+                    );
+                    std::process::exit(1);
                 }
             }
         }
