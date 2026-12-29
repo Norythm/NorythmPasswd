@@ -25,6 +25,7 @@ use masterpasswd_core::license::{
 use masterpasswd_core::passgen::{self, PasswordOptions};
 use masterpasswd_core::safe;
 use masterpasswd_core::state::AppState;
+use masterpasswd_core::totp;
 use masterpasswd_core::updater::{self, UpdateCheck, UpdateInfo};
 use masterpasswd_core::vault::{
     self, EmailSyncConfig, LoadedVault, SafeFileMeta, VaultEntry, VaultError, VaultPayload, Wallet,
@@ -84,11 +85,12 @@ fn main() -> iced::Result {
     theme::init_loaded_fonts(loaded_fonts);
     theme::set_active_font_pref(cfg.font_pref);
 
+    let glassy_blur = cfg.theme.is_glassy() && cfg.custom_colors.backdrop_blur;
     let mut window_settings = iced::window::Settings {
         size: Size::new(1180.0, 760.0),
         icon: load_app_icon(),
-        transparent: true,
-        blur: cfg.theme.is_glassy() && cfg.custom_colors.backdrop_blur,
+        transparent: glassy_blur,
+        blur: glassy_blur,
         ..Default::default()
     };
     #[cfg(target_os = "linux")]
@@ -128,6 +130,32 @@ pub enum TotpSubTab {
     #[default]
     Live2fa,
     BackupCodes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SectionFilter {
+    #[default]
+    All,
+    Uncategorized,
+    Named(String),
+}
+
+impl SectionFilter {
+    pub fn matches_entry_section(&self, raw_section: &str) -> bool {
+        let trimmed = raw_section.trim();
+        match self {
+            Self::All => true,
+            Self::Uncategorized => trimmed.is_empty(),
+            Self::Named(target) => !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(target),
+        }
+    }
+
+    pub fn prefill_section(&self) -> Option<&str> {
+        match self {
+            Self::Named(name) if !name.trim().is_empty() => Some(name.as_str()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,8 +486,9 @@ pub enum Message {
 
     // Logins & Backup Codes
     SearchChanged(String),
-    SelectSection(Option<String>),
+    SelectSection(SectionFilter),
     SelectService(String),
+    OpenLoginFromAudit(String),
     BackToLoginsList,
     ToggleRevealPassword,
     CopySecret { label: String, value: String },
@@ -814,7 +843,7 @@ struct App {
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
-    selected_section: Option<String>,
+    selected_section: SectionFilter,
     selected_service: Option<String>,
     reveal_password: bool,
     editor: Option<EditorState>,
@@ -955,7 +984,7 @@ impl App {
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
             search_query: String::new(),
-            selected_section: None,
+            selected_section: SectionFilter::All,
             selected_service: None,
             reveal_password: false,
             editor: None,
@@ -1210,7 +1239,7 @@ impl App {
         self.attach_targets.clear();
         self.vault_snapshot = None;
         self.selected_service = None;
-        self.selected_section = None;
+        self.selected_section = SectionFilter::All;
         self.selected_wallet_id = None;
         self.revealed_wallet_fields.clear();
         self.pending_safe_delete_id = None;
@@ -1562,7 +1591,8 @@ impl App {
             }
 
             Message::GlassOpacityChanged(v) => {
-                self.custom_colors.glass_opacity = v.clamp(0.40, 0.96);
+                self.custom_colors.glass_opacity =
+                    v.clamp(theme::GLASS_OPACITY_MIN, theme::GLASS_OPACITY_MAX);
                 self.save_preferences();
                 Task::none()
             }
@@ -1847,6 +1877,20 @@ impl App {
                 Task::none()
             }
 
+            Message::OpenLoginFromAudit(name) => {
+                if let Some(mut ed) = self.editor.take() {
+                    ed.zeroize_secrets();
+                }
+                self.pending_editor_save = None;
+                self.active_tab = NavTab::Logins;
+                self.selected_section = SectionFilter::All;
+                self.selected_service = Some(name);
+                self.reveal_password = false;
+                self.pending_confirm = None;
+                self.backup_codes_input.zeroize();
+                Task::none()
+            }
+
             Message::BackToLoginsList => {
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
@@ -1876,10 +1920,8 @@ impl App {
 
             Message::StartAddEntry => {
                 let mut ed = EditorState::new_empty();
-                if let Some(ref sec) = self.selected_section {
-                    if sec != "Uncategorized" {
-                        ed.section = sec.clone();
-                    }
+                if let Some(sec) = self.selected_section.prefill_section() {
+                    ed.section = sec.to_string();
                 }
                 self.pending_editor_save = None;
                 self.pending_confirm = None;
@@ -2110,13 +2152,11 @@ impl App {
                     return Task::none();
                 };
                 if next_payload.rename_category(&old, &new_name) {
-                    if self
-                        .selected_section
-                        .as_deref()
-                        .map(|s| s.eq_ignore_ascii_case(&old))
-                        .unwrap_or(false)
-                    {
-                        self.selected_section = Some(new_name.trim().to_string());
+                    if matches!(
+                        &self.selected_section,
+                        SectionFilter::Named(s) if s.eq_ignore_ascii_case(&old)
+                    ) {
+                        self.selected_section = SectionFilter::Named(new_name.trim().to_string());
                     }
                     return self.persist_payload(next_payload);
                 }
@@ -2136,13 +2176,11 @@ impl App {
                     return Task::none();
                 };
                 if next_payload.delete_category(&name) {
-                    if self
-                        .selected_section
-                        .as_deref()
-                        .map(|s| s.eq_ignore_ascii_case(&name))
-                        .unwrap_or(false)
-                    {
-                        self.selected_section = None;
+                    if matches!(
+                        &self.selected_section,
+                        SectionFilter::Named(s) if s.eq_ignore_ascii_case(&name)
+                    ) {
+                        self.selected_section = SectionFilter::All;
                     }
                     return self.persist_payload(next_payload);
                 }
@@ -2170,6 +2208,13 @@ impl App {
                 let email_trimmed = ed.email.trim().to_string();
                 if !email_trimmed.is_empty() && !vault::is_valid_email(&email_trimmed) {
                     self.show_toast(tr(self.lang, Key::ErrInvalidEmail), true);
+                    return Task::none();
+                }
+                let totp_trimmed = ed.totp_secret.trim().to_string();
+                if !totp_trimmed.is_empty()
+                    && totp::generate_totp_at(&totp_trimmed, self.now_unix).is_err()
+                {
+                    self.show_toast(tr(self.lang, Key::InvalidSecret), true);
                     return Task::none();
                 }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
@@ -3939,7 +3984,7 @@ impl App {
                     views::logins::logins_view(
                         payload,
                         &self.search_query,
-                        self.selected_section.as_deref(),
+                        &self.selected_section,
                         self.selected_service.as_deref(),
                         self.reveal_password,
                         self.pw_vis.login_editor,
@@ -4853,5 +4898,22 @@ mod tests {
         let ed_intl = EditorState::from_entry("DEBank", &intl);
         assert_eq!(ed_intl.phone_country, "DE");
         assert_eq!(ed_intl.phone_digits, "1512345678");
+    }
+
+    #[test]
+    fn section_filter_is_locale_independent_and_never_leaks_uncategorized_label() {
+        assert!(SectionFilter::All.matches_entry_section(""));
+        assert!(SectionFilter::All.matches_entry_section("Work"));
+        assert_eq!(SectionFilter::All.prefill_section(), None);
+
+        assert!(SectionFilter::Uncategorized.matches_entry_section(""));
+        assert!(SectionFilter::Uncategorized.matches_entry_section("   "));
+        assert!(!SectionFilter::Uncategorized.matches_entry_section("Work"));
+        assert_eq!(SectionFilter::Uncategorized.prefill_section(), None);
+
+        let work = SectionFilter::Named("Work".to_string());
+        assert!(work.matches_entry_section("work"));
+        assert!(!work.matches_entry_section(""));
+        assert_eq!(work.prefill_section(), Some("Work"));
     }
 }

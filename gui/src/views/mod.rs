@@ -5,18 +5,26 @@ pub mod safe;
 pub mod settings;
 pub mod wallets;
 
-use iced::widget::{container, rule};
+use iced::widget::{button, container, rule};
 use iced::{Color, Element, Length, Padding};
 use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 
-use crate::i18n::txt;
-use crate::theme::{hairline_rule, pill_style, ThemeTokens};
-use crate::Message;
+use crate::i18n::{tr, txt, Key, Lang};
+use crate::theme::{hairline_rule, pill_btn, pill_style, ThemeTokens};
+use crate::{Message, NavTab};
 
 pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message> {
     container(txt(label.into()).size(11).color(color))
         .padding(Padding::from([2, 8]))
         .style(pill_style(color))
+        .into()
+}
+
+pub fn pro_badge_btn<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message> {
+    button(txt(tr(lang, Key::ProRequired)).size(11).color(tokens.warning))
+        .on_press(Message::SelectTab(NavTab::Settings))
+        .padding(Padding::from([3, 9]))
+        .style(pill_btn(tokens.warning))
         .into()
 }
 

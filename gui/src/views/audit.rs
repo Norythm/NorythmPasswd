@@ -5,10 +5,12 @@ use masterpasswd_core::audit::{AuditReport, BreachedEntry};
 use crate::i18n::{t, tr, txt, txt_block, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    ghost_btn, primary_btn, progress_style, secondary_btn, subtle_tile_style, ThemeTokens,
+    flat_row_btn, ghost_btn, primary_btn, progress_style, secondary_btn, subtle_tile_style,
+    ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, hairline};
-use crate::Message;
+use crate::views::logins::strength_tier_label;
+use crate::views::{badge, centered_sheet, hairline, pro_badge_btn};
+use crate::{Message, NavTab};
 
 #[allow(clippy::too_many_arguments)]
 pub fn audit_view<'a>(
@@ -36,8 +38,9 @@ pub fn audit_view<'a>(
 
     let hibp_btn: Element<'a, Message> = if !hibp_enabled {
         row![
-            badge(tr(lang, Key::ProRequired), tokens.warning),
+            pro_badge_btn(lang, tokens),
             button(t(lang, Key::RunHibp).size(12))
+                .on_press(Message::SelectTab(NavTab::Settings))
                 .padding(Padding::from([7, 12]))
                 .style(secondary_btn(tokens)),
         ]
@@ -137,14 +140,24 @@ pub fn audit_view<'a>(
     } else {
         for w in &report.weak_entries {
             weak_col = weak_col.push(
-                row![
-                    txt_lang(&w.platform, lang).size(13),
-                    space::horizontal(),
-                    txt(format!("{} · {:.0}b", w.tier, w.entropy_bits))
+                button(
+                    row![
+                        txt_lang(&w.platform, lang).size(13),
+                        space::horizontal(),
+                        txt(format!(
+                            "{} · {:.0}b",
+                            strength_tier_label(w.tier, lang),
+                            w.entropy_bits
+                        ))
                         .size(11)
                         .color(tokens.danger),
-                ]
-                .align_y(Alignment::Center),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::OpenLoginFromAudit(w.platform.clone()))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(flat_row_btn(tokens, false)),
             );
         }
     }
@@ -160,11 +173,16 @@ pub fn audit_view<'a>(
         reused_col = reused_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
     } else {
         for group in &report.reused_groups {
-            reused_col = reused_col.push(
-                txt_lang(group.platforms.join(" · "), lang)
-                    .size(13)
-                    .color(tokens.warning),
-            );
+            let mut group_row = row![].spacing(6).align_y(Alignment::Center);
+            for platform in &group.platforms {
+                group_row = group_row.push(
+                    button(txt_lang(platform, lang).size(12).color(tokens.warning))
+                        .on_press(Message::OpenLoginFromAudit(platform.clone()))
+                        .padding(Padding::from([4, 9]))
+                        .style(ghost_btn(tokens)),
+                );
+            }
+            reused_col = reused_col.push(group_row);
         }
     }
 
@@ -180,14 +198,20 @@ pub fn audit_view<'a>(
     } else {
         for s in &report.stale_entries {
             stale_col = stale_col.push(
-                row![
-                    txt_lang(&s.platform, lang).size(13),
-                    space::horizontal(),
-                    txt(format!("{}d", s.age_days))
-                        .size(11)
-                        .color(tokens.warning),
-                ]
-                .align_y(Alignment::Center),
+                button(
+                    row![
+                        txt_lang(&s.platform, lang).size(13),
+                        space::horizontal(),
+                        txt(format!("{}d", s.age_days))
+                            .size(11)
+                            .color(tokens.warning),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::OpenLoginFromAudit(s.platform.clone()))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(flat_row_btn(tokens, false)),
             );
         }
     }
@@ -202,11 +226,18 @@ pub fn audit_view<'a>(
     if report.missing_totp.is_empty() {
         totp_col = totp_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
     } else {
-        totp_col = totp_col.push(
-            txt_lang(report.missing_totp.join(" · "), lang)
-                .size(12)
-                .color(tokens.text_muted),
-        );
+        for chunk in report.missing_totp.chunks(4) {
+            let mut chip_row = row![].spacing(6).align_y(Alignment::Center);
+            for platform in chunk {
+                chip_row = chip_row.push(
+                    button(txt_lang(platform, lang).size(12).color(tokens.text_muted))
+                        .on_press(Message::OpenLoginFromAudit(platform.clone()))
+                        .padding(Padding::from([4, 9]))
+                        .style(ghost_btn(tokens)),
+                );
+            }
+            totp_col = totp_col.push(chip_row);
+        }
     }
 
     let mut content = column![
@@ -247,14 +278,20 @@ pub fn audit_view<'a>(
         } else {
             for b in breached {
                 hibp_col = hibp_col.push(
-                    row![
-                        txt_lang(&b.platform, lang).size(13),
-                        space::horizontal(),
-                        txt(format!("{}x", b.breach_count))
-                            .size(11)
-                            .color(tokens.danger),
-                    ]
-                    .align_y(Alignment::Center),
+                    button(
+                        row![
+                            txt_lang(&b.platform, lang).size(13),
+                            space::horizontal(),
+                            txt(format!("{}x", b.breach_count))
+                                .size(11)
+                                .color(tokens.danger),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::OpenLoginFromAudit(b.platform.clone()))
+                    .width(Length::Fill)
+                    .padding(Padding::from([6, 8]))
+                    .style(flat_row_btn(tokens, false)),
                 );
             }
         }

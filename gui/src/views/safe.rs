@@ -7,8 +7,8 @@ use crate::icons::{icon, Icon};
 use crate::theme::{
     ghost_btn, ghost_danger_btn, input_style, primary_btn, secondary_btn, ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, hairline};
-use crate::Message;
+use crate::views::{badge, centered_sheet, hairline, pro_badge_btn};
+use crate::{Message, NavTab};
 
 #[allow(clippy::too_many_arguments)]
 pub fn safe_view<'a>(
@@ -22,8 +22,9 @@ pub fn safe_view<'a>(
 ) -> Element<'a, Message> {
     let add_btn: Element<'a, Message> = if !safe_pro_enabled {
         row![
-            badge(tr(lang, Key::ProRequired), tokens.warning),
+            pro_badge_btn(lang, tokens),
             button(t(lang, Key::AddFile).size(12))
+                .on_press(Message::SelectTab(NavTab::Settings))
                 .padding(Padding::from([8, 12]))
                 .style(secondary_btn(tokens)),
         ]

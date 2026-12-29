@@ -14,6 +14,9 @@ const BUNDLED_SANS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakarta
 const BUNDLED_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const BUNDLED_ARABIC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
 
+pub const GLASS_OPACITY_MIN: f32 = 0.60;
+pub const GLASS_OPACITY_MAX: f32 = 0.96;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
@@ -47,10 +50,11 @@ impl AppTheme {
     }
 
     pub fn base_tokens_with_blur(self, glass_opacity: f32, backdrop_blur: bool) -> ThemeTokens {
-        let alpha = glass_opacity.clamp(0.40, 0.96);
+        let alpha = glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
         match self {
             Self::Dark => ThemeTokens {
                 is_glassy: false,
+                is_light: false,
                 rail: rgb(9, 11, 16),        // #090B10
                 list_bg: rgb(13, 16, 22),    // #0D1016
                 bg: rgb(15, 18, 24),         // #0F1218
@@ -69,6 +73,7 @@ impl AppTheme {
             },
             Self::Light => ThemeTokens {
                 is_glassy: false,
+                is_light: true,
                 rail: rgb(237, 240, 245),    // #EDF0F5
                 list_bg: rgb(246, 247, 250), // #F6F7FA
                 bg: rgb(246, 247, 250),      // #F6F7FA
@@ -81,12 +86,13 @@ impl AppTheme {
                 text_muted: rgb(98, 108, 126),
                 accent: rgb(37, 99, 235),
                 accent_text: rgb(255, 255, 255),
-                success: rgb(22, 163, 74),
-                warning: rgb(217, 119, 6),
-                danger: rgb(220, 38, 38),
+                success: rgb(21, 128, 61),
+                warning: rgb(180, 83, 9),
+                danger: rgb(185, 28, 28),
             },
             Self::Monochrome => ThemeTokens {
                 is_glassy: false,
+                is_light: false,
                 rail: rgb(0, 0, 0),          // #000000
                 list_bg: rgb(8, 8, 8),       // #080808
                 bg: rgb(0, 0, 0),            // #000000
@@ -105,11 +111,12 @@ impl AppTheme {
             },
             Self::Glassy if backdrop_blur => ThemeTokens {
                 is_glassy: true,
-                bg: rgba(14, 19, 30, alpha),                                     // default 0.78 canvas tint
-                rail: rgba(18, 24, 38, (alpha + 0.08).clamp(0.50, 0.96)),        // default 0.86 sidebar
-                list_bg: rgba(17, 23, 36, (alpha + 0.05).clamp(0.46, 0.95)),
-                surface: rgba(25, 33, 50, (alpha + 0.08).clamp(0.55, 0.96)),     // default 0.86 cards
-                surface_elevated: rgba(31, 40, 60, (alpha + 0.14).clamp(0.68, 0.98)), // default 0.92 inputs/modals
+                is_light: false,
+                bg: rgba(14, 19, 30, alpha),                                          // default 0.78 canvas tint
+                rail: rgba(18, 24, 38, (alpha + 0.08).clamp(0.68, 0.96)),             // default 0.86 sidebar
+                list_bg: rgba(17, 23, 36, (alpha + 0.05).clamp(0.65, 0.95)),
+                surface: rgba(25, 33, 50, (alpha + 0.08).clamp(0.68, 0.96)),          // default 0.86 cards
+                surface_elevated: rgba(31, 40, 60, (alpha + 0.14).clamp(0.74, 0.98)), // default 0.92 inputs/modals
                 surface_hover: rgba(255, 255, 255, 0.12),
                 hairline: rgba(255, 255, 255, 0.16),
                 border: rgba(255, 255, 255, 0.24),
@@ -124,6 +131,7 @@ impl AppTheme {
             Self::Glassy => ThemeTokens {
                 // Self-contained rich frosted slate glass (works without OS compositor blur)
                 is_glassy: true,
+                is_light: false,
                 bg: rgb(17, 23, 36),
                 rail: rgb(22, 30, 46),
                 list_bg: rgb(20, 27, 42),
@@ -151,17 +159,18 @@ impl AppTheme {
         }
         if let Some(bg) = parse_hex_color(&custom.bg_hex) {
             let a = if self.is_glassy() && custom.backdrop_blur {
-                custom.glass_opacity.clamp(0.40, 0.96)
+                custom.glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX)
             } else {
                 1.0
             };
+            t.is_light = relative_luma(bg) > 0.55;
             t.bg = with_alpha(bg, a);
             t.rail = with_alpha(darken(bg, 0.88), (a + 0.08).min(0.98));
             t.list_bg = with_alpha(darken(bg, 0.94), (a + 0.05).min(0.96));
         }
         if let Some(surface) = parse_hex_color(&custom.surface_hex) {
             let a = if self.is_glassy() && custom.backdrop_blur {
-                (custom.glass_opacity + 0.08).clamp(0.55, 0.96)
+                (custom.glass_opacity + 0.08).clamp(0.68, 0.96)
             } else {
                 1.0
             };
@@ -348,9 +357,12 @@ pub fn parse_hex_color(raw: &str) -> Option<Color> {
     Some(rgb(r, g, b))
 }
 
+fn relative_luma(c: Color) -> f32 {
+    0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+}
+
 fn contrasting_ink(c: Color) -> Color {
-    let lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    if lum > 0.58 {
+    if relative_luma(c) > 0.58 {
         rgb(10, 12, 18)
     } else {
         rgb(255, 255, 255)
@@ -376,7 +388,7 @@ fn lighten(c: Color, amount: f32) -> Color {
 }
 
 pub fn avatar_color_for(name: &str) -> Color {
-    const PALETTE: [Color; 7] = [
+    const DARK_PALETTE: [Color; 7] = [
         rgb(88, 146, 245),
         rgb(52, 198, 148),
         rgb(168, 124, 248),
@@ -388,12 +400,32 @@ pub fn avatar_color_for(name: &str) -> Color {
     let hash = name
         .bytes()
         .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
-    PALETTE[hash % PALETTE.len()]
+    DARK_PALETTE[hash % DARK_PALETTE.len()]
+}
+
+pub fn avatar_color_for_tokens(name: &str, tokens: ThemeTokens) -> Color {
+    if !tokens.is_light {
+        return avatar_color_for(name);
+    }
+    const LIGHT_PALETTE: [Color; 7] = [
+        rgb(29, 78, 216),
+        rgb(4, 120, 87),
+        rgb(109, 40, 217),
+        rgb(180, 83, 9),
+        rgb(190, 18, 60),
+        rgb(14, 116, 144),
+        rgb(63, 98, 18),
+    ];
+    let hash = name
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    LIGHT_PALETTE[hash % LIGHT_PALETTE.len()]
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct ThemeTokens {
     pub is_glassy: bool,
+    pub is_light: bool,
     pub rail: Color,
     pub list_bg: Color,
     pub bg: Color,
@@ -608,6 +640,26 @@ pub fn pill_style(color: Color) -> impl Fn(&Theme) -> container::Style {
         text_color: Some(color),
         ..Default::default()
     }
+}
+
+pub fn pill_btn(color: Color) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let bg_alpha = match status {
+            button::Status::Hovered => 0.24,
+            button::Status::Pressed => 0.30,
+            _ => 0.14,
+        };
+        button::Style {
+            background: Some(Background::Color(with_alpha(color, bg_alpha))),
+            text_color: color,
+            border: Border {
+                color: with_alpha(color, 0.42),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    })
 }
 
 pub fn toast_style(tokens: ThemeTokens, is_error: bool) -> impl Fn(&Theme) -> container::Style {
@@ -897,10 +949,27 @@ mod tests {
             let _ = theme.tokens(&default_custom);
         }
 
-        // Glassy must produce frosted translucent canvas + higher-opacity cards
+        // Glassy must produce frosted translucent canvas + higher-opacity cards,
+        // and enforce the 0.60 minimum readability floor.
         let glassy = AppTheme::Glassy.tokens(&default_custom);
         assert!(glassy.bg.a < 1.0);
         assert!(glassy.surface.a > glassy.bg.a);
+        let too_low = CustomColors {
+            glass_opacity: 0.10,
+            ..Default::default()
+        };
+        let floored = AppTheme::Glassy.tokens(&too_low);
+        assert!((floored.bg.a - GLASS_OPACITY_MIN).abs() < 0.001);
+
+        // Light theme uses darkened avatar ink colors for readable contrast on white surfaces
+        let light = AppTheme::Light.tokens(&default_custom);
+        let dark = AppTheme::Dark.tokens(&default_custom);
+        assert!(light.is_light);
+        assert!(!dark.is_light);
+        assert!(
+            relative_luma(avatar_color_for_tokens("GitHub", light))
+                < relative_luma(avatar_color_for_tokens("GitHub", dark))
+        );
 
         // Bundled fonts present (Plus Jakarta Sans Regular/SemiBold + JetBrains Mono + Noto Sans Arabic)
         let fonts = load_system_fonts();

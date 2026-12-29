@@ -7,8 +7,8 @@ use masterpasswd_core::email_sync::EmailBackupInfo;
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{ghost_btn, input_style, primary_btn, secondary_btn, ThemeTokens};
-use crate::views::{badge, centered_sheet, format_bytes, hairline};
-use crate::{Message, PasswordField, PasswordVisibility};
+use crate::views::{badge, centered_sheet, format_bytes, hairline, pro_badge_btn};
+use crate::{Message, NavTab, PasswordField, PasswordVisibility};
 
 pub struct EmailSyncViewData<'a> {
     pub host: &'a str,
@@ -61,9 +61,10 @@ pub fn backups_sections<'a>(
     let granular_btn: Element<'a, Message> = if !granular_enabled {
         row![
             button(t(lang, Key::GranularSync).size(12))
+                .on_press(Message::SelectTab(NavTab::Settings))
                 .padding(Padding::from([8, 14]))
                 .style(secondary_btn(tokens)),
-            badge(tr(lang, Key::ProRequired), tokens.warning),
+            pro_badge_btn(lang, tokens),
         ]
         .spacing(6)
         .align_y(Alignment::Center)

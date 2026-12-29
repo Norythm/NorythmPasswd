@@ -14,14 +14,14 @@ use crate::icons::{
     country_by_code, filter_countries, flag_icon, icon, split_phone_dial_opt, Icon,
 };
 use crate::theme::{
-    active_mono_font, avatar_color_for, avatar_style, flat_row_btn, ghost_btn, ghost_danger_btn,
-    glass_card_style, input_style, menu_style, pick_list_style, primary_btn, progress_style,
-    secondary_btn, subtle_tile_style, text_editor_style, ThemeTokens,
+    active_mono_font, avatar_color_for_tokens, avatar_style, flat_row_btn, ghost_btn,
+    ghost_danger_btn, glass_card_style, input_style, menu_style, pick_list_style, primary_btn,
+    progress_style, secondary_btn, subtle_tile_style, text_editor_style, ThemeTokens,
 };
 use crate::views::{badge, centered_sheet, format_timestamp_pretty, format_totp_code, hairline};
 use crate::{
     EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
-    TotpSubTab,
+    SectionFilter, TotpSubTab,
 };
 
 pub struct CategoryManagerView<'a> {
@@ -35,7 +35,7 @@ pub struct CategoryManagerView<'a> {
 pub fn logins_view<'a>(
     payload: &'a VaultPayload,
     search_query: &'a str,
-    selected_section: Option<&'a str>,
+    selected_section: &'a SectionFilter,
     selected_service: Option<&'a str>,
     reveal_password: bool,
     reveal_editor_password: bool,
@@ -107,70 +107,91 @@ pub fn logins_view<'a>(
     section_options.extend(all_cats.iter().cloned());
     section_options.push(uncat_label.clone());
 
-    let active_option = selected_section
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| all_label.clone());
+    let active_option = match selected_section {
+        SectionFilter::All => all_label.clone(),
+        SectionFilter::Uncategorized => uncat_label.clone(),
+        SectionFilter::Named(name) => name.clone(),
+    };
 
     let all_for_cb = all_label;
+    let uncat_for_cb = uncat_label.clone();
     let section_picker = pick_list(section_options, Some(active_option), move |picked| {
         if picked == all_for_cb {
-            Message::SelectSection(None)
+            Message::SelectSection(SectionFilter::All)
+        } else if picked == uncat_for_cb {
+            Message::SelectSection(SectionFilter::Uncategorized)
         } else {
-            Message::SelectSection(Some(picked))
+            Message::SelectSection(SectionFilter::Named(picked))
         }
     })
     .text_size(12)
     .text_shaping(text::Shaping::Advanced)
-    .padding(Padding::from([8, 10]))
-    .width(Length::Fixed(155.0))
+    .padding(Padding::from([7, 10]))
+    .width(Length::Fixed(165.0))
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
-    let toolbar = row![
-        icon(Icon::Search, 14.0, tokens.text_muted),
-        input(tr(lang, Key::SearchPlaceholder), search_query, lang)
-            .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
-            .on_input(Message::SearchChanged)
-            .padding(Padding::from([8, 10]))
-            .style(input_style(tokens))
-            .width(Length::Fill),
-        section_picker,
-        button(
-            row![
-                icon(Icon::Tag, 13.0, if cat_mgr.open { tokens.accent } else { tokens.text_muted }),
-                t(lang, Key::ManageCategories).size(12),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::ToggleCategoryManager)
-        .padding(Padding::from([8, 10]))
-        .style(secondary_btn(tokens)),
-        button(
-            row![
-                icon(Icon::Upload, 13.0, tokens.text_muted),
-                t(lang, Key::ImportTxt).size(12),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::PickBackupCodesTxt)
-        .padding(Padding::from([8, 10]))
-        .style(secondary_btn(tokens)),
-        button(
-            row![
-                icon(Icon::Plus, 14.0, tokens.accent_text),
-                t(lang, Key::AddLogin).size(12),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::StartAddEntry)
-        .padding(Padding::from([8, 14]))
-        .style(primary_btn(tokens)),
+    let toolbar = column![
+        row![
+            icon(Icon::Search, 14.0, tokens.text_muted),
+            input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+                .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
+                .on_input(Message::SearchChanged)
+                .padding(Padding::from([8, 10]))
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            button(
+                row![
+                    icon(Icon::Plus, 14.0, tokens.accent_text),
+                    t(lang, Key::AddLogin).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::StartAddEntry)
+            .padding(Padding::from([8, 14]))
+            .style(primary_btn(tokens)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            section_picker,
+            space::horizontal(),
+            button(
+                row![
+                    icon(
+                        Icon::Tag,
+                        13.0,
+                        if cat_mgr.open {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        }
+                    ),
+                    t(lang, Key::ManageCategories).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::ToggleCategoryManager)
+            .padding(Padding::from([7, 10]))
+            .style(secondary_btn(tokens)),
+            button(
+                row![
+                    icon(Icon::Upload, 13.0, tokens.text_muted),
+                    t(lang, Key::ImportTxt).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::PickBackupCodesTxt)
+            .padding(Padding::from([7, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    .spacing(8);
 
     let q = search_query.trim().to_lowercase();
     let mut entries: Vec<(&String, &VaultEntry)> = payload
@@ -182,9 +203,7 @@ pub fn logins_view<'a>(
             } else {
                 entry.section.trim()
             };
-            let matches_sec = selected_section
-                .map(|s| s.eq_ignore_ascii_case(entry_sec))
-                .unwrap_or(true);
+            let matches_sec = selected_section.matches_entry_section(&entry.section);
             let matches_q = q.is_empty()
                 || name.to_lowercase().contains(&q)
                 || entry.email.to_lowercase().contains(&q)
@@ -227,7 +246,7 @@ pub fn logins_view<'a>(
         let total = entries.len();
         let mut rows_col = column![].spacing(2);
         for (idx, (name, entry)) in entries.into_iter().enumerate() {
-            let av_color = avatar_color_for(name);
+            let av_color = avatar_color_for_tokens(name, tokens);
             let initial = name
                 .chars()
                 .next()
@@ -611,7 +630,7 @@ fn detail_panel<'a>(
         entry.section.trim()
     };
 
-    let av_color = avatar_color_for(service);
+    let av_color = avatar_color_for_tokens(service, tokens);
     let initial = service
         .chars()
         .next()
@@ -1180,6 +1199,7 @@ fn backup_codes_panel<'a>(
         row![
             input(tr(lang, Key::PasteCodesPlaceholder), codes_input, lang)
                 .on_input(Message::BackupCodesInputChanged)
+                .on_submit(Message::AddBackupCodes(service.to_string()))
                 .padding(Padding::from([7, 10]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
@@ -1214,10 +1234,12 @@ fn editor_panel<'a>(
     };
 
     let email_invalid = !ed.email.trim().is_empty() && !vault::is_valid_email(&ed.email);
+    let totp_invalid = !ed.totp_secret.trim().is_empty()
+        && totp::generate_totp_at(&ed.totp_secret, now_unix).is_err();
     let strength = evaluate_strength(&ed.password);
     let (strength_color, strength_ratio) = strength_visual(strength.tier, tokens);
 
-    let save_btn = if saving || email_invalid || ed.service.trim().is_empty() {
+    let save_btn = if saving || email_invalid || totp_invalid || ed.service.trim().is_empty() {
         button(t(lang, if saving { Key::Saving } else { Key::Save }).size(13))
             .padding(Padding::from([8, 18]))
             .style(primary_btn(tokens))
@@ -1234,7 +1256,7 @@ fn editor_panel<'a>(
     } else {
         ed.service.trim()
     };
-    let av_color = avatar_color_for(preview_name);
+    let av_color = avatar_color_for_tokens(preview_name, tokens);
     let initial = preview_name
         .chars()
         .next()
@@ -1362,7 +1384,8 @@ fn editor_panel<'a>(
             .padding(8)
             .style(input_style(tokens)),
     ]
-    .spacing(4);
+    .spacing(4)
+    .align_x(lang.col_align());
     if email_invalid {
         email_col = email_col.push(t(lang, Key::ErrInvalidEmail).size(11).color(tokens.danger));
     }
@@ -1381,7 +1404,8 @@ fn editor_panel<'a>(
             .padding(8)
             .style(input_style(tokens)),
     ]
-    .spacing(4);
+    .spacing(4)
+    .align_x(lang.col_align());
 
     let mut creds_col = column![
         row![email_col.width(Length::Fill), username_col.width(Length::Fill)].spacing(10),
@@ -1439,18 +1463,28 @@ fn editor_panel<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        row![
-            progress_bar(0.0..=1.0, strength_ratio)
-                .girth(3.0)
-                .style(progress_style(tokens, strength_color)),
-            txt(format!("{} · {:.0}b", strength.tier, strength.entropy_bits))
+    ]
+    .spacing(8)
+    .align_x(lang.col_align());
+
+    if !ed.password.is_empty() {
+        creds_col = creds_col.push(
+            row![
+                progress_bar(0.0..=1.0, strength_ratio)
+                    .girth(3.0)
+                    .style(progress_style(tokens, strength_color)),
+                txt(format!(
+                    "{} · {:.0}b",
+                    strength_tier_label(strength.tier, lang),
+                    strength.entropy_bits
+                ))
                 .size(11)
                 .color(strength_color),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(8);
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
 
     if passgen.expanded_login {
         creds_col = creds_col.push(password_generator_panel(passgen, false, lang, tokens));
@@ -1475,7 +1509,8 @@ fn editor_panel<'a>(
             .padding(8)
             .style(input_style(tokens)),
     ]
-    .spacing(6);
+    .spacing(6)
+    .align_x(lang.col_align());
 
     if !ed.totp_secret.trim().is_empty() {
         match totp::generate_totp_at(&ed.totp_secret, now_unix) {
@@ -1566,7 +1601,8 @@ fn editor_panel<'a>(
         .spacing(8)
         .align_y(Alignment::Center),
     ]
-    .spacing(8);
+    .spacing(8)
+    .align_x(lang.col_align());
 
     if ed.phone_picker_open {
         let filtered = filter_countries(&ed.phone_country_query);
@@ -1801,11 +1837,13 @@ pub fn totp_view<'a>(
                 row![
                     input(tr(lang, Key::ServiceName), backup_codes_service, lang)
                         .on_input(Message::TotpCodesServiceChanged)
+                        .on_submit(Message::AddBackupCodesFromTotpTab)
                         .padding(Padding::from([7, 10]))
                         .style(input_style(tokens))
                         .width(Length::Fixed(180.0)),
                     input(tr(lang, Key::PasteCodesPlaceholder), backup_codes_input, lang)
                         .on_input(Message::BackupCodesInputChanged)
+                        .on_submit(Message::AddBackupCodesFromTotpTab)
                         .padding(Padding::from([7, 10]))
                         .style(input_style(tokens))
                         .width(Length::Fill),
@@ -2003,6 +2041,17 @@ fn totp_tile<'a>(
         .style(glass_card_style(tokens))
         .into(),
     }
+}
+
+pub fn strength_tier_label(tier: StrengthTier, lang: Lang) -> &'static str {
+    let key = match tier {
+        StrengthTier::VeryWeak => Key::StrengthVeryWeak,
+        StrengthTier::Weak => Key::StrengthWeak,
+        StrengthTier::Fair => Key::StrengthFair,
+        StrengthTier::Strong => Key::StrengthStrong,
+        StrengthTier::VeryStrong => Key::StrengthVeryStrong,
+    };
+    tr(lang, key)
 }
 
 pub fn strength_visual(tier: StrengthTier, tokens: ThemeTokens) -> (Color, f32) {

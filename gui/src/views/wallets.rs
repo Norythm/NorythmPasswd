@@ -10,7 +10,7 @@ use crate::theme::{
     flat_row_btn, ghost_btn, ghost_danger_btn, input_style, list_pane_style, primary_btn,
     secondary_btn, ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, hairline, v_hairline};
+use crate::views::{centered_sheet, hairline, pro_badge_btn, v_hairline};
 use crate::{Message, PendingConfirm, WalletEditorState};
 
 const WALLET_TYPES: [(&str, Key); 3] = [
@@ -18,6 +18,15 @@ const WALLET_TYPES: [(&str, Key); 3] = [
     ("BANK_ACCOUNT", Key::TypeBankAccount),
     ("CRYPTO", Key::TypeCrypto),
 ];
+
+fn wallet_type_label(raw: &str, lang: Lang) -> &str {
+    match raw {
+        "CREDIT_CARD" => tr(lang, Key::TypeCreditCard),
+        "BANK_ACCOUNT" => tr(lang, Key::TypeBankAccount),
+        "CRYPTO" | "" => tr(lang, Key::TypeCrypto),
+        other => other,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn wallets_view<'a>(
@@ -39,7 +48,7 @@ pub fn wallets_view<'a>(
             .style(primary_btn(tokens))
             .into()
     } else {
-        badge(tr(lang, Key::ProRequired), tokens.warning)
+        pro_badge_btn(lang, tokens)
     };
 
     let mut list_col = column![].spacing(2).padding(Padding::from([4, 8]));
@@ -51,16 +60,12 @@ pub fn wallets_view<'a>(
         let total = payload.wallets.len();
         for (idx, w) in payload.wallets.iter().enumerate() {
             let selected = selected_wallet_id == Some(w.id.as_str()) && editor.is_none();
-            let wtype = if w.wallet_type.is_empty() {
-                "CRYPTO"
-            } else {
-                w.wallet_type.as_str()
-            };
+            let wtype = wallet_type_label(w.wallet_type.as_str(), lang);
             let item = column![
                 row![
                     txt_lang(&w.name, lang).size(13),
                     space::horizontal(),
-                    txt(wtype).size(10).color(tokens.text_muted),
+                    txt_lang(wtype, lang).size(10).color(tokens.text_muted),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -146,7 +151,7 @@ fn empty_wallet_panel<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Messag
     container(
         column![
             icon(Icon::Wallet, 26.0, tokens.text_muted),
-            t(lang, Key::SelectEntry).size(14).color(tokens.text_muted),
+            t(lang, Key::SelectWallet).size(14).color(tokens.text_muted),
         ]
         .spacing(10)
         .align_x(Alignment::Center),
@@ -174,7 +179,7 @@ fn wallet_detail_panel<'a>(
                 .style(ghost_btn(tokens)),
         );
     } else {
-        actions = actions.push(badge(tr(lang, Key::ProRequired), tokens.warning));
+        actions = actions.push(pro_badge_btn(lang, tokens));
     }
     let is_confirming_delete = matches!(
         pending_confirm,
@@ -209,13 +214,9 @@ fn wallet_detail_panel<'a>(
         row![
             column![
                 txt_lang(&wallet.name, lang).size(24),
-                txt(if wallet.wallet_type.is_empty() {
-                    "CRYPTO"
-                } else {
-                    wallet.wallet_type.as_str()
-                })
-                .size(12)
-                .color(tokens.text_muted),
+                txt_lang(wallet_type_label(wallet.wallet_type.as_str(), lang), lang)
+                    .size(12)
+                    .color(tokens.text_muted),
             ]
             .spacing(2)
             .align_x(lang.col_align()),
@@ -372,8 +373,9 @@ fn wallet_editor_panel<'a>(
         fields_col = fields_col.push(field_row);
     }
 
-    let save_btn = if saving {
-        button(t(lang, Key::Saving).size(13))
+    let name_empty = ed.name.trim().is_empty();
+    let save_btn = if saving || name_empty {
+        button(t(lang, if saving { Key::Saving } else { Key::Save }).size(13))
             .padding(Padding::from([8, 16]))
             .style(primary_btn(tokens))
     } else {
@@ -383,7 +385,7 @@ fn wallet_editor_panel<'a>(
             .style(primary_btn(tokens))
     };
 
-    column![
+    let mut form = column![
         row![
             t(lang, title_key).size(20),
             space::horizontal(),
@@ -399,19 +401,31 @@ fn wallet_editor_panel<'a>(
             .on_input(Message::WalletEditorNameChanged)
             .padding(8)
             .style(input_style(tokens)),
-        t(lang, Key::WalletType).size(11).color(tokens.text_muted),
-        type_row,
-        fields_col,
-        row![
-            button(t(lang, Key::AddField).size(12))
-                .on_press(Message::WalletEditorAddField)
-                .padding(Padding::from([7, 12]))
-                .style(secondary_btn(tokens)),
-            space::horizontal(),
-            save_btn,
-        ]
-        .align_y(Alignment::Center),
     ]
     .spacing(10)
-    .into()
+    .align_x(lang.col_align());
+
+    if name_empty {
+        form = form.push(
+            t(lang, Key::WalletNameRequired)
+                .size(11)
+                .color(tokens.text_muted),
+        );
+    }
+
+    form.push(t(lang, Key::WalletType).size(11).color(tokens.text_muted))
+        .push(type_row)
+        .push(fields_col)
+        .push(
+            row![
+                button(t(lang, Key::AddField).size(12))
+                    .on_press(Message::WalletEditorAddField)
+                    .padding(Padding::from([7, 12]))
+                    .style(secondary_btn(tokens)),
+                space::horizontal(),
+                save_btn,
+            ]
+            .align_y(Alignment::Center),
+        )
+        .into()
 }
