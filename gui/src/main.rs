@@ -33,7 +33,7 @@ use masterpasswd_core::vault::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
-use crate::icons::{combine_phone_dial, icon, split_phone_dial, Icon};
+use crate::icons::{combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon};
 use crate::paths::AppConfig;
 use crate::theme::{
     accent_bar_style, ghost_btn, ghost_danger_btn, input_style, nav_rail_btn, primary_btn,
@@ -130,6 +130,94 @@ pub enum TotpSubTab {
     BackupCodes,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingConfirm {
+    DeleteLogin(String),
+    DeleteWallet(String),
+    DeleteCategory(String),
+    DeleteBackupCode(String, usize),
+    DeactivateLicense,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordField {
+    UnlockMaster,
+    UnlockConfirm,
+    MasterCurrent,
+    MasterNew,
+    MasterConfirm,
+    LoginEditor,
+    BackupExport,
+    BackupRestore,
+    EmailApp,
+    EmailBackup,
+}
+
+#[derive(Debug, Default)]
+pub struct PasswordVisibility {
+    pub unlock_master: bool,
+    pub unlock_confirm: bool,
+    pub master_current: bool,
+    pub master_new: bool,
+    pub master_confirm: bool,
+    pub login_editor: bool,
+    pub backup_export: bool,
+    pub backup_restore: bool,
+    pub email_app: bool,
+    pub email_backup: bool,
+    pub wallet_editor_fields: HashSet<usize>,
+}
+
+impl PasswordVisibility {
+    pub fn toggle(&mut self, field: PasswordField) {
+        match field {
+            PasswordField::UnlockMaster => self.unlock_master = !self.unlock_master,
+            PasswordField::UnlockConfirm => self.unlock_confirm = !self.unlock_confirm,
+            PasswordField::MasterCurrent => self.master_current = !self.master_current,
+            PasswordField::MasterNew => self.master_new = !self.master_new,
+            PasswordField::MasterConfirm => self.master_confirm = !self.master_confirm,
+            PasswordField::LoginEditor => self.login_editor = !self.login_editor,
+            PasswordField::BackupExport => self.backup_export = !self.backup_export,
+            PasswordField::BackupRestore => self.backup_restore = !self.backup_restore,
+            PasswordField::EmailApp => self.email_app = !self.email_app,
+            PasswordField::EmailBackup => self.email_backup = !self.email_backup,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.unlock_master = false;
+        self.unlock_confirm = false;
+        self.master_current = false;
+        self.master_new = false;
+        self.master_confirm = false;
+        self.login_editor = false;
+        self.backup_export = false;
+        self.backup_restore = false;
+        self.email_app = false;
+        self.email_backup = false;
+        self.wallet_editor_fields.clear();
+    }
+}
+
+pub fn mask_license_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let segments: Vec<&str> = trimmed.split('-').collect();
+    if segments.len() >= 3 && !segments[0].is_empty() && !segments[segments.len() - 1].is_empty() {
+        let mut out = Vec::with_capacity(segments.len());
+        out.push(segments[0]);
+        out.extend(std::iter::repeat_n("••••", segments.len() - 2));
+        out.push(segments[segments.len() - 1]);
+        return out.join("-");
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() > 8 {
+        let prefix: String = chars[..4].iter().collect();
+        let suffix: String = chars[chars.len() - 4..].iter().collect();
+        return format!("{prefix}••••{suffix}");
+    }
+    "••••••••".to_string()
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingCodesImport {
     pub filename: String,
@@ -196,7 +284,7 @@ impl EditorState {
             section: String::new(),
             new_category_input: String::new(),
             totp_secret: String::new(),
-            phone_country: "EG".to_string(),
+            phone_country: String::new(),
             phone_digits: String::new(),
             phone_picker_open: false,
             phone_country_query: String::new(),
@@ -206,7 +294,7 @@ impl EditorState {
     }
 
     fn from_entry(service: &str, entry: &VaultEntry) -> Self {
-        let (country, digits) = split_phone_dial(&entry.phone);
+        let (country_opt, digits) = split_phone_dial_opt(&entry.phone);
         Self {
             original_service: Some(service.to_string()),
             service: service.to_string(),
@@ -216,7 +304,7 @@ impl EditorState {
             section: entry.section.clone(),
             new_category_input: String::new(),
             totp_secret: entry.totp_secret.clone(),
-            phone_country: country.code.to_string(),
+            phone_country: country_opt.map(|c| c.code.to_string()).unwrap_or_default(),
             phone_digits: digits,
             phone_picker_open: false,
             phone_country_query: String::new(),
@@ -343,6 +431,11 @@ pub enum Message {
     ShortcutSearch,
     ShortcutNew,
     ShortcutEscape,
+    RequestConfirm(PendingConfirm),
+    CancelConfirm,
+    TogglePasswordVisibility(PasswordField),
+    ToggleWalletEditorFieldReveal(usize),
+    ToggleRevealLicenseKey,
     Tick,
     UserActivity,
     FileDropped(PathBuf),
@@ -698,9 +791,13 @@ struct App {
     device_name: String,
     license_status: LicenseStatus,
     license_input: String,
+    active_license_ref: Option<String>,
+    license_ref_revealed: bool,
     license_busy: bool,
     license_error: Option<String>,
     license_slots_full: Option<(Vec<ActiveDeviceSlot>, u32, u32, u32)>,
+    pending_confirm: Option<PendingConfirm>,
+    pw_vis: PasswordVisibility,
 
     // Unlock screen
     vault_path_input: String,
@@ -837,9 +934,13 @@ impl App {
             device_name,
             license_status,
             license_input: String::new(),
+            active_license_ref: paths::load_license_ref(),
+            license_ref_revealed: false,
             license_busy: false,
             license_error: None,
             license_slots_full: None,
+            pending_confirm: None,
+            pw_vis: PasswordVisibility::default(),
 
             vault_path_input: default_path.to_string_lossy().to_string(),
             master_password: String::new(),
@@ -1113,6 +1214,9 @@ impl App {
         self.selected_wallet_id = None;
         self.revealed_wallet_fields.clear();
         self.pending_safe_delete_id = None;
+        self.pending_confirm = None;
+        self.license_ref_revealed = false;
+        self.pw_vis.reset();
         self.reveal_password = false;
         self.audit_report = None;
         self.hibp_results = None;
@@ -1303,10 +1407,41 @@ impl App {
                     self.pending_codes_import = None;
                     return Task::none();
                 }
+                if self.pending_confirm.is_some() {
+                    self.pending_confirm = None;
+                    return Task::none();
+                }
                 if self.pending_safe_delete_id.is_some() {
                     self.pending_safe_delete_id = None;
                     return Task::none();
                 }
+                Task::none()
+            }
+
+            Message::RequestConfirm(confirm) => {
+                self.pending_confirm = Some(confirm);
+                Task::none()
+            }
+
+            Message::CancelConfirm => {
+                self.pending_confirm = None;
+                Task::none()
+            }
+
+            Message::TogglePasswordVisibility(field) => {
+                self.pw_vis.toggle(field);
+                Task::none()
+            }
+
+            Message::ToggleWalletEditorFieldReveal(idx) => {
+                if !self.pw_vis.wallet_editor_fields.remove(&idx) {
+                    self.pw_vis.wallet_editor_fields.insert(idx);
+                }
+                Task::none()
+            }
+
+            Message::ToggleRevealLicenseKey => {
+                self.license_ref_revealed = !self.license_ref_revealed;
                 Task::none()
             }
 
@@ -1522,6 +1657,8 @@ impl App {
             Message::ToggleCreateMode(create) => {
                 self.create_mode = create;
                 self.unlock_error = None;
+                self.pw_vis.unlock_master = false;
+                self.pw_vis.unlock_confirm = false;
                 Task::none()
             }
 
@@ -1555,6 +1692,8 @@ impl App {
 
                 let password = Zeroizing::new(std::mem::take(&mut self.master_password));
                 self.confirm_password.zeroize();
+                self.pw_vis.unlock_master = false;
+                self.pw_vis.unlock_confirm = false;
                 self.unlock_busy = true;
                 self.unlock_error = None;
                 let invalid_msg = tr(self.lang, Key::ErrInvalidPassword).to_string();
@@ -1675,6 +1814,7 @@ impl App {
 
             Message::SelectTab(tab) => {
                 self.active_tab = tab;
+                self.pending_confirm = None;
                 if tab == NavTab::Audit {
                     self.refresh_audit();
                 }
@@ -1702,6 +1842,7 @@ impl App {
                 }
                 self.selected_service = Some(name);
                 self.reveal_password = false;
+                self.pending_confirm = None;
                 self.backup_codes_input.zeroize();
                 Task::none()
             }
@@ -1712,6 +1853,7 @@ impl App {
                 }
                 self.selected_service = None;
                 self.reveal_password = false;
+                self.pending_confirm = None;
                 self.backup_codes_input.zeroize();
                 Task::none()
             }
@@ -1740,6 +1882,8 @@ impl App {
                     }
                 }
                 self.pending_editor_save = None;
+                self.pending_confirm = None;
+                self.pw_vis.login_editor = false;
                 self.editor = Some(ed);
                 Task::none()
             }
@@ -1751,6 +1895,8 @@ impl App {
                     .and_then(|v| v.vault.get(&service))
                 {
                     self.pending_editor_save = None;
+                    self.pending_confirm = None;
+                    self.pw_vis.login_editor = false;
                     self.editor = Some(EditorState::from_entry(&service, entry));
                 }
                 Task::none()
@@ -1758,6 +1904,8 @@ impl App {
 
             Message::CancelEdit => {
                 self.pending_editor_save = None;
+                self.pending_confirm = None;
+                self.pw_vis.login_editor = false;
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
@@ -1854,7 +2002,9 @@ impl App {
             }
             Message::EditorPhoneDigitsChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
-                    ed.phone_digits = v.chars().filter(|c| c.is_ascii_digit()).collect();
+                    let (cc, digits) = handle_phone_digits_input(&ed.phone_country, &v);
+                    ed.phone_country = cc;
+                    ed.phone_digits = digits;
                 }
                 Task::none()
             }
@@ -1908,6 +2058,7 @@ impl App {
                     if for_master {
                         self.pw_new = pw.clone();
                         self.pw_confirm = pw;
+                        self.pw_vis.master_new = true;
                     } else if let Some(ed) = self.editor.as_mut() {
                         ed.password = pw;
                     }
@@ -1977,6 +2128,7 @@ impl App {
                 Task::none()
             }
             Message::DeleteCategory(name) => {
+                self.pending_confirm = None;
                 if self.vault_write_busy() {
                     return Task::none();
                 }
@@ -2071,6 +2223,7 @@ impl App {
             }
 
             Message::DeleteEntry(service) => {
+                self.pending_confirm = None;
                 if self.vault_write_busy() {
                     return Task::none();
                 }
@@ -2179,6 +2332,7 @@ impl App {
             }
 
             Message::RemoveBackupCode { service, index } => {
+                self.pending_confirm = None;
                 if self.vault_write_busy() {
                     return Task::none();
                 }
@@ -2734,6 +2888,8 @@ impl App {
                 if let Some(mut ed) = self.wallet_editor.take() {
                     ed.zeroize_secrets();
                 }
+                self.pw_vis.wallet_editor_fields.clear();
+                self.pending_confirm = None;
                 self.selected_wallet_id = Some(id);
                 Task::none()
             }
@@ -2750,6 +2906,8 @@ impl App {
                 if !self.is_pro_enabled(ProFeature::Wallets) {
                     return Task::none();
                 }
+                self.pending_confirm = None;
+                self.pw_vis.wallet_editor_fields.clear();
                 self.wallet_editor = Some(WalletEditorState::new_empty());
                 Task::none()
             }
@@ -2763,12 +2921,16 @@ impl App {
                     .as_ref()
                     .and_then(|v| v.get_wallet(&id))
                 {
+                    self.pending_confirm = None;
+                    self.pw_vis.wallet_editor_fields.clear();
                     self.wallet_editor = Some(WalletEditorState::from_wallet(w));
                 }
                 Task::none()
             }
 
             Message::CancelWalletEdit => {
+                self.pending_confirm = None;
+                self.pw_vis.wallet_editor_fields.clear();
                 if let Some(mut ed) = self.wallet_editor.take() {
                     ed.zeroize_secrets();
                 }
@@ -2804,6 +2966,20 @@ impl App {
                 if let Some(ed) = self.wallet_editor.as_mut() {
                     if idx < ed.fields.len() {
                         ed.fields.remove(idx);
+                        self.pw_vis.wallet_editor_fields = self
+                            .pw_vis
+                            .wallet_editor_fields
+                            .iter()
+                            .filter_map(|&i| {
+                                if i == idx {
+                                    None
+                                } else if i > idx {
+                                    Some(i - 1)
+                                } else {
+                                    Some(i)
+                                }
+                            })
+                            .collect();
                     }
                 }
                 Task::none()
@@ -2831,6 +3007,9 @@ impl App {
                 if let Some(ed) = self.wallet_editor.as_mut() {
                     if let Some(f) = ed.fields.get_mut(idx) {
                         f.is_secret = v;
+                        if !v {
+                            self.pw_vis.wallet_editor_fields.remove(&idx);
+                        }
                     }
                 }
                 Task::none()
@@ -2870,6 +3049,7 @@ impl App {
 
                 let id = next_payload.add_wallet(w);
                 self.selected_wallet_id = Some(id);
+                self.pw_vis.wallet_editor_fields.clear();
                 if let Some(mut old_ed) = self.wallet_editor.take() {
                     old_ed.zeroize_secrets();
                 }
@@ -2877,6 +3057,7 @@ impl App {
             }
 
             Message::DeleteWallet(id) => {
+                self.pending_confirm = None;
                 if self.vault_write_busy() {
                     return Task::none();
                 }
@@ -2884,6 +3065,7 @@ impl App {
                     return Task::none();
                 };
                 next_payload.remove_wallet(&id);
+                self.revealed_wallet_fields.retain(|(wid, _)| wid != &id);
                 if self.selected_wallet_id.as_deref() == Some(id.as_str()) {
                     self.selected_wallet_id = None;
                 }
@@ -3128,6 +3310,9 @@ impl App {
                                 self.license_error = Some(e.clone());
                                 self.show_toast(e, true);
                             } else {
+                                paths::remove_license_ref();
+                                self.active_license_ref = None;
+                                self.license_ref_revealed = false;
                                 self.license_status = LicenseStatus::Active(claims);
                                 self.license_input.clear();
                                 self.license_slots_full = None;
@@ -3243,6 +3428,8 @@ impl App {
                                     self.show_toast(e, true);
                                 } else {
                                     let _ = paths::save_license_ref(&key);
+                                    self.active_license_ref = Some(key);
+                                    self.license_ref_revealed = false;
                                     self.license_status = active_status;
                                     self.license_input.clear();
                                     self.license_slots_full = None;
@@ -3282,11 +3469,13 @@ impl App {
             }
 
             Message::RemoveLicense => {
+                self.pending_confirm = None;
                 if self.license_busy {
                     return Task::none();
                 }
                 if let Some(ref_key) = paths::load_license_ref() {
                     self.license_busy = true;
+                    self.license_error = None;
                     let endpoint = license::resolved_activation_endpoint();
                     let device_hash = self.device_hash.clone();
                     return Task::perform(
@@ -3299,6 +3488,8 @@ impl App {
                     );
                 }
                 let _ = paths::remove_license_key();
+                self.active_license_ref = None;
+                self.license_ref_revealed = false;
                 self.license_status = LicenseStatus::Unlicensed;
                 self.license_input.clear();
                 self.license_slots_full = None;
@@ -3309,17 +3500,23 @@ impl App {
 
             Message::LicenseDeactivationFinished(res) => {
                 self.license_busy = false;
-                let _ = paths::remove_license_key();
-                self.license_status = LicenseStatus::Unlicensed;
-                self.license_input.clear();
-                self.license_slots_full = None;
-                self.license_error = None;
                 match res {
-                    Ok(()) => self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false),
-                    Err(e) => self.show_toast(
-                        format!("{} ({e})", tr(self.lang, Key::ToastLicenseRemoved)),
-                        false,
-                    ),
+                    Ok(()) => {
+                        let _ = paths::remove_license_key();
+                        self.active_license_ref = None;
+                        self.license_ref_revealed = false;
+                        self.license_status = LicenseStatus::Unlicensed;
+                        self.license_input.clear();
+                        self.license_slots_full = None;
+                        self.license_error = None;
+                        self.show_toast(tr(self.lang, Key::ToastLicenseRemoved), false);
+                    }
+                    Err(e) => {
+                        // Keep the local license intact so the user isn't stranded offline
+                        // while the server still holds their device slot.
+                        self.license_error = Some(e.clone());
+                        self.show_toast(e, true);
+                    }
                 }
                 Task::none()
             }
@@ -3402,6 +3599,9 @@ impl App {
                         self.pw_change_error = None;
                         self.pw_change_failed_attempts = 0;
                         self.passgen.expanded_change_pw = false;
+                        self.pw_vis.master_current = false;
+                        self.pw_vis.master_new = false;
+                        self.pw_vis.master_confirm = false;
                         if let Some(loaded) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
                         {
                             self.app_state
@@ -3742,6 +3942,7 @@ impl App {
                         self.selected_section.as_deref(),
                         self.selected_service.as_deref(),
                         self.reveal_password,
+                        self.pw_vis.login_editor,
                         self.editor.as_ref(),
                         &self.passgen,
                         views::logins::CategoryManagerView {
@@ -3752,6 +3953,7 @@ impl App {
                         },
                         &self.backup_codes_input,
                         self.pending_codes_import.as_ref(),
+                        self.pending_confirm.as_ref(),
                         self.now_unix,
                         self.saving,
                         self.lang,
@@ -3771,6 +3973,7 @@ impl App {
                         &self.backup_codes_input,
                         &self.attach_targets,
                         self.pending_codes_import.as_ref(),
+                        self.pending_confirm.as_ref(),
                         self.lang,
                         tokens,
                     )
@@ -3799,6 +4002,7 @@ impl App {
                 self.restore_busy,
                 self.restore_summary.as_deref(),
                 self.email_sync_view_data(),
+                &self.pw_vis,
                 self.lang,
                 tokens,
             ),
@@ -3808,7 +4012,9 @@ impl App {
                         payload,
                         self.selected_wallet_id.as_deref(),
                         &self.revealed_wallet_fields,
+                        &self.pw_vis.wallet_editor_fields,
                         self.wallet_editor.as_ref(),
+                        self.pending_confirm.as_ref(),
                         self.is_pro_enabled(ProFeature::Wallets),
                         self.saving,
                         self.lang,
@@ -3842,6 +4048,8 @@ impl App {
                 views::settings::LicenseViewData {
                     status: &self.license_status,
                     input: &self.license_input,
+                    active_key_ref: self.active_license_ref.as_deref(),
+                    active_key_revealed: self.license_ref_revealed,
                     busy: self.license_busy,
                     error: self.license_error.as_deref(),
                     device_name: &self.device_name,
@@ -3853,10 +4061,12 @@ impl App {
                             cooldown_days: *cd,
                         },
                     ),
+                    pending_confirm: self.pending_confirm.as_ref(),
                 },
                 &self.pw_current,
                 &self.pw_new,
                 &self.pw_confirm,
+                &self.pw_vis,
                 self.pw_change_busy,
                 self.pw_change_error.as_deref(),
                 &self.passgen,
@@ -4302,16 +4512,35 @@ impl App {
             t(self.lang, Key::MasterPassword)
                 .size(11)
                 .color(tokens.text_muted),
-            input(
-                tr(self.lang, Key::MasterPassword),
-                &self.master_password,
-                self.lang
-            )
-            .on_input(Message::MasterPasswordChanged)
-            .on_submit(Message::SubmitUnlockOrCreate)
-            .secure(true)
-            .padding(9)
-            .style(input_style(tokens)),
+            row![
+                input(
+                    tr(self.lang, Key::MasterPassword),
+                    &self.master_password,
+                    self.lang
+                )
+                .on_input(Message::MasterPasswordChanged)
+                .on_submit(Message::SubmitUnlockOrCreate)
+                .secure(!self.pw_vis.unlock_master)
+                .padding(9)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+                button(icon(
+                    if self.pw_vis.unlock_master {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Eye
+                    },
+                    14.0,
+                    tokens.text_muted,
+                ))
+                .on_press(Message::TogglePasswordVisibility(
+                    PasswordField::UnlockMaster
+                ))
+                .padding(Padding::from([9, 10]))
+                .style(ghost_btn(tokens)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         ]
         .spacing(10);
 
@@ -4323,16 +4552,35 @@ impl App {
                         .color(tokens.text_muted),
                 )
                 .push(
-                    input(
-                        tr(self.lang, Key::ConfirmPassword),
-                        &self.confirm_password,
-                        self.lang,
-                    )
-                    .on_input(Message::ConfirmPasswordChanged)
-                    .on_submit(Message::SubmitUnlockOrCreate)
-                    .secure(true)
-                    .padding(9)
-                    .style(input_style(tokens)),
+                    row![
+                        input(
+                            tr(self.lang, Key::ConfirmPassword),
+                            &self.confirm_password,
+                            self.lang,
+                        )
+                        .on_input(Message::ConfirmPasswordChanged)
+                        .on_submit(Message::SubmitUnlockOrCreate)
+                        .secure(!self.pw_vis.unlock_confirm)
+                        .padding(9)
+                        .style(input_style(tokens))
+                        .width(Length::Fill),
+                        button(icon(
+                            if self.pw_vis.unlock_confirm {
+                                Icon::EyeOff
+                            } else {
+                                Icon::Eye
+                            },
+                            14.0,
+                            tokens.text_muted,
+                        ))
+                        .on_press(Message::TogglePasswordVisibility(
+                            PasswordField::UnlockConfirm
+                        ))
+                        .padding(Padding::from([9, 10]))
+                        .style(ghost_btn(tokens)),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
                 );
         }
 
@@ -4552,5 +4800,58 @@ mod tests {
             .expect_err("files over 1 MB must be rejected");
         assert!(err.contains("too large"));
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn mask_license_key_hides_middle_segments_and_short_strings() {
+        assert_eq!(
+            mask_license_key("NORY-ABCD-EFGH-1234"),
+            "NORY-••••-••••-1234"
+        );
+        assert_eq!(mask_license_key("NORY-1234-5678"), "NORY-••••-5678");
+        assert_eq!(mask_license_key("ABCDEFGHIJKL"), "ABCD••••IJKL");
+        assert_eq!(mask_license_key("short"), "••••••••");
+    }
+
+    #[test]
+    fn password_visibility_toggles_and_resets_cleanly() {
+        let mut vis = PasswordVisibility::default();
+        vis.toggle(PasswordField::UnlockMaster);
+        vis.toggle(PasswordField::LoginEditor);
+        vis.toggle(PasswordField::MasterNew);
+        vis.toggle(PasswordField::BackupExport);
+        vis.toggle(PasswordField::EmailApp);
+        vis.wallet_editor_fields.insert(1);
+        assert!(vis.unlock_master);
+        assert!(vis.login_editor);
+        assert!(vis.master_new);
+        assert!(vis.backup_export);
+        assert!(vis.email_app);
+        assert!(vis.wallet_editor_fields.contains(&1));
+
+        vis.toggle(PasswordField::LoginEditor);
+        assert!(!vis.login_editor);
+
+        vis.reset();
+        assert!(!vis.unlock_master);
+        assert!(!vis.master_new);
+        assert!(!vis.backup_export);
+        assert!(!vis.email_app);
+        assert!(vis.wallet_editor_fields.is_empty());
+    }
+
+    #[test]
+    fn editor_from_entry_preserves_legacy_unprefixed_phone_without_forcing_country() {
+        let mut legacy = VaultEntry::default();
+        legacy.phone = "01012345678".to_string();
+        let ed_legacy = EditorState::from_entry("Bank", &legacy);
+        assert!(ed_legacy.phone_country.is_empty());
+        assert_eq!(ed_legacy.phone_digits, "01012345678");
+
+        let mut intl = VaultEntry::default();
+        intl.phone = "+49 1512345678".to_string();
+        let ed_intl = EditorState::from_entry("DEBank", &intl);
+        assert_eq!(ed_intl.phone_country, "DE");
+        assert_eq!(ed_intl.phone_digits, "1512345678");
     }
 }

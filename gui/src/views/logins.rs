@@ -10,14 +10,19 @@ use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
-use crate::icons::{country_by_code, filter_countries, flag_icon, icon, split_phone_dial, Icon};
+use crate::icons::{
+    country_by_code, filter_countries, flag_icon, icon, split_phone_dial_opt, Icon,
+};
 use crate::theme::{
     active_mono_font, avatar_color_for, avatar_style, flat_row_btn, ghost_btn, ghost_danger_btn,
     glass_card_style, input_style, menu_style, pick_list_style, primary_btn, progress_style,
     secondary_btn, subtle_tile_style, text_editor_style, ThemeTokens,
 };
 use crate::views::{badge, centered_sheet, format_timestamp_pretty, format_totp_code, hairline};
-use crate::{EditorState, Message, PasswordGenConfig, PendingCodesImport, TotpSubTab};
+use crate::{
+    EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
+    TotpSubTab,
+};
 
 pub struct CategoryManagerView<'a> {
     pub open: bool,
@@ -33,11 +38,13 @@ pub fn logins_view<'a>(
     selected_section: Option<&'a str>,
     selected_service: Option<&'a str>,
     reveal_password: bool,
+    reveal_editor_password: bool,
     editor: Option<&'a EditorState>,
     passgen: &'a PasswordGenConfig,
     cat_mgr: CategoryManagerView<'a>,
     backup_codes_input: &'a str,
     pending_import: Option<&'a PendingCodesImport>,
+    pending_confirm: Option<&'a PendingConfirm>,
     now_unix: u64,
     saving: bool,
     lang: Lang,
@@ -46,7 +53,16 @@ pub fn logins_view<'a>(
     // Focused Editor view
     if let Some(ed) = editor {
         return scrollable(centered_sheet(
-            editor_panel(ed, payload, passgen, now_unix, saving, lang, tokens),
+            editor_panel(
+                ed,
+                payload,
+                passgen,
+                reveal_editor_password,
+                now_unix,
+                saving,
+                lang,
+                tokens,
+            ),
             740.0,
         ))
         .width(Length::Fill)
@@ -67,6 +83,7 @@ pub fn logins_view<'a>(
                     resolved_codes,
                     backup_codes_input,
                     pending_import,
+                    pending_confirm,
                     payload,
                     reveal_password,
                     now_unix,
@@ -186,7 +203,13 @@ pub fn logins_view<'a>(
     let mut sheet = column![toolbar].spacing(12);
 
     if cat_mgr.open {
-        sheet = sheet.push(category_manager_card(all_cats, cat_mgr, lang, tokens));
+        sheet = sheet.push(category_manager_card(
+            all_cats,
+            cat_mgr,
+            pending_confirm,
+            lang,
+            tokens,
+        ));
     }
 
     if let Some(imp) = pending_import {
@@ -296,6 +319,7 @@ pub fn logins_view<'a>(
 fn category_manager_card<'a>(
     categories: Vec<String>,
     cat_mgr: CategoryManagerView<'a>,
+    pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -362,29 +386,53 @@ fn category_manager_card<'a>(
                 .align_y(Alignment::Center),
             );
         } else {
-            col = col.push(
-                row![
-                    icon(Icon::Tag, 12.0, tokens.text_muted),
-                    txt_lang(cat.clone(), lang).size(13).width(Length::Fill),
-                    button(
-                        row![
-                            icon(Icon::Edit, 12.0, tokens.text_muted),
-                            t(lang, Key::RenameCategory).size(11),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
+            let is_confirming = matches!(
+                pending_confirm,
+                Some(PendingConfirm::DeleteCategory(c)) if c == &cat
+            );
+            let mut cat_row = row![
+                icon(Icon::Tag, 12.0, tokens.text_muted),
+                txt_lang(cat.clone(), lang).size(13).width(Length::Fill),
+                button(
+                    row![
+                        icon(Icon::Edit, 12.0, tokens.text_muted),
+                        t(lang, Key::RenameCategory).size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::StartRenameCategory(cat.clone()))
+                .padding(Padding::from([4, 8]))
+                .style(ghost_btn(tokens)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            if is_confirming {
+                cat_row = cat_row
+                    .push(
+                        button(t(lang, Key::ConfirmDelete).size(11))
+                            .on_press(Message::DeleteCategory(cat.clone()))
+                            .padding(Padding::from([4, 8]))
+                            .style(ghost_danger_btn(tokens)),
                     )
-                    .on_press(Message::StartRenameCategory(cat.clone()))
-                    .padding(Padding::from([4, 8]))
-                    .style(ghost_btn(tokens)),
+                    .push(
+                        button(t(lang, Key::Cancel).size(11))
+                            .on_press(Message::CancelConfirm)
+                            .padding(Padding::from([4, 8]))
+                            .style(ghost_btn(tokens)),
+                    );
+            } else {
+                cat_row = cat_row.push(
                     button(icon(Icon::Trash, 12.0, tokens.danger))
-                        .on_press(Message::DeleteCategory(cat.clone()))
+                        .on_press(Message::RequestConfirm(PendingConfirm::DeleteCategory(
+                            cat.clone(),
+                        )))
                         .padding(Padding::from([4, 6]))
                         .style(ghost_danger_btn(tokens)),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
+                );
+            }
+            col = col.push(cat_row);
         }
     }
 
@@ -549,6 +597,7 @@ fn detail_panel<'a>(
     backup_codes: Vec<String>,
     backup_codes_input: &'a str,
     pending_import: Option<&'a PendingCodesImport>,
+    pending_confirm: Option<&'a PendingConfirm>,
     payload: &'a VaultPayload,
     reveal_password: bool,
     now_unix: u64,
@@ -575,7 +624,11 @@ fn detail_panel<'a>(
         .center_y(Length::Fixed(48.0))
         .style(avatar_style(av_color));
 
-    let nav_row = row![
+    let is_confirming_login_delete = matches!(
+        pending_confirm,
+        Some(PendingConfirm::DeleteLogin(s)) if s == service
+    );
+    let mut nav_row = row![
         button(
             row![
                 icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
@@ -599,13 +652,34 @@ fn detail_panel<'a>(
         .on_press(Message::StartEditEntry(service.to_string()))
         .padding(Padding::from([6, 12]))
         .style(secondary_btn(tokens)),
-        button(icon(Icon::Trash, 14.0, tokens.danger))
-            .on_press(Message::DeleteEntry(service.to_string()))
-            .padding(Padding::from([6, 8]))
-            .style(ghost_danger_btn(tokens)),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
+
+    if is_confirming_login_delete {
+        nav_row = nav_row
+            .push(
+                button(t(lang, Key::ConfirmDelete).size(12))
+                    .on_press(Message::DeleteEntry(service.to_string()))
+                    .padding(Padding::from([6, 10]))
+                    .style(ghost_danger_btn(tokens)),
+            )
+            .push(
+                button(t(lang, Key::Cancel).size(12))
+                    .on_press(Message::CancelConfirm)
+                    .padding(Padding::from([6, 10]))
+                    .style(ghost_btn(tokens)),
+            );
+    } else {
+        nav_row = nav_row.push(
+            button(icon(Icon::Trash, 14.0, tokens.danger))
+                .on_press(Message::RequestConfirm(PendingConfirm::DeleteLogin(
+                    service.to_string(),
+                )))
+                .padding(Padding::from([6, 8]))
+                .style(ghost_danger_btn(tokens)),
+        );
+    }
 
     // 1. Hero Header Card
     let mut hero_title_row = row![txt_lang(service, lang).size(22)]
@@ -886,6 +960,7 @@ fn detail_panel<'a>(
         &backup_codes_key,
         backup_codes,
         backup_codes_input,
+        pending_confirm,
         lang,
         tokens,
     ));
@@ -916,15 +991,21 @@ fn detail_panel<'a>(
         .spacing(10);
 
         if !entry.phone.is_empty() {
-            let (country, digits) = split_phone_dial(&entry.phone);
-            let display_phone = if digits.is_empty() {
-                entry.phone.clone()
-            } else {
-                format!("{} {digits}", country.dial)
-            };
+            let (country_opt, digits) = split_phone_dial_opt(&entry.phone);
+            let (leading_icon, display_phone): (Element<'a, Message>, String) =
+                match country_opt {
+                    Some(country) if !digits.is_empty() => (
+                        flag_icon(country.code, 22.0),
+                        format!("{} {digits}", country.dial),
+                    ),
+                    _ => (
+                        icon(Icon::Phone, 16.0, tokens.text_muted),
+                        entry.phone.clone(),
+                    ),
+                };
             contact_col = contact_col.push(hairline(tokens)).push(
                 row![
-                    flag_icon(country.code, 22.0),
+                    leading_icon,
                     column![
                         t(lang, Key::Phone).size(11).color(tokens.text_muted),
                         txt(display_phone).size(14).font(mono),
@@ -976,6 +1057,7 @@ fn backup_code_row<'a>(
     service: &str,
     idx: usize,
     code: String,
+    pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -987,7 +1069,11 @@ fn backup_code_row<'a>(
     } else {
         txt(code.clone()).size(13).width(Length::Fill)
     };
-    row![
+    let is_confirming = matches!(
+        pending_confirm,
+        Some(PendingConfirm::DeleteBackupCode(s, i)) if s == service && *i == idx
+    );
+    let mut r = row![
         code_txt,
         button(
             row![
@@ -1010,23 +1096,47 @@ fn backup_code_row<'a>(
             })
             .padding(Padding::from([4, 8]))
             .style(secondary_btn(tokens)),
-        button(icon(Icon::Trash, 12.0, tokens.danger))
-            .on_press(Message::RemoveBackupCode {
-                service: service.to_string(),
-                index: idx,
-            })
-            .padding(Padding::from([4, 6]))
-            .style(ghost_danger_btn(tokens)),
     ]
     .spacing(6)
-    .align_y(Alignment::Center)
-    .into()
+    .align_y(Alignment::Center);
+
+    if is_confirming {
+        r = r
+            .push(
+                button(t(lang, Key::ConfirmDelete).size(11))
+                    .on_press(Message::RemoveBackupCode {
+                        service: service.to_string(),
+                        index: idx,
+                    })
+                    .padding(Padding::from([4, 8]))
+                    .style(ghost_danger_btn(tokens)),
+            )
+            .push(
+                button(t(lang, Key::Cancel).size(11))
+                    .on_press(Message::CancelConfirm)
+                    .padding(Padding::from([4, 8]))
+                    .style(ghost_btn(tokens)),
+            );
+    } else {
+        r = r.push(
+            button(icon(Icon::Trash, 12.0, tokens.danger))
+                .on_press(Message::RequestConfirm(PendingConfirm::DeleteBackupCode(
+                    service.to_string(),
+                    idx,
+                )))
+                .padding(Padding::from([4, 6]))
+                .style(ghost_danger_btn(tokens)),
+        );
+    }
+
+    r.into()
 }
 
 fn backup_codes_panel<'a>(
     service: &str,
     codes: Vec<String>,
     codes_input: &'a str,
+    pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -1055,7 +1165,14 @@ fn backup_codes_panel<'a>(
         col = col.push(t(lang, Key::NoBackupCodes).size(12).color(tokens.text_muted));
     } else {
         for (idx, code) in codes.into_iter().enumerate() {
-            col = col.push(backup_code_row(service, idx, code, lang, tokens));
+            col = col.push(backup_code_row(
+                service,
+                idx,
+                code,
+                pending_confirm,
+                lang,
+                tokens,
+            ));
         }
     }
 
@@ -1078,10 +1195,12 @@ fn backup_codes_panel<'a>(
     col.into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn editor_panel<'a>(
     ed: &'a EditorState,
     payload: &'a VaultPayload,
     passgen: &'a PasswordGenConfig,
+    reveal_editor_password: bool,
     now_unix: u64,
     saving: bool,
     lang: Lang,
@@ -1275,13 +1394,36 @@ fn editor_panel<'a>(
         row![
             input("••••••••", &ed.password, lang)
                 .on_input(Message::EditorPasswordChanged)
+                .secure(!reveal_editor_password)
                 .font(mono)
                 .padding(8)
                 .style(input_style(tokens))
                 .width(Length::Fill),
+            button(icon(
+                if reveal_editor_password {
+                    Icon::EyeOff
+                } else {
+                    Icon::Eye
+                },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(
+                PasswordField::LoginEditor
+            ))
+            .padding(Padding::from([8, 10]))
+            .style(ghost_btn(tokens)),
             button(
                 row![
-                    icon(Icon::Key, 13.0, tokens.text),
+                    icon(
+                        Icon::Key,
+                        13.0,
+                        if passgen.expanded_login {
+                            tokens.accent_text
+                        } else {
+                            tokens.text
+                        },
+                    ),
                     t(lang, Key::PasswordGenerator).size(11),
                 ]
                 .spacing(5)
@@ -1373,19 +1515,30 @@ fn editor_panel<'a>(
         .style(glass_card_style(tokens));
 
     // Contact & Notes Card (Searchable World Country Picker + SVG Flags + digits-only Phone + text_editor)
-    let active_country = *country_by_code(&ed.phone_country);
-    let country_trigger = button(
+    let trigger_content: Element<'a, Message> = if ed.phone_country.trim().is_empty() {
+        row![
+            icon(Icon::Globe, 15.0, tokens.text_muted),
+            txt("—").size(12),
+            icon(Icon::ChevronDown, 12.0, tokens.text_muted),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        let active_country = *country_by_code(&ed.phone_country);
         row![
             flag_icon(active_country.code, 22.0),
             txt(format!("{} {}", active_country.code, active_country.dial)).size(12),
             icon(Icon::ChevronDown, 12.0, tokens.text_muted),
         ]
         .spacing(6)
-        .align_y(Alignment::Center),
-    )
-    .on_press(Message::TogglePhoneCountryPicker)
-    .padding(Padding::from([8, 10]))
-    .style(secondary_btn(tokens));
+        .align_y(Alignment::Center)
+        .into()
+    };
+    let country_trigger = button(trigger_content)
+        .on_press(Message::TogglePhoneCountryPicker)
+        .padding(Padding::from([8, 10]))
+        .style(secondary_btn(tokens));
 
     let notes_editor = text_editor(&ed.notes_content)
         .placeholder(tr(lang, Key::Notes))
@@ -1403,7 +1556,7 @@ fn editor_panel<'a>(
         .align_y(Alignment::Center),
         row![
             country_trigger,
-            input("1012345678", &ed.phone_digits, lang)
+            input("123 456 7890", &ed.phone_digits, lang)
                 .on_input(Message::EditorPhoneDigitsChanged)
                 .font(mono)
                 .padding(8)
@@ -1418,7 +1571,28 @@ fn editor_panel<'a>(
     if ed.phone_picker_open {
         let filtered = filter_countries(&ed.phone_country_query);
         let mut country_rows = column![].spacing(2);
-        for c in filtered.into_iter().take(60) {
+        if ed.phone_country_query.trim().is_empty() {
+            let no_cc_selected = ed.phone_country.trim().is_empty();
+            let no_cc_label = match lang {
+                Lang::En => "No country code",
+                Lang::Ar => "بدون رمز دولة",
+            };
+            country_rows = country_rows.push(
+                button(
+                    row![
+                        icon(Icon::Globe, 15.0, tokens.text_muted),
+                        txt_lang(no_cc_label, lang).size(12).width(Length::Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::EditorPhoneCountryChanged(String::new()))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 8]))
+                .style(flat_row_btn(tokens, no_cc_selected)),
+            );
+        }
+        for c in filtered {
             let selected = c.code.eq_ignore_ascii_case(&ed.phone_country);
             country_rows = country_rows.push(
                 button(
@@ -1517,6 +1691,7 @@ pub fn totp_view<'a>(
     backup_codes_input: &'a str,
     attach_targets: &'a HashMap<String, String>,
     pending_import: Option<&'a PendingCodesImport>,
+    pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -1717,7 +1892,14 @@ pub fn totp_view<'a>(
 
                     let mut svc_col = column![hdr].spacing(6);
                     for (idx, code) in codes.into_iter().enumerate() {
-                        svc_col = svc_col.push(backup_code_row(&group_key, idx, code, lang, tokens));
+                        svc_col = svc_col.push(backup_code_row(
+                            &group_key,
+                            idx,
+                            code,
+                            pending_confirm,
+                            lang,
+                            tokens,
+                        ));
                     }
                     codes_section = codes_section.push(
                         container(svc_col)

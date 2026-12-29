@@ -8,7 +8,7 @@ use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{ghost_btn, input_style, primary_btn, secondary_btn, ThemeTokens};
 use crate::views::{badge, centered_sheet, format_bytes, hairline};
-use crate::Message;
+use crate::{Message, PasswordField, PasswordVisibility};
 
 pub struct EmailSyncViewData<'a> {
     pub host: &'a str,
@@ -36,6 +36,7 @@ pub fn backups_sections<'a>(
     restore_busy: bool,
     restore_summary: Option<&'a str>,
     email_sync: EmailSyncViewData<'a>,
+    pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -105,11 +106,24 @@ pub fn backups_sections<'a>(
         t(lang, Key::ExportBackupPassword)
             .size(11)
             .color(tokens.text_muted),
-        input(tr(lang, Key::ExportBackupPassword), export_password, lang)
-            .on_input(Message::ExportBackupPasswordChanged)
-            .secure(true)
-            .padding(8)
-            .style(input_style(tokens)),
+        row![
+            input(tr(lang, Key::ExportBackupPassword), export_password, lang)
+                .on_input(Message::ExportBackupPasswordChanged)
+                .secure(!pw_vis.backup_export)
+                .padding(8)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            button(icon(
+                if pw_vis.backup_export { Icon::EyeOff } else { Icon::Eye },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(PasswordField::BackupExport))
+            .padding(Padding::from([8, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
         row![full_btn, granular_btn]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -166,11 +180,24 @@ pub fn backups_sections<'a>(
         t(lang, Key::BackupPassword)
             .size(11)
             .color(tokens.text_muted),
-        input(tr(lang, Key::BackupPassword), restore_password, lang)
-            .on_input(Message::RestorePasswordChanged)
-            .secure(true)
-            .padding(8)
-            .style(input_style(tokens)),
+        row![
+            input(tr(lang, Key::BackupPassword), restore_password, lang)
+                .on_input(Message::RestorePasswordChanged)
+                .secure(!pw_vis.backup_restore)
+                .padding(8)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            button(icon(
+                if pw_vis.backup_restore { Icon::EyeOff } else { Icon::Eye },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(PasswordField::BackupRestore))
+            .padding(Padding::from([8, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
         checkbox(restore_overwrite)
             .label(tr(lang, Key::OverwriteConflicts))
             .text_shaping(text::Shaping::Advanced)
@@ -183,7 +210,7 @@ pub fn backups_sections<'a>(
         restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
     }
 
-    let email_section = email_sync_section(email_sync, restore_overwrite, lang, tokens);
+    let email_section = email_sync_section(email_sync, restore_overwrite, pw_vis, lang, tokens);
 
     column![
         export_section,
@@ -201,6 +228,7 @@ pub fn backups_sections<'a>(
 fn email_sync_section<'a>(
     es: EmailSyncViewData<'a>,
     restore_overwrite: bool,
+    pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -288,11 +316,24 @@ fn email_sync_section<'a>(
                 t(lang, Key::ImapAppPassword)
                     .size(11)
                     .color(tokens.text_muted),
-                input("xxxx xxxx xxxx xxxx", es.app_password, lang)
-                    .on_input(Message::EmailAppPasswordChanged)
-                    .secure(true)
-                    .padding(8)
-                    .style(input_style(tokens)),
+                row![
+                    input("xxxx xxxx xxxx xxxx", es.app_password, lang)
+                        .on_input(Message::EmailAppPasswordChanged)
+                        .secure(!pw_vis.email_app)
+                        .padding(8)
+                        .style(input_style(tokens))
+                        .width(Length::Fill),
+                    button(icon(
+                        if pw_vis.email_app { Icon::EyeOff } else { Icon::Eye },
+                        14.0,
+                        tokens.text_muted,
+                    ))
+                    .on_press(Message::TogglePasswordVisibility(PasswordField::EmailApp))
+                    .padding(Padding::from([8, 10]))
+                    .style(secondary_btn(tokens)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -305,15 +346,28 @@ fn email_sync_section<'a>(
         t(lang, Key::ExportBackupPassword)
             .size(11)
             .color(tokens.text_muted),
-        input(
-            tr(lang, Key::ExportBackupPassword),
-            es.backup_password,
-            lang
-        )
-        .on_input(Message::EmailBackupPasswordChanged)
-        .secure(true)
-        .padding(8)
-        .style(input_style(tokens)),
+        row![
+            input(
+                tr(lang, Key::ExportBackupPassword),
+                es.backup_password,
+                lang
+            )
+            .on_input(Message::EmailBackupPasswordChanged)
+            .secure(!pw_vis.email_backup)
+            .padding(8)
+            .style(input_style(tokens))
+            .width(Length::Fill),
+            button(icon(
+                if pw_vis.email_backup { Icon::EyeOff } else { Icon::Eye },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(PasswordField::EmailBackup))
+            .padding(Padding::from([8, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
         row![push_btn, refresh_btn]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -386,6 +440,7 @@ pub fn backups_view<'a>(
     restore_busy: bool,
     restore_summary: Option<&'a str>,
     email_sync: EmailSyncViewData<'a>,
+    pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -401,6 +456,7 @@ pub fn backups_view<'a>(
         restore_busy,
         restore_summary,
         email_sync,
+        pw_vis,
         lang,
         tokens,
     );

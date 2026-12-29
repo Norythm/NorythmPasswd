@@ -11,7 +11,7 @@ use crate::theme::{
     secondary_btn, ThemeTokens,
 };
 use crate::views::{badge, centered_sheet, hairline, v_hairline};
-use crate::{Message, WalletEditorState};
+use crate::{Message, PendingConfirm, WalletEditorState};
 
 const WALLET_TYPES: [(&str, Key); 3] = [
     ("CREDIT_CARD", Key::TypeCreditCard),
@@ -24,7 +24,9 @@ pub fn wallets_view<'a>(
     payload: &'a VaultPayload,
     selected_wallet_id: Option<&'a str>,
     revealed_fields: &'a HashSet<(String, usize)>,
+    revealed_editor_fields: &'a HashSet<usize>,
     editor: Option<&'a WalletEditorState>,
+    pending_confirm: Option<&'a PendingConfirm>,
     wallets_pro_enabled: bool,
     saving: bool,
     lang: Lang,
@@ -107,11 +109,21 @@ pub fn wallets_view<'a>(
     .style(list_pane_style(tokens));
 
     let right_pane: Element<'a, Message> = if let Some(ed) = editor {
-        centered_sheet(wallet_editor_panel(ed, saving, lang, tokens), 740.0)
+        centered_sheet(
+            wallet_editor_panel(ed, revealed_editor_fields, saving, lang, tokens),
+            740.0,
+        )
     } else if let Some(id) = selected_wallet_id {
         if let Some(w) = payload.get_wallet(id) {
             centered_sheet(
-                wallet_detail_panel(w, revealed_fields, wallets_pro_enabled, lang, tokens),
+                wallet_detail_panel(
+                    w,
+                    revealed_fields,
+                    pending_confirm,
+                    wallets_pro_enabled,
+                    lang,
+                    tokens,
+                ),
                 740.0,
             )
         } else {
@@ -148,6 +160,7 @@ fn empty_wallet_panel<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Messag
 fn wallet_detail_panel<'a>(
     wallet: &'a Wallet,
     revealed_fields: &'a HashSet<(String, usize)>,
+    pending_confirm: Option<&'a PendingConfirm>,
     wallets_pro_enabled: bool,
     lang: Lang,
     tokens: ThemeTokens,
@@ -163,12 +176,34 @@ fn wallet_detail_panel<'a>(
     } else {
         actions = actions.push(badge(tr(lang, Key::ProRequired), tokens.warning));
     }
-    actions = actions.push(
-        button(icon(Icon::Trash, 14.0, tokens.danger))
-            .on_press(Message::DeleteWallet(wallet.id.clone()))
-            .padding(Padding::from([6, 8]))
-            .style(ghost_danger_btn(tokens)),
+    let is_confirming_delete = matches!(
+        pending_confirm,
+        Some(PendingConfirm::DeleteWallet(id)) if id == &wallet.id
     );
+    if is_confirming_delete {
+        actions = actions
+            .push(
+                button(t(lang, Key::ConfirmDelete).size(12))
+                    .on_press(Message::DeleteWallet(wallet.id.clone()))
+                    .padding(Padding::from([6, 10]))
+                    .style(ghost_danger_btn(tokens)),
+            )
+            .push(
+                button(t(lang, Key::Cancel).size(12))
+                    .on_press(Message::CancelConfirm)
+                    .padding(Padding::from([6, 10]))
+                    .style(ghost_btn(tokens)),
+            );
+    } else {
+        actions = actions.push(
+            button(icon(Icon::Trash, 14.0, tokens.danger))
+                .on_press(Message::RequestConfirm(PendingConfirm::DeleteWallet(
+                    wallet.id.clone(),
+                )))
+                .padding(Padding::from([6, 8]))
+                .style(ghost_danger_btn(tokens)),
+        );
+    }
 
     let mut col = column![
         row![
@@ -218,10 +253,14 @@ fn wallet_detail_panel<'a>(
 
         if field.is_secret {
             field_row = field_row.push(
-                button(icon(Icon::Eye, 13.0, tokens.text_muted))
-                    .on_press(Message::ToggleWalletFieldReveal(wallet.id.clone(), idx))
-                    .padding(Padding::from([6, 8]))
-                    .style(ghost_btn(tokens)),
+                button(icon(
+                    if is_revealed { Icon::EyeOff } else { Icon::Eye },
+                    13.0,
+                    tokens.text_muted,
+                ))
+                .on_press(Message::ToggleWalletFieldReveal(wallet.id.clone(), idx))
+                .padding(Padding::from([6, 8]))
+                .style(ghost_btn(tokens)),
             );
         }
 
@@ -254,6 +293,7 @@ fn wallet_detail_panel<'a>(
 
 fn wallet_editor_panel<'a>(
     ed: &'a WalletEditorState,
+    revealed_editor_fields: &'a HashSet<usize>,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
@@ -281,30 +321,55 @@ fn wallet_editor_panel<'a>(
 
     let mut fields_col = column![].spacing(8);
     for (idx, f) in ed.fields.iter().enumerate() {
-        fields_col = fields_col.push(
-            row![
-                input(tr(lang, Key::FieldName), &f.name, lang)
-                    .on_input(move |v| Message::WalletEditorFieldNameChanged(idx, v))
-                    .padding(7)
-                    .style(input_style(tokens))
-                    .width(Length::Fixed(140.0)),
-                input(tr(lang, Key::FieldValue), &f.value, lang)
-                    .on_input(move |v| Message::WalletEditorFieldValueChanged(idx, v))
-                    .padding(7)
-                    .style(input_style(tokens))
-                    .width(Length::Fill),
+        let field_revealed = revealed_editor_fields.contains(&idx);
+        let mut field_row = row![
+            input(tr(lang, Key::FieldName), &f.name, lang)
+                .on_input(move |v| Message::WalletEditorFieldNameChanged(idx, v))
+                .padding(7)
+                .style(input_style(tokens))
+                .width(Length::Fixed(140.0)),
+            input(tr(lang, Key::FieldValue), &f.value, lang)
+                .on_input(move |v| Message::WalletEditorFieldValueChanged(idx, v))
+                .secure(f.is_secret && !field_revealed)
+                .padding(7)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if f.is_secret {
+            field_row = field_row.push(
+                button(icon(
+                    if field_revealed {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Eye
+                    },
+                    13.0,
+                    tokens.text_muted,
+                ))
+                .on_press(Message::ToggleWalletEditorFieldReveal(idx))
+                .padding(Padding::from([6, 8]))
+                .style(ghost_btn(tokens)),
+            );
+        }
+
+        field_row = field_row
+            .push(
                 checkbox(f.is_secret)
                     .label(tr(lang, Key::SecretField))
                     .text_shaping(text::Shaping::Advanced)
                     .on_toggle(move |v| Message::WalletEditorFieldSecretChanged(idx, v)),
+            )
+            .push(
                 button(icon(Icon::Trash, 13.0, tokens.danger))
                     .on_press(Message::WalletEditorRemoveField(idx))
                     .padding(Padding::from([6, 8]))
                     .style(ghost_danger_btn(tokens)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+            );
+
+        fields_col = fields_col.push(field_row);
     }
 
     let save_btn = if saving {

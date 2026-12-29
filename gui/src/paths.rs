@@ -195,6 +195,17 @@ pub fn save_license_ref(activation_key: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn remove_license_ref() {
+    for ref_path in [Some(license_ref_path()), legacy_license_ref_path()]
+        .into_iter()
+        .flatten()
+    {
+        if ref_path.exists() {
+            let _ = std::fs::remove_file(&ref_path);
+        }
+    }
+}
+
 fn resolve_abs(p: &Path) -> PathBuf {
     if p.is_absolute() {
         p.to_path_buf()

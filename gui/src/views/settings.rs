@@ -15,7 +15,9 @@ use crate::theme::{
 };
 use crate::views::logins::{password_generator_panel, strength_visual};
 use crate::views::{badge, centered_sheet, format_timestamp_pretty, hairline};
-use crate::{Message, PasswordGenConfig};
+use crate::{
+    mask_license_key, Message, PasswordField, PasswordGenConfig, PasswordVisibility, PendingConfirm,
+};
 
 pub struct LicenseSlotsFullView<'a> {
     pub active_devices: &'a [ActiveDeviceSlot],
@@ -27,10 +29,13 @@ pub struct LicenseSlotsFullView<'a> {
 pub struct LicenseViewData<'a> {
     pub status: &'a LicenseStatus,
     pub input: &'a str,
+    pub active_key_ref: Option<&'a str>,
+    pub active_key_revealed: bool,
     pub busy: bool,
     pub error: Option<&'a str>,
     pub device_name: &'a str,
     pub slots_full: Option<LicenseSlotsFullView<'a>>,
+    pub pending_confirm: Option<&'a PendingConfirm>,
 }
 
 pub struct UpdatesViewData<'a> {
@@ -65,6 +70,7 @@ pub fn settings_view<'a>(
     pw_current: &'a str,
     pw_new: &'a str,
     pw_confirm: &'a str,
+    pw_vis: &'a PasswordVisibility,
     pw_change_busy: bool,
     pw_change_error: Option<&'a str>,
     passgen: &'a PasswordGenConfig,
@@ -79,6 +85,7 @@ pub fn settings_view<'a>(
             pw_current,
             pw_new,
             pw_confirm,
+            pw_vis,
             pw_change_busy,
             pw_change_error,
             passgen,
@@ -352,6 +359,7 @@ fn security_card<'a>(
     pw_current: &'a str,
     pw_new: &'a str,
     pw_confirm: &'a str,
+    pw_vis: &'a PasswordVisibility,
     pw_change_busy: bool,
     pw_change_error: Option<&'a str>,
     passgen: &'a PasswordGenConfig,
@@ -409,6 +417,63 @@ fn security_card<'a>(
     let strength = evaluate_strength(pw_new);
     let (strength_color, strength_ratio) = strength_visual(strength.tier, tokens);
 
+    let mut new_pw_row = row![
+        input(tr(lang, Key::NewPassword), pw_new, lang)
+            .on_input(Message::PwNewChanged)
+            .secure(!pw_vis.master_new)
+            .padding(8)
+            .style(input_style(tokens))
+            .width(Length::Fill),
+        button(icon(
+            if pw_vis.master_new { Icon::EyeOff } else { Icon::Eye },
+            14.0,
+            tokens.text_muted,
+        ))
+        .on_press(Message::TogglePasswordVisibility(PasswordField::MasterNew))
+        .padding(Padding::from([8, 10]))
+        .style(secondary_btn(tokens)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if !pw_new.is_empty() {
+        new_pw_row = new_pw_row.push(
+            button(icon(Icon::Copy, 13.0, tokens.accent))
+                .on_press(Message::CopySecret {
+                    label: "Master Password".to_string(),
+                    value: pw_new.to_string(),
+                })
+                .padding(Padding::from([8, 10]))
+                .style(secondary_btn(tokens)),
+        );
+    }
+
+    new_pw_row = new_pw_row.push(
+        button(
+            row![
+                icon(
+                    Icon::Key,
+                    12.0,
+                    if passgen.expanded_change_pw {
+                        tokens.accent_text
+                    } else {
+                        tokens.text
+                    },
+                ),
+                t(lang, Key::PasswordGenerator).size(11),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::TogglePassgenPanel { for_master: true })
+        .padding(Padding::from([8, 10]))
+        .style(if passgen.expanded_change_pw {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        }),
+    );
+
     let mut change_pw_section = column![
         row![
             icon(Icon::Key, 15.0, tokens.text_muted),
@@ -416,36 +481,27 @@ fn security_card<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        input(tr(lang, Key::CurrentPassword), pw_current, lang)
-            .on_input(Message::PwCurrentChanged)
-            .secure(true)
-            .padding(8)
-            .style(input_style(tokens)),
         row![
-            input(tr(lang, Key::NewPassword), pw_new, lang)
-                .on_input(Message::PwNewChanged)
-                .secure(true)
+            input(tr(lang, Key::CurrentPassword), pw_current, lang)
+                .on_input(Message::PwCurrentChanged)
+                .secure(!pw_vis.master_current)
                 .padding(8)
                 .style(input_style(tokens))
                 .width(Length::Fill),
-            button(
-                row![
-                    icon(Icon::Key, 12.0, tokens.text),
-                    t(lang, Key::PasswordGenerator).size(11),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::TogglePassgenPanel { for_master: true })
+            button(icon(
+                if pw_vis.master_current { Icon::EyeOff } else { Icon::Eye },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(
+                PasswordField::MasterCurrent,
+            ))
             .padding(Padding::from([8, 10]))
-            .style(if passgen.expanded_change_pw {
-                primary_btn(tokens)
-            } else {
-                secondary_btn(tokens)
-            }),
+            .style(secondary_btn(tokens)),
         ]
-        .spacing(8)
+        .spacing(6)
         .align_y(Alignment::Center),
+        new_pw_row,
         row![
             progress_bar(0.0..=1.0, strength_ratio)
                 .girth(3.0)
@@ -465,12 +521,27 @@ fn security_card<'a>(
     }
 
     change_pw_section = change_pw_section.push(
-        input(tr(lang, Key::ConfirmNewPassword), pw_confirm, lang)
-            .on_input(Message::PwConfirmChanged)
-            .on_submit(Message::SubmitChangePassword)
-            .secure(true)
-            .padding(8)
-            .style(input_style(tokens)),
+        row![
+            input(tr(lang, Key::ConfirmNewPassword), pw_confirm, lang)
+                .on_input(Message::PwConfirmChanged)
+                .on_submit(Message::SubmitChangePassword)
+                .secure(!pw_vis.master_confirm)
+                .padding(8)
+                .style(input_style(tokens))
+                .width(Length::Fill),
+            button(icon(
+                if pw_vis.master_confirm { Icon::EyeOff } else { Icon::Eye },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(
+                PasswordField::MasterConfirm,
+            ))
+            .padding(Padding::from([8, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     );
 
     if let Some(err) = pw_change_error {
@@ -574,20 +645,85 @@ fn license_card<'a>(
             ]);
         }
 
-        let deactivate_btn = if lic.busy {
-            button(t(lang, Key::Activating).size(12))
-                .padding(Padding::from([8, 14]))
-                .style(ghost_danger_btn(tokens))
+        if let Some(key_ref) = lic.active_key_ref {
+            let shown_key = if lic.active_key_revealed {
+                key_ref.to_string()
+            } else {
+                mask_license_key(key_ref)
+            };
+            details = details.push(
+                row![
+                    t(lang, Key::LicenseKeyLabel)
+                        .size(12)
+                        .color(tokens.text_muted),
+                    space::horizontal(),
+                    txt(shown_key)
+                        .size(12)
+                        .font(crate::theme::active_mono_font()),
+                    button(icon(
+                        if lic.active_key_revealed {
+                            Icon::EyeOff
+                        } else {
+                            Icon::Eye
+                        },
+                        13.0,
+                        tokens.text_muted,
+                    ))
+                    .on_press(Message::ToggleRevealLicenseKey)
+                    .padding(Padding::from([4, 7]))
+                    .style(ghost_btn(tokens)),
+                    button(icon(Icon::Copy, 13.0, tokens.accent))
+                        .on_press(Message::CopySecret {
+                            label: "License Key".to_string(),
+                            value: key_ref.to_string(),
+                        })
+                        .padding(Padding::from([4, 7]))
+                        .style(ghost_btn(tokens)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        if let Some(err) = lic.error {
+            details = details.push(txt_block(err, lang).size(12).color(tokens.danger));
+        }
+
+        let action_row: Element<'a, Message> = if lic.busy {
+            row![
+                space::horizontal(),
+                button(t(lang, Key::Deactivating).size(12))
+                    .padding(Padding::from([8, 14]))
+                    .style(ghost_danger_btn(tokens)),
+            ]
+            .into()
+        } else if matches!(lic.pending_confirm, Some(PendingConfirm::DeactivateLicense)) {
+            row![
+                space::horizontal(),
+                button(t(lang, Key::ConfirmDelete).size(12))
+                    .on_press(Message::RemoveLicense)
+                    .padding(Padding::from([8, 14]))
+                    .style(ghost_danger_btn(tokens)),
+                button(t(lang, Key::Cancel).size(12))
+                    .on_press(Message::CancelConfirm)
+                    .padding(Padding::from([8, 14]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
         } else {
-            button(t(lang, Key::Remove).size(12))
-                .on_press(Message::RemoveLicense)
-                .padding(Padding::from([8, 14]))
-                .style(ghost_danger_btn(tokens))
+            row![
+                space::horizontal(),
+                button(t(lang, Key::Remove).size(12))
+                    .on_press(Message::RequestConfirm(PendingConfirm::DeactivateLicense))
+                    .padding(Padding::from([8, 14]))
+                    .style(ghost_danger_btn(tokens)),
+            ]
+            .into()
         };
 
-        details = details
-            .push(hairline(tokens))
-            .push(row![space::horizontal(), deactivate_btn]);
+        details = details.push(hairline(tokens)).push(action_row);
 
         return container(details)
             .padding(Padding::from([16, 18]))

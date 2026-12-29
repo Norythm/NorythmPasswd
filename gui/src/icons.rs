@@ -400,43 +400,93 @@ pub fn filter_countries(query: &str) -> Vec<&'static CountryDial> {
     exact
 }
 
-/// Split a stored phone string (e.g. `"+20 1012345678"` or `"+212612345678"`) into
-/// `(CountryDial, digits_only)` using longest dial-code prefix match.
-pub fn split_phone_dial(raw: &str) -> (&'static CountryDial, String) {
-    let default_c = country_by_code("EG");
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return (default_c, String::new());
-    }
-    let mut best: Option<&'static CountryDial> = None;
-    for c in COUNTRIES {
-        if trimmed.starts_with(c.dial) {
-            let better = match best {
-                None => true,
-                Some(b) => {
-                    c.dial.len() > b.dial.len()
-                        || (c.dial.len() == b.dial.len() && c.code == "US")
-                }
-            };
-            if better {
-                best = Some(c);
+/// Convert Arabic-Indic (`٠-٩`) and Extended Arabic-Indic (`۰-۹`) digits to ASCII `0-9`.
+pub fn normalize_phone_digits(raw: &str) -> String {
+    raw.chars()
+        .filter_map(|ch| match ch {
+            '0'..='9' => Some(ch),
+            '\u{0660}'..='\u{0669}' => {
+                Some(char::from(b'0' + (ch as u32 - 0x0660) as u8))
             }
-        }
-    }
-    if let Some(country) = best {
-        let rest = &trimmed[country.dial.len()..];
-        let digits: String = rest.chars().filter(|ch| ch.is_ascii_digit()).collect();
-        (country, digits)
+            '\u{06F0}'..='\u{06F9}' => {
+                Some(char::from(b'0' + (ch as u32 - 0x06F0) as u8))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn normalize_phone_with_plus(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let has_plus = trimmed.starts_with('+');
+    let digits = normalize_phone_digits(trimmed);
+    if has_plus {
+        format!("+{digits}")
     } else {
-        let digits: String = trimmed.chars().filter(|ch| ch.is_ascii_digit()).collect();
-        (default_c, digits)
+        digits
     }
 }
 
+/// Split a stored phone string into `(Option<CountryDial>, digits_only)` using longest dial-code
+/// prefix match. Legacy numbers without a leading `+` return `None` so no country code is forced.
+pub fn split_phone_dial_opt(raw: &str) -> (Option<&'static CountryDial>, String) {
+    let norm = normalize_phone_with_plus(raw);
+    if norm.is_empty() {
+        return (None, String::new());
+    }
+    if norm.starts_with('+') {
+        let mut best: Option<&'static CountryDial> = None;
+        for c in COUNTRIES {
+            if norm.starts_with(c.dial) {
+                let better = match best {
+                    None => true,
+                    Some(b) => {
+                        c.dial.len() > b.dial.len()
+                            || (c.dial.len() == b.dial.len() && c.code == "US")
+                    }
+                };
+                if better {
+                    best = Some(c);
+                }
+            }
+        }
+        if let Some(country) = best {
+            let rest = &norm[country.dial.len()..];
+            return (Some(country), normalize_phone_digits(rest));
+        }
+    }
+    (None, normalize_phone_digits(&norm))
+}
+
+/// Handle interactive phone typing or pasting:
+/// - Converts Arabic-Indic digits (`٠-٩`) to ASCII digits.
+/// - If user pastes an international number starting with `+` or `00...`, auto-selects the
+///   matching country and strips its dial code so the prefix is never duplicated.
+pub fn handle_phone_digits_input(current_country: &str, raw_input: &str) -> (String, String) {
+    let trimmed = raw_input.trim();
+    if trimmed.starts_with('+') {
+        let (matched, digits) = split_phone_dial_opt(trimmed);
+        if let Some(country) = matched {
+            return (country.code.to_string(), digits);
+        }
+    } else if let Some(after_00) = normalize_phone_digits(trimmed).strip_prefix("00") {
+        if after_00.len() >= 6 {
+            let candidate = format!("+{after_00}");
+            let (matched, digits) = split_phone_dial_opt(&candidate);
+            if let Some(country) = matched {
+                return (country.code.to_string(), digits);
+            }
+        }
+    }
+    (current_country.to_string(), normalize_phone_digits(raw_input))
+}
+
 pub fn combine_phone_dial(country_code: &str, digits: &str) -> String {
-    let clean: String = digits.chars().filter(|ch| ch.is_ascii_digit()).collect();
+    let clean = normalize_phone_digits(digits);
     if clean.is_empty() {
         String::new()
+    } else if country_code.trim().is_empty() {
+        clean
     } else {
         let c = country_by_code(country_code);
         format!("{} {clean}", c.dial)
@@ -556,8 +606,26 @@ mod tests {
         let ma = filter_countries("+212");
         assert_eq!(ma[0].code, "MA");
 
-        let (parsed_ma, digits) = split_phone_dial("+212 612-345-678");
-        assert_eq!(parsed_ma.code, "MA");
+        let (parsed_ma, digits) = split_phone_dial_opt("+212 612-345-678");
+        assert_eq!(parsed_ma.unwrap().code, "MA");
         assert_eq!(digits, "612345678");
+
+        // Pasting full international phone auto-strips dial code without duplicating "+20 20..."
+        let (cc, local) = handle_phone_digits_input("EG", "+20 101-234-5678");
+        assert_eq!(cc, "EG");
+        assert_eq!(local, "1012345678");
+        assert_eq!(combine_phone_dial(&cc, &local), "+20 1012345678");
+
+        // Arabic-Indic numerals are converted cleanly to ASCII digits
+        assert_eq!(normalize_phone_digits("٠١٠١٢٣٤٥٦٧٨"), "01012345678");
+        let (cc_ar, local_ar) = handle_phone_digits_input("SA", "+٩٦٦ ٥٠١٢٣٤٥٦٧");
+        assert_eq!(cc_ar, "SA");
+        assert_eq!(local_ar, "501234567");
+
+        // Legacy unprefixed numbers do not force "+20"
+        let (legacy_cc, legacy_digits) = split_phone_dial_opt("01012345678");
+        assert!(legacy_cc.is_none());
+        assert_eq!(legacy_digits, "01012345678");
+        assert_eq!(combine_phone_dial("", &legacy_digits), "01012345678");
     }
 }
