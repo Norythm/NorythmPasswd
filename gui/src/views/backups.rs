@@ -10,9 +10,9 @@ use crate::theme::{
     banner_style, detail_row_style, ghost_btn, glass_card_style, input_style, primary_btn,
     secondary_btn, ThemeTokens,
 };
-use crate::views::{animated_detail_sheet, badge, format_bytes, hairline, pro_badge_btn};
+use crate::views::{badge, format_bytes, full_width_sheet, hairline, pro_badge_btn};
 use crate::widgets::animated_toggle;
-use crate::{Message, NavTab, PasswordField, PasswordVisibility};
+use crate::{Message, PasswordField, PasswordVisibility};
 
 pub struct BackupsSwitchProgress {
     pub restore_overwrite: f32,
@@ -49,6 +49,7 @@ pub fn backups_sections<'a>(
     email_sync: EmailSyncViewData<'a>,
     switches: &BackupsSwitchProgress,
     pw_vis: &'a PasswordVisibility,
+    wide: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -73,7 +74,7 @@ pub fn backups_sections<'a>(
     let granular_btn: Element<'a, Message> = if !granular_enabled {
         row![
             button(t(lang, Key::GranularSync).size(12))
-                .on_press(Message::SelectTab(NavTab::Settings))
+                .on_press(Message::OpenLicenseTab)
                 .padding(Padding::from([8, 14]))
                 .style(secondary_btn(tokens)),
             pro_badge_btn(lang, tokens),
@@ -247,22 +248,35 @@ pub fn backups_sections<'a>(
 
     let email_section = email_sync_section(email_sync, switches, pw_vis, lang, tokens);
 
-    column![
-        container(export_section)
-            .padding(Padding::from([16, 18]))
+    let export_card = container(export_section)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+    let restore_card = container(restore_section)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+    let email_card = container(email_section)
+        .padding(Padding::from([16, 18]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+
+    let local_pair: Element<'a, Message> = if wide {
+        row![export_card, restore_card]
+            .spacing(16)
             .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-        container(restore_section)
-            .padding(Padding::from([16, 18]))
+            .into()
+    } else {
+        column![export_card, restore_card]
+            .spacing(16)
             .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-        container(email_section)
-            .padding(Padding::from([16, 18]))
-            .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-    ]
-    .spacing(16)
-    .into()
+            .into()
+    };
+
+    column![local_pair, email_card]
+        .spacing(16)
+        .width(Length::Fill)
+        .into()
 }
 
 fn email_sync_section<'a>(
@@ -513,6 +527,7 @@ pub fn backups_view<'a>(
     email_sync: EmailSyncViewData<'a>,
     switches: BackupsSwitchProgress,
     slide_offset: f32,
+    workspace_width: f32,
     pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
@@ -531,11 +546,12 @@ pub fn backups_view<'a>(
         email_sync,
         &switches,
         pw_vis,
+        workspace_width >= 880.0,
         lang,
         tokens,
     );
 
-    scrollable(animated_detail_sheet(body, 1120.0, slide_offset))
+    scrollable(full_width_sheet(body, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

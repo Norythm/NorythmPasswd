@@ -18,10 +18,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{
-    button, column, container, mouse_area, pick_list, progress_bar, row, space, stack, text,
-    text_editor, tooltip, Space,
+    button, column, container, mouse_area, pick_list, progress_bar, row, scrollable, space, stack,
+    text, text_editor, tooltip, Space,
 };
-use iced::{mouse, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
+use iced::{
+    mouse, Alignment, Background, Border, Color, Element, Length, Padding, Size, Subscription, Task,
+    Theme,
+};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
 use masterpasswd_core::backup_codes::{self, ExtractedBackupCodes};
@@ -48,16 +51,20 @@ use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{
     brand_emblem, combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon,
 };
-use crate::paths::{AppConfig, LIST_PANE_MAX_W, LIST_PANE_MIN_W};
-use crate::theme::{
-    accent_bar_style, active_ui_font_semibold, banner_style, detail_row_style,
-    empty_state_badge_style, floating_bulk_bar_style, floating_toast_style, ghost_btn,
-    ghost_danger_btn, hero_card_style, input_style, menu_style, modal_backdrop_style, nav_rail_btn,
-    pick_list_style, primary_btn, progress_style, rail_style, resize_handle_style, secondary_btn,
-    sz, tooltip_style, topbar_style, workspace_bg_style, AppTheme, CustomColors, FontPreference,
-    UiDensity,
+use crate::paths::{
+    AppConfig, ViewMode, INSPECTOR_MAX_W, INSPECTOR_MIN_W, LIST_PANE_MAX_W, LIST_PANE_MIN_W,
 };
-use crate::views::{badge, hairline, kbd_hint};
+use crate::theme::{
+    accent_bar_style, active_mono_font, active_ui_font_semibold, banner_style,
+    borderless_input_style, detail_row_style, empty_state_badge_style, floating_bulk_bar_style,
+    floating_toast_style, ghost_btn, ghost_danger_btn, hero_card_style, input_style, menu_style,
+    modal_backdrop_style, nav_rail_btn, parse_hex_color, pick_list_style,
+    pill_search_container_style, popover_card_style, primary_btn, progress_style, rail_style,
+    resize_handle_style, resolved_category_color, secondary_btn, segmented_bar_style,
+    segmented_tab_btn, sidebar_category_btn, sz, tooltip_style, topbar_style, with_alpha,
+    workspace_bg_style, AppTheme, CustomColors, FontPreference, UiDensity, CATEGORY_COLOR_SWATCHES,
+};
+use crate::views::{badge, hairline, kbd_hint, pro_badge_btn};
 use crate::widgets::sidebar_sliding_indicator;
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
@@ -66,8 +73,8 @@ const MAX_PASSWORD_ATTEMPTS: u8 = 3;
 const MAX_DROPPED_TEXT_BYTES: u64 = 1_048_576;
 const MAX_CSV_IMPORT_BYTES: u64 = 8 * 1_048_576;
 const SIDEBAR_MIN_W: f32 = 58.0;
-const SIDEBAR_MAX_W: f32 = 230.0;
-const SIDEBAR_LABEL_THRESHOLD: f32 = 115.0;
+const SIDEBAR_MAX_W: f32 = 300.0;
+const SIDEBAR_LABEL_THRESHOLD: f32 = 135.0;
 pub const SPLIT_PANE_MIN_WIDTH: f32 = 1050.0;
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 pub const LOGINS_SEARCH_ID: &str = "logins_search_input";
@@ -179,6 +186,15 @@ pub enum TotpSubTab {
     #[default]
     Live2fa,
     BackupCodes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Security,
+    ProLicense,
+    Updates,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -508,13 +524,17 @@ pub enum Message {
 
     // Shell / Preferences / Security
     SelectTab(NavTab),
+    SelectSettingsTab(SettingsTab),
+    OpenLicenseTab,
+    SetViewMode(ViewMode),
+    CloseInspector,
     ToggleRail,
     StartSidebarResize,
     SidebarResizeMove(f32),
     EndSidebarResize,
-    StartListResize,
-    ListResizeMove(f32),
-    EndListResize,
+    StartInspectorResize,
+    InspectorResizeMove(f32),
+    EndInspectorResize,
     ModifiersChanged(bool),
     LockVault,
     ShortcutLock,
@@ -586,7 +606,10 @@ pub enum Message {
     BulkSetStarred(bool),
     BulkConfirmDelete,
     ToggleCategoryPinned(String),
-    ToggleCategoryColorPicker(String),
+    ToggleEditCategoryPopover(String),
+    ToggleSidebarAddCategory,
+    CategoryCustomHexChanged(String),
+    ApplyCategoryCustomHex(String),
     SetCategoryColor(String, String),
     OpenLoginFromAudit(String),
     BackToLoginsList,
@@ -619,7 +642,6 @@ pub enum Message {
     PassgenNumbersToggled(bool),
     PassgenSymbolsToggled(bool),
     PassgenApply { for_master: bool },
-    ToggleCategoryManager,
     NewCategoryInputChanged(String),
     CreateCategoryFromManager,
     StartRenameCategory(String),
@@ -928,6 +950,7 @@ struct App {
     custom_colors: CustomColors,
     font_pref: FontPreference,
     ui_density: UiDensity,
+    view_mode: ViewMode,
     color_target: ColorStudioTarget,
     studio_h: f32,
     studio_s: f32,
@@ -936,7 +959,8 @@ struct App {
     sidebar_width: f32,
     resizing_sidebar: bool,
     list_pane_width: f32,
-    resizing_list: bool,
+    inspector_width: f32,
+    resizing_inspector: bool,
     shift_held: bool,
     device_hash: String,
     device_name: String,
@@ -962,6 +986,7 @@ struct App {
     // Session
     session_id: u64,
     active_tab: NavTab,
+    settings_tab: SettingsTab,
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
     search_query: String,
@@ -974,11 +999,12 @@ struct App {
     editor: Option<EditorState>,
     pending_editor_save: Option<String>,
     passgen: PasswordGenConfig,
-    cat_mgr_open: bool,
+    sidebar_add_cat_open: bool,
     cat_mgr_new_name: String,
     cat_mgr_rename_target: Option<String>,
     cat_mgr_rename_input: String,
-    cat_mgr_color_target: Option<String>,
+    editing_category: Option<String>,
+    cat_custom_hex_input: String,
     import_drawer_open: bool,
     bulk_quick_add_open: bool,
     bulk_quick_add_content: text_editor::Content,
@@ -1097,6 +1123,7 @@ impl App {
             custom_colors: cfg.custom_colors,
             font_pref: cfg.font_pref,
             ui_density: cfg.ui_density,
+            view_mode: cfg.view_mode,
             color_target: ColorStudioTarget::Accent,
             studio_h,
             studio_s,
@@ -1105,7 +1132,8 @@ impl App {
             sidebar_width: cfg.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             resizing_sidebar: false,
             list_pane_width: cfg.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
-            resizing_list: false,
+            inspector_width: cfg.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W),
+            resizing_inspector: false,
             shift_held: false,
             device_hash,
             device_name,
@@ -1129,6 +1157,7 @@ impl App {
 
             session_id: 0,
             active_tab: NavTab::Logins,
+            settings_tab: SettingsTab::Appearance,
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
             search_query: String::new(),
@@ -1141,11 +1170,12 @@ impl App {
             editor: None,
             pending_editor_save: None,
             passgen: PasswordGenConfig::default(),
-            cat_mgr_open: false,
+            sidebar_add_cat_open: false,
             cat_mgr_new_name: String::new(),
             cat_mgr_rename_target: None,
             cat_mgr_rename_input: String::new(),
-            cat_mgr_color_target: None,
+            editing_category: None,
+            cat_custom_hex_input: String::new(),
             import_drawer_open: false,
             bulk_quick_add_open: false,
             bulk_quick_add_content: text_editor::Content::new(),
@@ -1310,11 +1340,23 @@ impl App {
             custom_colors: self.custom_colors.clone(),
             font_pref: self.font_pref,
             ui_density: self.ui_density,
+            view_mode: self.view_mode,
             sidebar_width: self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             list_pane_width: self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
+            inspector_width: self.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W),
             auto_check_updates: self.auto_check_updates,
         };
         paths::save_app_config(&cfg);
+    }
+
+    fn is_inspector_open(&self) -> bool {
+        is_inspector_open_for(
+            self.active_tab,
+            self.selected_service.is_some(),
+            self.editor.is_some(),
+            self.selected_wallet_id.is_some(),
+            self.wallet_editor.is_some(),
+        )
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, is_error: bool) {
@@ -1505,14 +1547,14 @@ impl App {
                 )) => Some(Message::EndSidebarResize),
                 _ => None,
             }));
-        } else if self.resizing_list {
+        } else if self.resizing_inspector {
             subs.push(iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::ListResizeMove(position.x))
+                    Some(Message::InspectorResizeMove(position.x))
                 }
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
-                )) => Some(Message::EndListResize),
+                )) => Some(Message::EndInspectorResize),
                 _ => None,
             }));
         }
@@ -1583,13 +1625,14 @@ impl App {
         self.pw_change_error = None;
         self.pw_change_failed_attempts = 0;
         self.resizing_sidebar = false;
-        self.resizing_list = false;
+        self.resizing_inspector = false;
         self.shift_held = false;
-        self.cat_mgr_open = false;
+        self.sidebar_add_cat_open = false;
         self.cat_mgr_new_name.clear();
         self.cat_mgr_rename_target = None;
         self.cat_mgr_rename_input.clear();
-        self.cat_mgr_color_target = None;
+        self.editing_category = None;
+        self.cat_custom_hex_input.clear();
         self.import_drawer_open = false;
         self.bulk_quick_add_open = false;
         self.bulk_quick_add_content = text_editor::Content::new();
@@ -1993,10 +2036,16 @@ impl App {
                     self.bulk_quick_add_content = text_editor::Content::new();
                     return Task::none();
                 }
-                if self.cat_mgr_open {
-                    self.cat_mgr_open = false;
+                if self.editing_category.is_some() {
+                    self.editing_category = None;
                     self.cat_mgr_rename_target = None;
-                    self.cat_mgr_color_target = None;
+                    self.cat_mgr_rename_input.clear();
+                    self.cat_custom_hex_input.clear();
+                    return Task::none();
+                }
+                if self.sidebar_add_cat_open {
+                    self.sidebar_add_cat_open = false;
+                    self.cat_mgr_new_name.clear();
                     return Task::none();
                 }
                 if self.bulk_select_mode || !self.bulk_selected.is_empty() {
@@ -2031,6 +2080,9 @@ impl App {
                     }
                     NavTab::Safe if !self.safe_search_query.is_empty() => {
                         self.safe_search_query.clear();
+                    }
+                    NavTab::Logins | NavTab::Wallets if self.is_inspector_open() => {
+                        return self.update(Message::CloseInspector);
                     }
                     _ => {}
                 }
@@ -2110,11 +2162,63 @@ impl App {
 
             Message::ToggleRail => {
                 self.sidebar_width = if self.sidebar_width < SIDEBAR_LABEL_THRESHOLD {
-                    200.0
+                    236.0
                 } else {
                     62.0
                 };
                 self.save_preferences();
+                Task::none()
+            }
+
+            Message::SetViewMode(mode) => {
+                if self.view_mode != mode {
+                    self.view_mode = mode;
+                    self.anim.trigger_view_transition(Instant::now());
+                    self.save_preferences();
+                }
+                Task::none()
+            }
+
+            Message::SelectSettingsTab(tab) => {
+                if self.settings_tab != tab {
+                    self.settings_tab = tab;
+                    self.anim.trigger_view_transition(Instant::now());
+                }
+                Task::none()
+            }
+
+            Message::OpenLicenseTab => {
+                let now = Instant::now();
+                self.active_tab = NavTab::Settings;
+                self.settings_tab = SettingsTab::ProLicense;
+                self.pending_confirm = None;
+                self.anim.trigger_view_transition(now);
+                Task::none()
+            }
+
+            Message::CloseInspector => {
+                let now = Instant::now();
+                match self.active_tab {
+                    NavTab::Logins => {
+                        if let Some(mut ed) = self.editor.take() {
+                            ed.zeroize_secrets();
+                        }
+                        self.pending_editor_save = None;
+                        self.selected_service = None;
+                        self.reveal_password = false;
+                        self.backup_codes_input.zeroize();
+                    }
+                    NavTab::Wallets => {
+                        if let Some(mut ed) = self.wallet_editor.take() {
+                            ed.zeroize_secrets();
+                        }
+                        self.pw_vis.wallet_editor_fields.clear();
+                        self.selected_wallet_id = None;
+                    }
+                    _ => {}
+                }
+                self.pending_confirm = None;
+                self.anim.set_inspector_open(false, now);
                 Task::none()
             }
 
@@ -2143,27 +2247,26 @@ impl App {
                 Task::none()
             }
 
-            Message::StartListResize => {
-                self.resizing_list = true;
+            Message::StartInspectorResize => {
+                self.resizing_inspector = true;
                 Task::none()
             }
 
-            Message::ListResizeMove(x) => {
-                if self.resizing_list {
-                    let rail_w = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) + 6.0;
+            Message::InspectorResizeMove(x) => {
+                if self.resizing_inspector {
                     let raw_w = if self.lang.is_rtl() {
-                        self.window_width - rail_w - x
+                        x
                     } else {
-                        x - rail_w
+                        self.window_width - x
                     };
-                    self.list_pane_width = raw_w.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W);
+                    self.inspector_width = raw_w.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W);
                 }
                 Task::none()
             }
 
-            Message::EndListResize => {
-                if self.resizing_list {
-                    self.resizing_list = false;
+            Message::EndInspectorResize => {
+                if self.resizing_inspector {
+                    self.resizing_inspector = false;
                     self.save_preferences();
                 }
                 Task::none()
@@ -2519,10 +2622,9 @@ impl App {
                 self.last_activity = now;
                 self.last_activity_unix = current_unix_secs();
                 self.anim.trigger_view_transition(now);
-                // Pre-select first login in wide split-pane mode for an instant flagship workspace
-                if is_split_pane_width(self.window_width) && self.selected_service.is_none() {
-                    self.selected_service = self.filtered_login_names().into_iter().next();
-                }
+                // Start on full-width responsive Card Grid; clicking an account opens Docked Inspector
+                self.selected_service = None;
+                self.anim.set_inspector_open(false, now);
                 let toast_key = if created {
                     Key::ToastVaultCreated
                 } else {
@@ -2553,9 +2655,10 @@ impl App {
                 self.active_tab = tab;
                 self.pending_confirm = None;
                 self.anim.trigger_view_transition(now);
-                if let Some(slot) = primary_nav_slot(tab) {
+                if let Some(slot) = vault_nav_slot(tab, &self.selected_section) {
                     self.anim.slide_nav_to(slot, now);
                 }
+                self.anim.set_inspector_open(self.is_inspector_open(), now);
                 if tab == NavTab::Audit {
                     self.refresh_audit();
                 }
@@ -2667,18 +2770,31 @@ impl App {
             }
 
             Message::SelectSection(sec) => {
+                let now = Instant::now();
+                let tab_changed = self.active_tab != NavTab::Logins;
+                self.active_tab = NavTab::Logins;
                 self.selected_section = sec;
+                self.pending_confirm = None;
+                if let Some(slot) = vault_nav_slot(self.active_tab, &self.selected_section) {
+                    self.anim.slide_nav_to(slot, now);
+                }
+                self.anim.set_inspector_open(self.is_inspector_open(), now);
+                if tab_changed {
+                    self.anim.trigger_view_transition(now);
+                }
                 Task::none()
             }
 
             Message::SelectService(name) => {
+                let now = Instant::now();
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
                 if self.selected_service.as_deref() != Some(name.as_str()) {
-                    self.anim.trigger_view_transition(Instant::now());
+                    self.anim.trigger_inspector_switch(now);
                 }
                 self.selected_service = Some(name);
+                self.anim.set_inspector_open(true, now);
                 self.reveal_password = false;
                 self.pending_confirm = None;
                 self.backup_codes_input.zeroize();
@@ -2697,7 +2813,6 @@ impl App {
             Message::ToggleImportDrawer => {
                 self.import_drawer_open = !self.import_drawer_open;
                 if self.import_drawer_open {
-                    self.cat_mgr_open = false;
                     self.anim.trigger_popover_enter(Instant::now());
                 } else {
                     self.bulk_quick_add_open = false;
@@ -2869,6 +2984,7 @@ impl App {
                 if let Some(ref sel) = self.selected_service {
                     if self.bulk_selected.contains(sel) {
                         self.selected_service = None;
+                        self.anim.set_inspector_open(false, Instant::now());
                     }
                 }
                 let removed = next_payload.bulk_delete_entries(&targets);
@@ -2893,22 +3009,69 @@ impl App {
                 self.persist_payload(next_payload)
             }
 
-            Message::ToggleCategoryColorPicker(cat) => {
-                if self
-                    .cat_mgr_color_target
-                    .as_deref()
-                    .map(|c| c.eq_ignore_ascii_case(&cat))
-                    .unwrap_or(false)
-                {
-                    self.cat_mgr_color_target = None;
-                } else {
-                    self.cat_mgr_color_target = Some(cat);
+            Message::ToggleSidebarAddCategory => {
+                self.sidebar_add_cat_open = !self.sidebar_add_cat_open;
+                self.cat_mgr_new_name.clear();
+                if self.sidebar_add_cat_open {
+                    self.editing_category = None;
+                    self.anim.trigger_popover_enter(Instant::now());
                 }
                 Task::none()
             }
 
+            Message::ToggleEditCategoryPopover(cat) => {
+                if self
+                    .editing_category
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(&cat))
+                    .unwrap_or(false)
+                {
+                    self.editing_category = None;
+                    self.cat_mgr_rename_target = None;
+                    self.cat_mgr_rename_input.clear();
+                    self.cat_custom_hex_input.clear();
+                } else {
+                    self.sidebar_add_cat_open = false;
+                    self.cat_mgr_rename_target = Some(cat.clone());
+                    self.cat_mgr_rename_input = cat.clone();
+                    self.cat_custom_hex_input = self
+                        .vault_snapshot
+                        .as_ref()
+                        .and_then(|v| v.category_color(&cat))
+                        .unwrap_or("")
+                        .to_string();
+                    self.editing_category = Some(cat);
+                    self.anim.trigger_popover_enter(Instant::now());
+                }
+                Task::none()
+            }
+
+            Message::CategoryCustomHexChanged(v) => {
+                self.cat_custom_hex_input = v;
+                Task::none()
+            }
+
+            Message::ApplyCategoryCustomHex(cat) => {
+                let raw = self.cat_custom_hex_input.trim().to_string();
+                if raw.is_empty() {
+                    return self.update(Message::SetCategoryColor(cat, String::new()));
+                }
+                if let Some(valid) = vault::normalize_hex_color(&raw) {
+                    self.cat_custom_hex_input = valid.clone();
+                    self.update(Message::SetCategoryColor(cat, valid))
+                } else {
+                    self.show_toast(
+                        match self.lang {
+                            Lang::En => "Use 6-digit hex color (e.g. #EF4444)",
+                            Lang::Ar => "استخدم لون Hex من 6 خانات (مثل #EF4444)",
+                        },
+                        true,
+                    );
+                    Task::none()
+                }
+            }
+
             Message::SetCategoryColor(cat, hex) => {
-                self.cat_mgr_color_target = None;
                 if self.vault_write_busy() {
                     return Task::none();
                 }
@@ -2916,6 +3079,7 @@ impl App {
                     return Task::none();
                 };
                 if next_payload.set_category_color(&cat, &hex) {
+                    self.cat_custom_hex_input = hex;
                     return self.persist_payload(next_payload);
                 }
                 Task::none()
@@ -2937,6 +3101,7 @@ impl App {
             }
 
             Message::OpenLoginFromAudit(name) => {
+                let now = Instant::now();
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
@@ -2947,19 +3112,13 @@ impl App {
                 self.reveal_password = false;
                 self.pending_confirm = None;
                 self.backup_codes_input.zeroize();
+                self.anim.slide_nav_to(0, now);
+                self.anim.set_inspector_open(true, now);
+                self.anim.trigger_inspector_switch(now);
                 Task::none()
             }
 
-            Message::BackToLoginsList => {
-                if let Some(mut ed) = self.editor.take() {
-                    ed.zeroize_secrets();
-                }
-                self.selected_service = None;
-                self.reveal_password = false;
-                self.pending_confirm = None;
-                self.backup_codes_input.zeroize();
-                Task::none()
-            }
+            Message::BackToLoginsList => self.update(Message::CloseInspector),
 
             Message::ToggleRevealPassword => {
                 self.reveal_password = !self.reveal_password;
@@ -2999,6 +3158,7 @@ impl App {
             }
 
             Message::StartAddEntry => {
+                let now = Instant::now();
                 let mut ed = EditorState::new_empty();
                 if let Some(sec) = self.selected_section.prefill_section() {
                     ed.section = sec.to_string();
@@ -3007,6 +3167,8 @@ impl App {
                 self.pending_confirm = None;
                 self.pw_vis.login_editor = false;
                 self.editor = Some(ed);
+                self.anim.set_inspector_open(true, now);
+                self.anim.trigger_inspector_switch(now);
                 Task::none()
             }
 
@@ -3016,23 +3178,28 @@ impl App {
                     .as_ref()
                     .and_then(|v| v.vault.get(&service))
                 {
+                    let now = Instant::now();
                     let pw_clone = entry.password.clone();
                     self.pending_editor_save = None;
                     self.pending_confirm = None;
                     self.pw_vis.login_editor = false;
                     self.editor = Some(EditorState::from_entry(&service, entry));
                     self.sync_strength_target(&pw_clone);
+                    self.anim.set_inspector_open(true, now);
+                    self.anim.trigger_inspector_switch(now);
                 }
                 Task::none()
             }
 
             Message::CancelEdit => {
+                let now = Instant::now();
                 self.pending_editor_save = None;
                 self.pending_confirm = None;
                 self.pw_vis.login_editor = false;
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
+                self.anim.set_inspector_open(self.selected_service.is_some(), now);
                 Task::none()
             }
 
@@ -3192,17 +3359,6 @@ impl App {
                 Task::none()
             }
 
-            Message::ToggleCategoryManager => {
-                self.cat_mgr_open = !self.cat_mgr_open;
-                self.cat_mgr_rename_target = None;
-                self.cat_mgr_rename_input.clear();
-                self.cat_mgr_color_target = None;
-                if self.cat_mgr_open {
-                    self.import_drawer_open = false;
-                    self.anim.trigger_popover_enter(Instant::now());
-                }
-                Task::none()
-            }
             Message::NewCategoryInputChanged(v) => {
                 self.cat_mgr_new_name = v;
                 Task::none()
@@ -3212,6 +3368,7 @@ impl App {
                     return Task::none();
                 }
                 let name = std::mem::take(&mut self.cat_mgr_new_name);
+                self.sidebar_add_cat_open = false;
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
@@ -3241,11 +3398,22 @@ impl App {
                     return Task::none();
                 };
                 if next_payload.rename_category(&old, &new_name) {
+                    let trimmed = new_name.trim().to_string();
                     if matches!(
                         &self.selected_section,
                         SectionFilter::Named(s) if s.eq_ignore_ascii_case(&old)
                     ) {
-                        self.selected_section = SectionFilter::Named(new_name.trim().to_string());
+                        self.selected_section = SectionFilter::Named(trimmed.clone());
+                    }
+                    if self
+                        .editing_category
+                        .as_deref()
+                        .map(|c| c.eq_ignore_ascii_case(&old))
+                        .unwrap_or(false)
+                    {
+                        self.editing_category = Some(trimmed.clone());
+                        self.cat_mgr_rename_target = Some(trimmed.clone());
+                        self.cat_mgr_rename_input = trimmed;
                     }
                     return self.persist_payload(next_payload);
                 }
@@ -3254,6 +3422,7 @@ impl App {
             Message::CancelRenameCategory => {
                 self.cat_mgr_rename_target = None;
                 self.cat_mgr_rename_input.clear();
+                self.editing_category = None;
                 Task::none()
             }
             Message::DeleteCategory(name) => {
@@ -3270,6 +3439,16 @@ impl App {
                         SectionFilter::Named(s) if s.eq_ignore_ascii_case(&name)
                     ) {
                         self.selected_section = SectionFilter::All;
+                    }
+                    if self
+                        .editing_category
+                        .as_deref()
+                        .map(|c| c.eq_ignore_ascii_case(&name))
+                        .unwrap_or(false)
+                    {
+                        self.editing_category = None;
+                        self.cat_mgr_rename_target = None;
+                        self.cat_mgr_rename_input.clear();
                     }
                     return self.persist_payload(next_payload);
                 }
@@ -3367,6 +3546,7 @@ impl App {
                 next_payload.vault.remove(&service);
                 if self.selected_service.as_deref() == Some(service.as_str()) {
                     self.selected_service = None;
+                    self.anim.set_inspector_open(false, Instant::now());
                 }
                 self.persist_payload(next_payload)
             }
@@ -4052,25 +4232,19 @@ impl App {
 
             // Wallets
             Message::SelectWallet(id) => {
+                let now = Instant::now();
                 if let Some(mut ed) = self.wallet_editor.take() {
                     ed.zeroize_secrets();
                 }
                 self.pw_vis.wallet_editor_fields.clear();
                 self.pending_confirm = None;
                 self.selected_wallet_id = Some(id);
-                self.anim.trigger_view_transition(Instant::now());
+                self.anim.set_inspector_open(true, now);
+                self.anim.trigger_inspector_switch(now);
                 Task::none()
             }
 
-            Message::BackToWalletsList => {
-                if let Some(mut ed) = self.wallet_editor.take() {
-                    ed.zeroize_secrets();
-                }
-                self.pw_vis.wallet_editor_fields.clear();
-                self.pending_confirm = None;
-                self.selected_wallet_id = None;
-                Task::none()
-            }
+            Message::BackToWalletsList => self.update(Message::CloseInspector),
 
             Message::ToggleWalletFieldReveal(id, idx) => {
                 let key = (id, idx);
@@ -4084,9 +4258,12 @@ impl App {
                 if !self.is_pro_enabled(ProFeature::Wallets) {
                     return Task::none();
                 }
+                let now = Instant::now();
                 self.pending_confirm = None;
                 self.pw_vis.wallet_editor_fields.clear();
                 self.wallet_editor = Some(WalletEditorState::new_empty());
+                self.anim.set_inspector_open(true, now);
+                self.anim.trigger_inspector_switch(now);
                 Task::none()
             }
 
@@ -4099,19 +4276,25 @@ impl App {
                     .as_ref()
                     .and_then(|v| v.get_wallet(&id))
                 {
+                    let now = Instant::now();
                     self.pending_confirm = None;
                     self.pw_vis.wallet_editor_fields.clear();
                     self.wallet_editor = Some(WalletEditorState::from_wallet(w));
+                    self.anim.set_inspector_open(true, now);
+                    self.anim.trigger_inspector_switch(now);
                 }
                 Task::none()
             }
 
             Message::CancelWalletEdit => {
+                let now = Instant::now();
                 self.pending_confirm = None;
                 self.pw_vis.wallet_editor_fields.clear();
                 if let Some(mut ed) = self.wallet_editor.take() {
                     ed.zeroize_secrets();
                 }
+                self.anim
+                    .set_inspector_open(self.selected_wallet_id.is_some(), now);
                 Task::none()
             }
 
@@ -4246,6 +4429,7 @@ impl App {
                 self.revealed_wallet_fields.retain(|(wid, _)| wid != &id);
                 if self.selected_wallet_id.as_deref() == Some(id.as_str()) {
                     self.selected_wallet_id = None;
+                    self.anim.set_inspector_open(false, Instant::now());
                 }
                 self.persist_payload(next_payload)
             }
@@ -4811,7 +4995,10 @@ impl App {
 
             // Verified Auto-Updater
             Message::OpenUpdatesTab => {
+                let now = Instant::now();
                 self.active_tab = NavTab::Settings;
+                self.settings_tab = SettingsTab::Updates;
+                self.anim.trigger_view_transition(now);
                 Task::none()
             }
 
@@ -5114,8 +5301,10 @@ impl App {
         let now = Instant::now();
         let active_copied = self.anim.copied_id(now);
         let slide_offset = self.anim.view_slide_offset(now);
-        let split_pane = is_split_pane_width(self.window_width);
-        let wide_detail = self.window_width >= 1220.0;
+        let inspector_slide = self.anim.inspector_slide_offset(now);
+        let inspector_progress = self.anim.inspector_progress(now);
+        let rail_w = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+        let workspace_width = (self.window_width - rail_w - 6.0).max(400.0);
 
         let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Logins => {
@@ -5125,17 +5314,11 @@ impl App {
                         &self.search_query,
                         &self.selected_section,
                         self.selected_service.as_deref(),
+                        self.view_mode,
                         self.reveal_password,
                         self.pw_vis.login_editor,
                         self.editor.as_ref(),
                         &self.passgen,
-                        views::logins::CategoryManagerView {
-                            open: self.cat_mgr_open,
-                            new_name: &self.cat_mgr_new_name,
-                            rename_target: self.cat_mgr_rename_target.as_deref(),
-                            rename_input: &self.cat_mgr_rename_input,
-                            color_picker_cat: self.cat_mgr_color_target.as_deref(),
-                        },
                         views::logins::ImportDrawerView {
                             open: self.import_drawer_open,
                             bulk_add_open: self.bulk_quick_add_open,
@@ -5154,10 +5337,11 @@ impl App {
                         self.anim.strength_displayed(),
                         active_copied,
                         slide_offset,
-                        self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
-                        self.resizing_list,
-                        split_pane,
-                        wide_detail,
+                        inspector_slide,
+                        inspector_progress,
+                        self.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W),
+                        self.resizing_inspector,
+                        workspace_width,
                         self.saving,
                         self.lang,
                         tokens,
@@ -5176,6 +5360,7 @@ impl App {
                         self.now_subsec,
                         active_copied,
                         slide_offset,
+                        workspace_width,
                         &self.totp_codes_service,
                         &self.backup_codes_input,
                         &self.attach_targets,
@@ -5195,6 +5380,7 @@ impl App {
                 self.hibp_results.as_deref(),
                 self.hibp_error.as_deref(),
                 slide_offset,
+                workspace_width,
                 self.lang,
                 tokens,
             ),
@@ -5228,6 +5414,7 @@ impl App {
                     ),
                 },
                 slide_offset,
+                workspace_width,
                 &self.pw_vis,
                 self.lang,
                 tokens,
@@ -5238,15 +5425,18 @@ impl App {
                         payload,
                         &self.wallets_search_query,
                         self.selected_wallet_id.as_deref(),
+                        self.view_mode,
                         &self.revealed_wallet_fields,
                         &self.pw_vis.wallet_editor_fields,
                         self.wallet_editor.as_ref(),
                         self.pending_confirm.as_ref(),
                         active_copied,
                         slide_offset,
-                        self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
-                        self.resizing_list,
-                        split_pane,
+                        inspector_slide,
+                        inspector_progress,
+                        self.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W),
+                        self.resizing_inspector,
+                        workspace_width,
                         self.is_pro_enabled(ProFeature::Wallets),
                         self.saving,
                         self.lang,
@@ -5266,6 +5456,7 @@ impl App {
                         self.is_pro_enabled(ProFeature::DigitalSafe),
                         self.safe_busy,
                         slide_offset,
+                        workspace_width,
                         self.lang,
                         tokens,
                     )
@@ -5274,6 +5465,7 @@ impl App {
                 }
             }
             NavTab::Settings => views::settings::settings_view(
+                self.settings_tab,
                 self.lang,
                 self.current_theme,
                 &self.custom_colors,
@@ -5329,7 +5521,7 @@ impl App {
                 self.anim.strength_displayed(),
                 active_copied,
                 slide_offset,
-                self.window_width >= 1120.0,
+                workspace_width >= 880.0,
                 views::settings::UpdatesViewData {
                     current_version: env!("CARGO_PKG_VERSION"),
                     auto_check: self.auto_check_updates,
@@ -5758,6 +5950,7 @@ impl App {
         )
     }
 
+    /// Unified Full-Width Top Command Bar: Pill Search | View/Action Cluster | Lock Utility.
     fn topbar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
         let lock_secs = self.auto_lock_secs();
         let timer_text = if lock_secs == 0 {
@@ -5766,12 +5959,275 @@ impl App {
             let remaining = lock_secs.saturating_sub(self.last_activity.elapsed().as_secs());
             format!("{:02}:{:02}", remaining / 60, remaining % 60)
         };
-
         let bold = active_ui_font_semibold();
-        let title_el = t(self.lang, self.active_tab_title_key())
-            .size(sz(16.0))
-            .font(bold);
 
+        // 1. Left/Center: Pill Search Bar (on searchable tabs) or Clean Section Title
+        let pill_search = |id: &'static str,
+                           val: &str,
+                           on_change: fn(String) -> Message|
+         -> Element<'_, Message> {
+            let mut inner = row![
+                icon(Icon::Search, 14.0, tokens.text_muted),
+                input(tr(self.lang, Key::SearchPlaceholder), val, self.lang)
+                    .id(iced::widget::Id::new(id))
+                    .on_input(on_change)
+                    .padding(Padding::from([6, 4]))
+                    .size(sz(13.0))
+                    .style(borderless_input_style(tokens))
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if !val.is_empty() {
+                inner = inner.push(
+                    button(icon(Icon::Close, 12.0, tokens.text_muted))
+                        .on_press(on_change(String::new()))
+                        .padding(Padding::from([4, 6]))
+                        .style(ghost_btn(tokens)),
+                );
+            } else {
+                inner = inner.push(kbd_hint("Ctrl+K", tokens));
+            }
+
+            container(inner)
+                .padding(Padding::from([2, 12]))
+                .width(Length::Fill)
+                .max_width(480.0)
+                .style(pill_search_container_style(tokens))
+                .into()
+        };
+
+        let left_slot: Element<'_, Message> = match self.active_tab {
+            NavTab::Logins => pill_search(LOGINS_SEARCH_ID, &self.search_query, Message::SearchChanged),
+            NavTab::Totp => pill_search(
+                TOTP_SEARCH_ID,
+                &self.totp_search_query,
+                Message::TotpSearchChanged,
+            ),
+            NavTab::Wallets => pill_search(
+                WALLETS_SEARCH_ID,
+                &self.wallets_search_query,
+                Message::WalletsSearchChanged,
+            ),
+            NavTab::Safe => pill_search(
+                SAFE_SEARCH_ID,
+                &self.safe_search_query,
+                Message::SafeSearchChanged,
+            ),
+            _ => t(self.lang, self.active_tab_title_key())
+                .size(sz(16.0))
+                .font(bold)
+                .into(),
+        };
+
+        // 2. Context-aware compact action cluster (Grid/List, Select, Import, + New)
+        let view_mode_toggle = || -> Element<'_, Message> {
+            let is_grid = self.view_mode == ViewMode::Grid;
+            let grid_btn = tooltip(
+                button(icon(
+                    Icon::LayoutGrid,
+                    13.5,
+                    if is_grid {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_muted
+                    },
+                ))
+                .on_press(Message::SetViewMode(ViewMode::Grid))
+                .padding(Padding::from([5, 8]))
+                .style(segmented_tab_btn(tokens, is_grid)),
+                container(t(self.lang, Key::GridView).size(11.5))
+                    .padding(Padding::from([4, 9]))
+                    .style(tooltip_style(tokens)),
+                tooltip::Position::Bottom,
+            )
+            .gap(6);
+
+            let list_btn = tooltip(
+                button(icon(
+                    Icon::List,
+                    13.5,
+                    if !is_grid {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_muted
+                    },
+                ))
+                .on_press(Message::SetViewMode(ViewMode::List))
+                .padding(Padding::from([5, 8]))
+                .style(segmented_tab_btn(tokens, !is_grid)),
+                container(t(self.lang, Key::ListView).size(11.5))
+                    .padding(Padding::from([4, 9]))
+                    .style(tooltip_style(tokens)),
+                tooltip::Position::Bottom,
+            )
+            .gap(6);
+
+            container(
+                row![grid_btn, list_btn]
+                    .spacing(2)
+                    .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([2, 2]))
+            .style(segmented_bar_style(tokens))
+            .into()
+        };
+
+        let mut action_cluster = row![].spacing(7).align_y(Alignment::Center);
+        match self.active_tab {
+            NavTab::Logins => {
+                action_cluster = action_cluster
+                    .push(view_mode_toggle())
+                    .push(
+                        button(
+                            row![
+                                icon(
+                                    if self.bulk_select_mode {
+                                        Icon::CheckSquare
+                                    } else {
+                                        Icon::Square
+                                    },
+                                    13.0,
+                                    if self.bulk_select_mode {
+                                        tokens.accent_text
+                                    } else {
+                                        tokens.text_muted
+                                    },
+                                ),
+                                t(self.lang, Key::SelectMode).size(sz(11.5)),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::ToggleBulkSelectMode)
+                        .padding(Padding::from([6, 10]))
+                        .style(if self.bulk_select_mode {
+                            primary_btn(tokens)
+                        } else {
+                            secondary_btn(tokens)
+                        }),
+                    )
+                    .push(
+                        button(
+                            row![
+                                icon(
+                                    Icon::Upload,
+                                    13.0,
+                                    if self.import_drawer_open {
+                                        tokens.accent_text
+                                    } else {
+                                        tokens.text_muted
+                                    },
+                                ),
+                                t(self.lang, Key::Import).size(sz(11.5)),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::ToggleImportDrawer)
+                        .padding(Padding::from([6, 10]))
+                        .style(if self.import_drawer_open {
+                            primary_btn(tokens)
+                        } else {
+                            secondary_btn(tokens)
+                        }),
+                    )
+                    .push(
+                        button(
+                            row![
+                                icon(Icon::Plus, 13.5, tokens.accent_text),
+                                t(self.lang, Key::NewItem).size(sz(12.0)).font(bold),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::StartAddEntry)
+                        .padding(Padding::from([7, 13]))
+                        .style(primary_btn(tokens)),
+                    );
+            }
+            NavTab::Wallets => {
+                action_cluster = action_cluster.push(view_mode_toggle());
+                if self.is_pro_enabled(ProFeature::Wallets) {
+                    action_cluster = action_cluster.push(
+                        button(
+                            row![
+                                icon(Icon::Plus, 13.5, tokens.accent_text),
+                                t(self.lang, Key::NewItem).size(sz(12.0)).font(bold),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::StartAddWallet)
+                        .padding(Padding::from([7, 13]))
+                        .style(primary_btn(tokens)),
+                    );
+                } else {
+                    action_cluster = action_cluster.push(pro_badge_btn(self.lang, tokens));
+                }
+            }
+            NavTab::Totp => {
+                let is_live = self.totp_sub_tab == TotpSubTab::Live2fa;
+                let seg = container(
+                    row![
+                        button(t(self.lang, Key::Live2fa).size(sz(11.5)))
+                            .on_press(Message::SelectTotpSubTab(TotpSubTab::Live2fa))
+                            .padding(Padding::from([5, 10]))
+                            .style(segmented_tab_btn(tokens, is_live)),
+                        button(t(self.lang, Key::BackupCodes).size(sz(11.5)))
+                            .on_press(Message::SelectTotpSubTab(TotpSubTab::BackupCodes))
+                            .padding(Padding::from([5, 10]))
+                            .style(segmented_tab_btn(tokens, !is_live)),
+                    ]
+                    .spacing(2),
+                )
+                .padding(Padding::from([2, 2]))
+                .style(segmented_bar_style(tokens));
+
+                action_cluster = action_cluster.push(seg).push(
+                    button(
+                        row![
+                            icon(Icon::Upload, 13.0, tokens.text_muted),
+                            t(self.lang, Key::ImportTxt).size(sz(11.5)),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::PickBackupCodesTxt)
+                    .padding(Padding::from([6, 10]))
+                    .style(secondary_btn(tokens)),
+                );
+            }
+            NavTab::Safe => {
+                if !self.is_pro_enabled(ProFeature::DigitalSafe) {
+                    action_cluster = action_cluster.push(pro_badge_btn(self.lang, tokens));
+                } else if self.safe_busy {
+                    action_cluster = action_cluster.push(
+                        button(t(self.lang, Key::Saving).size(sz(12.0)))
+                            .padding(Padding::from([7, 13]))
+                            .style(primary_btn(tokens)),
+                    );
+                } else {
+                    action_cluster = action_cluster.push(
+                        button(
+                            row![
+                                icon(Icon::Plus, 13.5, tokens.accent_text),
+                                t(self.lang, Key::AddFile).size(sz(12.0)).font(bold),
+                            ]
+                            .spacing(5)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::PickSafeFileToAdd)
+                        .padding(Padding::from([7, 13]))
+                        .style(primary_btn(tokens)),
+                    );
+                }
+            }
+            _ => {}
+        }
+
+        // 3. Top-right utility corner (Update pill, ? shortcuts, Auto-lock timer, Lock button)
         let help_btn = tooltip(
             button(icon(Icon::HelpCircle, 15.0, tokens.text_muted))
                 .on_press(Message::ToggleShortcutsModal)
@@ -5801,7 +6257,7 @@ impl App {
                     icon(Icon::Lock, 14.0, tokens.danger),
                     kbd_hint("Ctrl+L", tokens),
                 ]
-                .spacing(6)
+                .spacing(5)
                 .align_y(Alignment::Center),
             )
             .on_press(Message::LockVault)
@@ -5830,40 +6286,35 @@ impl App {
             .into()
         });
 
-        let mut top_row = row![].spacing(8).align_y(Alignment::Center);
-        if self.lang.is_rtl() {
-            top_row = top_row.push(lock_btn).push(timer_pill).push(help_btn);
-            if let Some(u) = update_opt {
-                top_row = top_row.push(u);
-            }
-            top_row = top_row.push(space::horizontal()).push(title_el);
-        } else {
-            top_row = top_row.push(title_el).push(space::horizontal());
-            if let Some(u) = update_opt {
-                top_row = top_row.push(u);
-            }
-            top_row = top_row.push(help_btn).push(timer_pill).push(lock_btn);
+        let mut utility_row = row![].spacing(6).align_y(Alignment::Center);
+        if let Some(u) = update_opt {
+            utility_row = utility_row.push(u);
         }
+        utility_row = utility_row.push(help_btn).push(timer_pill).push(lock_btn);
+
+        let top_row = if self.lang.is_rtl() {
+            row![utility_row, action_cluster, space::horizontal(), left_slot]
+                .spacing(12)
+                .align_y(Alignment::Center)
+        } else {
+            row![left_slot, space::horizontal(), action_cluster, utility_row]
+                .spacing(12)
+                .align_y(Alignment::Center)
+        };
 
         container(top_row)
-            .height(Length::Fixed(50.0))
+            .height(Length::Fixed(56.0))
             .width(Length::Fill)
-            .padding(Padding::from([0, 20]))
-            .center_y(Length::Fixed(50.0))
+            .padding(Padding::from([0, 18]))
+            .center_y(Length::Fixed(56.0))
             .style(topbar_style(tokens))
             .into()
     }
 
+    /// Redesigned Two-Section Left Sidebar:
+    /// 1. VAULT (`All Logins`, `★ Favorites`, `2FA / TOTP`, `Wallets`, `Digital Safe`, `Audit`, `Backups`)
+    /// 2. CATEGORIES (scrollable with `+`, favorite star sorting, custom colors, counts, inline editor)
     fn sidebar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
-        let tabs: [(NavTab, Icon, Key); 6] = [
-            (NavTab::Logins, Icon::Key, Key::TabLogins),
-            (NavTab::Totp, Icon::ClockOtp, Key::TabTotp),
-            (NavTab::Audit, Icon::ShieldCheck, Key::TabAudit),
-            (NavTab::Backups, Icon::CloudUpload, Key::TabBackups),
-            (NavTab::Wallets, Icon::Wallet, Key::TabWallets),
-            (NavTab::Safe, Icon::SafeVault, Key::TabSafe),
-        ];
-
         let rail_width = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         let show_labels = rail_width >= SIDEBAR_LABEL_THRESHOLD;
         let is_rtl = self.lang.is_rtl();
@@ -5914,15 +6365,103 @@ impl App {
             .into()
         };
 
-        // Smoothly sliding vertical active-tab indicator bar (GPU Canvas)
-        const ROW_H: f32 = 38.0;
-        const ROW_GAP: f32 = 4.0;
+        // Live counts for VAULT items
+        let (all_count, fav_count, totp_count, wallet_count, safe_count) = self
+            .vault_snapshot
+            .as_ref()
+            .map(|p| {
+                (
+                    p.vault.len(),
+                    p.favorites_count(),
+                    p.totp_count(),
+                    p.wallets.len(),
+                    p.safe_files.len(),
+                )
+            })
+            .unwrap_or((0, 0, 0, 0, 0));
+
+        let audit_badge = self.audit_report.as_ref().map(|r| format!("{}", r.score));
+
+        struct VaultNavItem {
+            icon: Icon,
+            label_key: Key,
+            active: bool,
+            icon_tint: Option<Color>,
+            count_text: Option<String>,
+            msg: Message,
+        }
+
+        let vault_items = vec![
+            VaultNavItem {
+                icon: Icon::Key,
+                label_key: Key::AllLogins,
+                active: self.active_tab == NavTab::Logins
+                    && self.selected_section == SectionFilter::All,
+                icon_tint: None,
+                count_text: Some(all_count.to_string()),
+                msg: Message::SelectSection(SectionFilter::All),
+            },
+            VaultNavItem {
+                icon: Icon::StarFilled,
+                label_key: Key::FavoritesFilter,
+                active: self.active_tab == NavTab::Logins
+                    && self.selected_section == SectionFilter::Favorites,
+                icon_tint: Some(tokens.warning),
+                count_text: (fav_count > 0).then(|| fav_count.to_string()),
+                msg: Message::SelectSection(SectionFilter::Favorites),
+            },
+            VaultNavItem {
+                icon: Icon::ClockOtp,
+                label_key: Key::TabTotp,
+                active: self.active_tab == NavTab::Totp,
+                icon_tint: None,
+                count_text: (totp_count > 0).then(|| totp_count.to_string()),
+                msg: Message::SelectTab(NavTab::Totp),
+            },
+            VaultNavItem {
+                icon: Icon::Wallet,
+                label_key: Key::TabWallets,
+                active: self.active_tab == NavTab::Wallets,
+                icon_tint: None,
+                count_text: (wallet_count > 0).then(|| wallet_count.to_string()),
+                msg: Message::SelectTab(NavTab::Wallets),
+            },
+            VaultNavItem {
+                icon: Icon::SafeVault,
+                label_key: Key::TabSafe,
+                active: self.active_tab == NavTab::Safe,
+                icon_tint: None,
+                count_text: (safe_count > 0).then(|| safe_count.to_string()),
+                msg: Message::SelectTab(NavTab::Safe),
+            },
+            VaultNavItem {
+                icon: Icon::ShieldCheck,
+                label_key: Key::TabAudit,
+                active: self.active_tab == NavTab::Audit,
+                icon_tint: None,
+                count_text: audit_badge,
+                msg: Message::SelectTab(NavTab::Audit),
+            },
+            VaultNavItem {
+                icon: Icon::CloudUpload,
+                label_key: Key::TabBackups,
+                active: self.active_tab == NavTab::Backups,
+                icon_tint: None,
+                count_text: None,
+                msg: Message::SelectTab(NavTab::Backups),
+            },
+        ];
+
+        // Smoothly sliding vertical active-tab indicator bar (GPU Canvas) for 7 VAULT items
+        const ROW_H: f32 = 34.0;
+        const ROW_GAP: f32 = 3.0;
         let stride = ROW_H + ROW_GAP;
-        let total_nav_h = tabs.len() as f32 * ROW_H + (tabs.len() - 1) as f32 * ROW_GAP;
+        let total_nav_h =
+            vault_items.len() as f32 * ROW_H + (vault_items.len() - 1) as f32 * ROW_GAP;
         let nav_pos = self.anim.nav_position(Instant::now());
-        let pill_h = 20.0;
+        let pill_h = 18.0;
         let pill_y = nav_pos * stride + (ROW_H - pill_h) * 0.5;
-        let show_primary_pill = primary_nav_slot(self.active_tab).is_some();
+        let show_primary_pill = vault_nav_slot(self.active_tab, &self.selected_section).is_some();
 
         let indicator_strip = sidebar_sliding_indicator(
             pill_y,
@@ -5933,50 +6472,68 @@ impl App {
         );
 
         let mut nav_buttons = column![].spacing(ROW_GAP as u32).width(Length::Fill);
-        for (tab, ic, key) in tabs {
-            let active = self.active_tab == tab;
-            let ic_color = if active {
-                tokens.accent
+        for item in vault_items {
+            let ic_color = if item.active {
+                item.icon_tint.unwrap_or(tokens.accent)
             } else {
-                tokens.text_muted
+                item.icon_tint
+                    .map(|c| with_alpha(c, 0.78))
+                    .unwrap_or(tokens.text_muted)
             };
 
             let btn_content: Element<'_, Message> = if show_labels {
-                if is_rtl {
-                    row![
-                        space::horizontal(),
-                        t(self.lang, key).size(sz(13.0)),
-                        icon(ic, 16.0, ic_color),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center)
-                    .into()
-                } else {
-                    row![icon(ic, 16.0, ic_color), t(self.lang, key).size(sz(13.0))]
-                        .spacing(10)
-                        .align_y(Alignment::Center)
+                let count_el: Option<Element<'_, Message>> = item.count_text.map(|c| {
+                    txt(c)
+                        .size(sz(10.5))
+                        .color(if item.active {
+                            tokens.text
+                        } else {
+                            tokens.text_muted
+                        })
                         .into()
+                });
+                if is_rtl {
+                    let mut r = row![].spacing(8).align_y(Alignment::Center);
+                    if let Some(c) = count_el {
+                        r = r.push(c);
+                    }
+                    r.push(space::horizontal())
+                        .push(t(self.lang, item.label_key).size(sz(12.5)))
+                        .push(icon(item.icon, 15.0, ic_color))
+                        .into()
+                } else {
+                    let mut r = row![
+                        icon(item.icon, 15.0, ic_color),
+                        t(self.lang, item.label_key).size(sz(12.5)),
+                        space::horizontal(),
+                    ]
+                    .spacing(9)
+                    .align_y(Alignment::Center);
+                    if let Some(c) = count_el {
+                        r = r.push(c);
+                    }
+                    r.into()
                 }
             } else {
-                container(icon(ic, 17.0, ic_color))
+                container(icon(item.icon, 16.5, ic_color))
                     .width(Length::Fill)
                     .center_x(Length::Fill)
                     .into()
             };
 
             let raw_btn = button(btn_content)
-                .on_press(Message::SelectTab(tab))
+                .on_press(item.msg)
                 .width(Length::Fill)
                 .height(Length::Fixed(ROW_H))
-                .padding(Padding::from([0, 10]))
-                .style(nav_rail_btn(tokens, active));
+                .padding(Padding::from([0, 9]))
+                .style(nav_rail_btn(tokens, item.active));
 
-            let nav_item: Element<'_, Message> = if show_labels {
+            let nav_el: Element<'_, Message> = if show_labels {
                 raw_btn.into()
             } else {
                 tooltip(
                     raw_btn,
-                    container(t(self.lang, key).size(12))
+                    container(t(self.lang, item.label_key).size(12))
                         .padding(Padding::from([5, 10]))
                         .style(tooltip_style(tokens)),
                     tip_pos,
@@ -5985,25 +6542,309 @@ impl App {
                 .into()
             };
 
-            nav_buttons = nav_buttons.push(nav_item);
+            nav_buttons = nav_buttons.push(nav_el);
         }
 
         let nav_with_slider = if is_rtl {
-            row![nav_buttons, indicator_strip].spacing(4)
+            row![nav_buttons, indicator_strip].spacing(3)
         } else {
-            row![indicator_strip, nav_buttons].spacing(4)
+            row![indicator_strip, nav_buttons].spacing(3)
         };
 
-        let nav = column![
-            container(top_header).padding(Padding::from([4, 4])),
-            Space::new().height(4),
+        let mut vault_section = column![
+            container(top_header).padding(Padding::from([3, 4])),
+            Space::new().height(3),
             hairline(tokens),
-            Space::new().height(6),
-            nav_with_slider,
         ]
-        .spacing(3);
+        .spacing(4);
 
-        // Separated footer utility slot: Settings + Lock (clean, no cramped shortcut dump!)
+        if show_labels {
+            vault_section = vault_section.push(
+                container(
+                    t(self.lang, Key::SidebarVaultSection)
+                        .size(10.0)
+                        .font(bold)
+                        .color(tokens.text_muted),
+                )
+                .padding(Padding::from([6, 10])),
+            );
+        } else {
+            vault_section = vault_section.push(Space::new().height(4));
+        }
+        vault_section = vault_section.push(nav_with_slider);
+
+        // Section 2: CATEGORIES (scrollable, fills remaining height — zero bottom void!)
+        let mut cat_list = column![].spacing(3).width(Length::Fill);
+        if let Some(ref payload) = self.vault_snapshot {
+            let categories = payload.all_categories();
+
+            if show_labels && self.sidebar_add_cat_open {
+                cat_list = cat_list.push(
+                    container(
+                        row![
+                            input(
+                                tr(self.lang, Key::NewCategoryPlaceholder),
+                                &self.cat_mgr_new_name,
+                                self.lang
+                            )
+                            .on_input(Message::NewCategoryInputChanged)
+                            .on_submit(Message::CreateCategoryFromManager)
+                            .padding(Padding::from([5, 8]))
+                            .size(12)
+                            .style(input_style(tokens))
+                            .width(Length::Fill),
+                            button(icon(Icon::Check, 13.0, tokens.accent_text))
+                                .on_press(Message::CreateCategoryFromManager)
+                                .padding(Padding::from([6, 7]))
+                                .style(primary_btn(tokens)),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([4, 4]))
+                    .width(Length::Fill),
+                );
+            }
+
+            if categories.is_empty() && show_labels && !self.sidebar_add_cat_open {
+                cat_list = cat_list.push(
+                    container(
+                        t(self.lang, Key::NoCategoriesYet)
+                            .size(11)
+                            .color(tokens.text_muted),
+                    )
+                    .padding(Padding::from([6, 10])),
+                );
+            }
+
+            for cat in categories {
+                let pinned = payload.is_category_pinned(&cat);
+                let cat_c = resolved_category_color(&cat, payload.category_color(&cat), tokens.accent);
+                let count = payload.category_count(&cat);
+                let is_active = self.active_tab == NavTab::Logins
+                    && matches!(
+                        &self.selected_section,
+                        SectionFilter::Named(n) if n.eq_ignore_ascii_case(&cat)
+                    );
+                let is_editing = self
+                    .editing_category
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(&cat))
+                    .unwrap_or(false);
+
+                let dot_or_star: Element<'_, Message> = if pinned {
+                    icon(Icon::StarFilled, 11.5, cat_c)
+                } else {
+                    container(Space::new())
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(cat_c)),
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .into()
+                };
+
+                if show_labels {
+                    let active_bar = container(Space::new())
+                        .width(Length::Fixed(3.0))
+                        .height(Length::Fixed(16.0))
+                        .style(accent_bar_style(if is_active {
+                            cat_c
+                        } else {
+                            Color::TRANSPARENT
+                        }));
+
+                    let cat_btn_inner = if is_rtl {
+                        row![
+                            txt(count.to_string())
+                                .size(sz(10.5))
+                                .color(if is_active { tokens.text } else { tokens.text_muted }),
+                            space::horizontal(),
+                            txt(cat.clone()).size(sz(12.5)),
+                            dot_or_star,
+                            active_bar,
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center)
+                    } else {
+                        row![
+                            active_bar,
+                            dot_or_star,
+                            txt(cat.clone()).size(sz(12.5)),
+                            space::horizontal(),
+                            txt(count.to_string())
+                                .size(sz(10.5))
+                                .color(if is_active { tokens.text } else { tokens.text_muted }),
+                        ]
+                        .spacing(7)
+                        .align_y(Alignment::Center)
+                    };
+
+                    let select_btn = button(cat_btn_inner)
+                        .on_press(Message::SelectSection(SectionFilter::Named(cat.clone())))
+                        .width(Length::Fill)
+                        .padding(Padding::from([6, 8]))
+                        .style(sidebar_category_btn(tokens, cat_c, is_active));
+
+                    let edit_btn = button(icon(
+                        Icon::MoreHorizontal,
+                        13.0,
+                        if is_editing {
+                            cat_c
+                        } else {
+                            tokens.text_muted
+                        },
+                    ))
+                    .on_press(Message::ToggleEditCategoryPopover(cat.clone()))
+                    .padding(Padding::from([5, 5]))
+                    .style(ghost_btn(tokens));
+
+                    let cat_row = if is_rtl {
+                        row![edit_btn, select_btn]
+                            .spacing(2)
+                            .align_y(Alignment::Center)
+                    } else {
+                        row![select_btn, edit_btn]
+                            .spacing(2)
+                            .align_y(Alignment::Center)
+                    };
+                    cat_list = cat_list.push(cat_row);
+
+                    // Inline Category Editor Popover: ★ Star/Unstar | 12 Swatches + Custom Hex | Rename | Delete (2-step)
+                    if is_editing {
+                        cat_list = cat_list.push(self.sidebar_category_editor_popover(
+                            &cat,
+                            pinned,
+                            cat_c,
+                            tokens,
+                        ));
+                    }
+                } else {
+                    let dot_btn = button(
+                        container(dot_or_star)
+                            .width(Length::Fill)
+                            .center_x(Length::Fill),
+                    )
+                    .on_press(Message::SelectSection(SectionFilter::Named(cat.clone())))
+                    .width(Length::Fill)
+                    .padding(Padding::from([7, 4]))
+                    .style(sidebar_category_btn(tokens, cat_c, is_active));
+
+                    cat_list = cat_list.push(
+                        tooltip(
+                            dot_btn,
+                            container(txt(format!("{cat} ({count})")).size(12))
+                                .padding(Padding::from([5, 10]))
+                                .style(tooltip_style(tokens)),
+                            tip_pos,
+                        )
+                        .gap(8),
+                    );
+                }
+            }
+
+            // Uncategorized filter row when present
+            let uncat_count = payload.uncategorized_count();
+            if uncat_count > 0 && show_labels {
+                let uncat_active = self.active_tab == NavTab::Logins
+                    && self.selected_section == SectionFilter::Uncategorized;
+                let uncat_inner = if is_rtl {
+                    row![
+                        txt(uncat_count.to_string())
+                            .size(sz(10.5))
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        t(self.lang, Key::Uncategorized)
+                            .size(sz(12.0))
+                            .color(tokens.text_muted),
+                        icon(Icon::Folder, 12.0, tokens.text_muted),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                } else {
+                    row![
+                        icon(Icon::Folder, 12.0, tokens.text_muted),
+                        t(self.lang, Key::Uncategorized)
+                            .size(sz(12.0))
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        txt(uncat_count.to_string())
+                            .size(sz(10.5))
+                            .color(tokens.text_muted),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center)
+                };
+                cat_list = cat_list.push(
+                    button(uncat_inner)
+                        .on_press(Message::SelectSection(SectionFilter::Uncategorized))
+                        .width(Length::Fill)
+                        .padding(Padding::from([6, 10]))
+                        .style(sidebar_category_btn(tokens, tokens.text_muted, uncat_active)),
+                );
+            }
+        }
+
+        let categories_header: Element<'_, Message> = if show_labels {
+            let add_cat_btn = button(icon(
+                if self.sidebar_add_cat_open {
+                    Icon::Close
+                } else {
+                    Icon::Plus
+                },
+                13.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::ToggleSidebarAddCategory)
+            .padding(Padding::from([3, 5]))
+            .style(ghost_btn(tokens));
+
+            container(
+                if is_rtl {
+                    row![
+                        add_cat_btn,
+                        space::horizontal(),
+                        t(self.lang, Key::SidebarCategoriesSection)
+                            .size(10.0)
+                            .font(bold)
+                            .color(tokens.text_muted),
+                    ]
+                } else {
+                    row![
+                        t(self.lang, Key::SidebarCategoriesSection)
+                            .size(10.0)
+                            .font(bold)
+                            .color(tokens.text_muted),
+                        space::horizontal(),
+                        add_cat_btn,
+                    ]
+                }
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([6, 10]))
+            .width(Length::Fill)
+            .into()
+        } else {
+            Space::new().height(4).into()
+        };
+
+        let categories_section = column![
+            hairline(tokens),
+            categories_header,
+            scrollable(container(cat_list).padding(Padding::from([2, 2])))
+                .height(Length::Fill)
+                .width(Length::Fill),
+        ]
+        .spacing(2)
+        .height(Length::Fill);
+
+        // Footer: Settings button cleanly anchored at the bottom
         let settings_active = self.active_tab == NavTab::Settings;
         let settings_ic_color = if settings_active {
             tokens.accent
@@ -6023,11 +6864,11 @@ impl App {
                 Element::from(
                     row![
                         space::horizontal(),
-                        t(self.lang, Key::TabSettings).size(sz(13.0)),
+                        t(self.lang, Key::TabSettings).size(sz(12.5)),
                         icon(Icon::Sliders, 15.0, settings_ic_color),
                         settings_bar,
                     ]
-                    .spacing(10)
+                    .spacing(9)
                     .align_y(Alignment::Center),
                 )
             } else {
@@ -6035,9 +6876,9 @@ impl App {
                     row![
                         settings_bar,
                         icon(Icon::Sliders, 15.0, settings_ic_color),
-                        t(self.lang, Key::TabSettings).size(sz(13.0)),
+                        t(self.lang, Key::TabSettings).size(sz(12.5)),
                     ]
-                    .spacing(10)
+                    .spacing(9)
                     .align_y(Alignment::Center),
                 )
             }
@@ -6050,7 +6891,7 @@ impl App {
         })
         .on_press(Message::SelectTab(NavTab::Settings))
         .width(Length::Fill)
-        .padding(Padding::from([9, 8]))
+        .padding(Padding::from([8, 8]))
         .style(nav_rail_btn(tokens, settings_active));
 
         let settings_btn: Element<'_, Message> = if show_labels {
@@ -6067,66 +6908,210 @@ impl App {
             .into()
         };
 
-        let lock_btn: Element<'_, Message> = if show_labels {
-            button(if is_rtl {
-                Element::from(
-                    row![
-                        space::horizontal(),
-                        t(self.lang, Key::LockVault).size(sz(13.0)),
-                        icon(Icon::Lock, 14.0, tokens.danger),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-            } else {
-                Element::from(
-                    row![
-                        icon(Icon::Lock, 14.0, tokens.danger),
-                        t(self.lang, Key::LockVault).size(sz(13.0)),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-            })
-            .on_press(Message::LockVault)
-            .width(Length::Fill)
-            .padding(Padding::from([9, 10]))
-            .style(ghost_danger_btn(tokens))
-            .into()
-        } else {
-            tooltip(
-                container(
-                    button(icon(Icon::Lock, 16.0, tokens.danger))
-                        .on_press(Message::LockVault)
-                        .padding(Padding::from([8, 9]))
-                        .style(ghost_danger_btn(tokens)),
-                )
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-                container(t(self.lang, Key::LockVault).size(12))
-                    .padding(Padding::from([5, 10]))
-                    .style(tooltip_style(tokens)),
-                tip_pos,
-            )
-            .gap(8)
-            .into()
-        };
-
-        let footer = column![
-            hairline(tokens),
-            Space::new().height(4),
-            settings_btn,
-            lock_btn,
-        ]
-        .spacing(4);
+        let footer = column![hairline(tokens), Space::new().height(3), settings_btn].spacing(3);
 
         container(
-            column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
+            column![vault_section, Space::new().height(6), categories_section, footer]
+                .height(Length::Fill),
         )
         .width(Length::Fixed(rail_width))
         .height(Length::Fill)
         .padding(Padding::from([10, 8]))
         .style(rail_style(tokens))
+        .into()
+    }
+
+    /// Inline sidebar category popover/editor: Star/Unstar, 12 Swatches + Custom Hex, Rename, 2-step Delete.
+    fn sidebar_category_editor_popover<'a>(
+        &'a self,
+        cat: &str,
+        pinned: bool,
+        active_color: Color,
+        tokens: theme::ThemeTokens,
+    ) -> Element<'a, Message> {
+        let cat_owned = cat.to_string();
+        let is_confirming_del = matches!(
+            &self.pending_confirm,
+            Some(PendingConfirm::DeleteCategory(c)) if c.eq_ignore_ascii_case(cat)
+        );
+
+        let star_btn = button(
+            row![
+                icon(
+                    if pinned {
+                        Icon::StarFilled
+                    } else {
+                        Icon::Star
+                    },
+                    12.5,
+                    if pinned {
+                        tokens.warning
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                t(
+                    self.lang,
+                    if pinned {
+                        Key::UnstarCategory
+                    } else {
+                        Key::StarCategory
+                    },
+                )
+                .size(11),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleCategoryPinned(cat_owned.clone()))
+        .padding(Padding::from([5, 8]))
+        .style(secondary_btn(tokens));
+
+        // 12 vibrant swatches in 2 crisp rows of 6
+        let mut swatch_grid = column![].spacing(5);
+        for chunk in CATEGORY_COLOR_SWATCHES.chunks(6) {
+            let mut r = row![].spacing(5).align_y(Alignment::Center);
+            for &hex_str in chunk {
+                let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
+                let is_this = (sw_c.r - active_color.r).abs() < 0.02
+                    && (sw_c.g - active_color.g).abs() < 0.02
+                    && (sw_c.b - active_color.b).abs() < 0.02;
+                let dot = container(Space::new())
+                    .width(Length::Fixed(18.0))
+                    .height(Length::Fixed(18.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(sw_c)),
+                        border: Border {
+                            color: if is_this {
+                                Color::WHITE
+                            } else {
+                                with_alpha(Color::WHITE, 0.25)
+                            },
+                            width: if is_this { 2.0 } else { 1.0 },
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                r = r.push(
+                    button(dot)
+                        .on_press(Message::SetCategoryColor(
+                            cat_owned.clone(),
+                            hex_str.to_string(),
+                        ))
+                        .padding(Padding::from([1, 1]))
+                        .style(ghost_btn(tokens)),
+                );
+            }
+            swatch_grid = swatch_grid.push(r);
+        }
+
+        // Custom Hex color input + Apply
+        let custom_hex_row = row![
+            input(
+                tr(self.lang, Key::CustomHexPlaceholder),
+                &self.cat_custom_hex_input,
+                self.lang
+            )
+            .on_input(Message::CategoryCustomHexChanged)
+            .on_submit(Message::ApplyCategoryCustomHex(cat_owned.clone()))
+            .font(active_mono_font())
+            .size(11)
+            .padding(Padding::from([5, 7]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+            button(t(self.lang, Key::ApplyColor).size(10.5))
+                .on_press(Message::ApplyCategoryCustomHex(cat_owned.clone()))
+                .padding(Padding::from([5, 8]))
+                .style(secondary_btn(tokens)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        // Inline Rename
+        let rename_row = row![
+            input(
+                tr(self.lang, Key::RenameCategory),
+                &self.cat_mgr_rename_input,
+                self.lang
+            )
+            .on_input(Message::CategoryRenameInputChanged)
+            .on_submit(Message::CommitRenameCategory)
+            .size(11.5)
+            .padding(Padding::from([5, 7]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+            button(t(self.lang, Key::Save).size(10.5))
+                .on_press(Message::CommitRenameCategory)
+                .padding(Padding::from([5, 8]))
+                .style(primary_btn(tokens)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        // 2-step Delete confirmation
+        let delete_row: Element<'a, Message> = if is_confirming_del {
+            row![
+                button(t(self.lang, Key::ConfirmDelete).size(10.5))
+                    .on_press(Message::DeleteCategory(cat_owned.clone()))
+                    .padding(Padding::from([5, 8]))
+                    .style(ghost_danger_btn(tokens)),
+                space::horizontal(),
+                button(t(self.lang, Key::Cancel).size(10.5))
+                    .on_press(Message::CancelConfirm)
+                    .padding(Padding::from([5, 8]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                button(
+                    row![
+                        icon(Icon::Trash, 12.0, tokens.danger),
+                        t(self.lang, Key::DeleteSelected).size(11),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::RequestConfirm(PendingConfirm::DeleteCategory(
+                    cat_owned.clone(),
+                )))
+                .padding(Padding::from([5, 8]))
+                .style(ghost_danger_btn(tokens)),
+                space::horizontal(),
+            ]
+            .into()
+        };
+
+        let pop_slide = self.anim.popover_slide_offset(Instant::now());
+        container(
+            column![
+                row![
+                    star_btn,
+                    space::horizontal(),
+                    button(icon(Icon::Close, 12.0, tokens.text_muted))
+                        .on_press(Message::ToggleEditCategoryPopover(cat_owned))
+                        .padding(Padding::from([3, 5]))
+                        .style(ghost_btn(tokens)),
+                ]
+                .align_y(Alignment::Center),
+                swatch_grid,
+                custom_hex_row,
+                hairline(tokens),
+                rename_row,
+                delete_row,
+            ]
+            .spacing(7),
+        )
+        .padding(Padding {
+            top: 8.0 + pop_slide,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        })
+        .width(Length::Fill)
+        .style(popover_card_style(tokens))
         .into()
     }
 
@@ -6405,15 +7390,30 @@ impl App {
     }
 }
 
-fn primary_nav_slot(tab: NavTab) -> Option<usize> {
+fn vault_nav_slot(tab: NavTab, section: &SectionFilter) -> Option<usize> {
+    match (tab, section) {
+        (NavTab::Logins, SectionFilter::All) => Some(0),
+        (NavTab::Logins, SectionFilter::Favorites) => Some(1),
+        (NavTab::Totp, _) => Some(2),
+        (NavTab::Wallets, _) => Some(3),
+        (NavTab::Safe, _) => Some(4),
+        (NavTab::Audit, _) => Some(5),
+        (NavTab::Backups, _) => Some(6),
+        _ => None,
+    }
+}
+
+pub fn is_inspector_open_for(
+    tab: NavTab,
+    has_selected_service: bool,
+    has_login_editor: bool,
+    has_selected_wallet: bool,
+    has_wallet_editor: bool,
+) -> bool {
     match tab {
-        NavTab::Logins => Some(0),
-        NavTab::Totp => Some(1),
-        NavTab::Audit => Some(2),
-        NavTab::Backups => Some(3),
-        NavTab::Wallets => Some(4),
-        NavTab::Safe => Some(5),
-        NavTab::Settings => None,
+        NavTab::Logins => has_selected_service || has_login_editor,
+        NavTab::Wallets => has_selected_wallet || has_wallet_editor,
+        _ => false,
     }
 }
 
@@ -6708,5 +7708,50 @@ mod tests {
         assert_eq!(step_selection_index(Some(0), 4, -1), Some(0));
         assert_eq!(step_selection_index(Some(0), 4, 1), Some(1));
         assert_eq!(step_selection_index(Some(3), 4, 1), Some(3));
+    }
+
+    #[test]
+    fn inspector_open_close_state_and_responsive_grid_columns() {
+        // Closed initially when nothing is selected and no editor is open
+        assert!(!is_inspector_open_for(NavTab::Logins, false, false, false, false));
+        // Opens when selecting an account OR opening the editor
+        assert!(is_inspector_open_for(NavTab::Logins, true, false, false, false));
+        assert!(is_inspector_open_for(NavTab::Logins, false, true, false, false));
+        // Wallets inspector tracks wallet selection/editor independently
+        assert!(!is_inspector_open_for(NavTab::Wallets, true, true, false, false));
+        assert!(is_inspector_open_for(NavTab::Wallets, false, false, true, false));
+        assert!(is_inspector_open_for(NavTab::Wallets, false, false, false, true));
+        // Non-inspector tabs never open the inspector
+        assert!(!is_inspector_open_for(NavTab::Audit, true, true, true, true));
+        assert!(!is_inspector_open_for(NavTab::Settings, true, true, true, true));
+
+        // Responsive card grid columns scale cleanly across window widths
+        assert_eq!(views::logins::grid_columns_for_width(400.0), 1);
+        assert_eq!(views::logins::grid_columns_for_width(600.0), 2);
+        assert_eq!(views::logins::grid_columns_for_width(820.0), 3);
+        assert_eq!(views::logins::grid_columns_for_width(1200.0), 4);
+
+        // Sidebar VAULT nav slots map cleanly (0..=6) and clear when a named category is active
+        assert_eq!(vault_nav_slot(NavTab::Logins, &SectionFilter::All), Some(0));
+        assert_eq!(vault_nav_slot(NavTab::Logins, &SectionFilter::Favorites), Some(1));
+        assert_eq!(vault_nav_slot(NavTab::Totp, &SectionFilter::All), Some(2));
+        assert_eq!(vault_nav_slot(NavTab::Wallets, &SectionFilter::All), Some(3));
+        assert_eq!(vault_nav_slot(NavTab::Safe, &SectionFilter::All), Some(4));
+        assert_eq!(vault_nav_slot(NavTab::Audit, &SectionFilter::All), Some(5));
+        assert_eq!(vault_nav_slot(NavTab::Backups, &SectionFilter::All), Some(6));
+        assert_eq!(
+            vault_nav_slot(NavTab::Logins, &SectionFilter::Named("Work".into())),
+            None
+        );
+        assert_eq!(vault_nav_slot(NavTab::Settings, &SectionFilter::All), None);
+
+        // Category color resolution prefers saved hex and falls back deterministically
+        let fallback = theme::rgb(100, 100, 100);
+        let red = resolved_category_color("Work", Some("#EF4444"), fallback);
+        assert_eq!(red, parse_hex_color("#EF4444").unwrap());
+        let auto1 = resolved_category_color("Finance", None, fallback);
+        let auto2 = resolved_category_color("finance", None, fallback);
+        assert_eq!(auto1, auto2);
+        assert_ne!(auto1, fallback);
     }
 }

@@ -12,6 +12,8 @@ pub const SWITCH_SLIDE_MS: u64 = 220;
 pub const THEME_MORPH_MS: u64 = 290;
 pub const BULK_BAR_SLIDE_MS: u64 = 260;
 pub const POPOVER_ENTER_MS: u64 = 230;
+pub const INSPECTOR_SLIDE_MS: u64 = 250;
+pub const INSPECTOR_SWITCH_MS: u64 = 210;
 pub const CONFIG_SAVE_DEBOUNCE_MS: u64 = 250;
 
 /// Cubic ease-out curve mapping `0.0..=1.0` -> `0.0..=1.0`.
@@ -72,6 +74,12 @@ pub struct AnimationState {
     bulk_to: f32,
     bulk_started_at: Option<Instant>,
 
+    // Docked inspector open/close spring (0.0 closed -> 1.0 open) & account switch slide
+    inspector_from: f32,
+    inspector_to: f32,
+    inspector_started_at: Option<Instant>,
+    inspector_switch_at: Option<Instant>,
+
     // Animated toggle switches: key -> (from, to, started_at)
     switches: HashMap<String, (f32, f32, Instant)>,
 
@@ -106,6 +114,10 @@ impl AnimationState {
             bulk_from: 0.0,
             bulk_to: 0.0,
             bulk_started_at: None,
+            inspector_from: 0.0,
+            inspector_to: 0.0,
+            inspector_started_at: None,
+            inspector_switch_at: None,
             switches: HashMap::new(),
             theme_morph: None,
             config_save_due: None,
@@ -128,6 +140,10 @@ impl AnimationState {
         self.bulk_from = 0.0;
         self.bulk_to = 0.0;
         self.bulk_started_at = None;
+        self.inspector_from = 0.0;
+        self.inspector_to = 0.0;
+        self.inspector_started_at = None;
+        self.inspector_switch_at = None;
         self.switches.clear();
         self.theme_morph = None;
         self.config_save_due = None;
@@ -222,6 +238,42 @@ impl AnimationState {
             / (BULK_BAR_SLIDE_MS as f32 / 1000.0);
         let eased = spring_critically_damped(t);
         (self.bulk_from + (self.bulk_to - self.bulk_from) * eased).clamp(0.0, 1.0)
+    }
+
+    /// Smoothly spring-animate the Docked Inspector panel open (`1.0`) or closed (`0.0`).
+    pub fn set_inspector_open(&mut self, open: bool, now: Instant) {
+        let target = if open { 1.0 } else { 0.0 };
+        if (self.inspector_to - target).abs() > 0.001 {
+            self.inspector_from = self.inspector_progress(now);
+            self.inspector_to = target;
+            self.inspector_started_at = Some(now);
+        }
+    }
+
+    pub fn inspector_progress(&self, now: Instant) -> f32 {
+        let Some(started) = self.inspector_started_at else {
+            return self.inspector_to;
+        };
+        let t = now.saturating_duration_since(started).as_secs_f32()
+            / (INSPECTOR_SLIDE_MS as f32 / 1000.0);
+        let eased = spring_critically_damped(t);
+        (self.inspector_from + (self.inspector_to - self.inspector_from) * eased).clamp(0.0, 1.0)
+    }
+
+    /// Trigger a silky spring content-settle inside the Docked Inspector when switching accounts.
+    pub fn trigger_inspector_switch(&mut self, now: Instant) {
+        self.inspector_switch_at = Some(now);
+    }
+
+    pub fn inspector_slide_offset(&self, now: Instant) -> f32 {
+        match self.inspector_switch_at {
+            Some(at) => {
+                let t = now.saturating_duration_since(at).as_secs_f32()
+                    / (INSPECTOR_SWITCH_MS as f32 / 1000.0);
+                ((1.0 - spring_critically_damped(t)) * 10.0).max(0.0)
+            }
+            None => 0.0,
+        }
     }
 
     /// Animate a named custom toggle switch smoothly with a critically damped spring.
@@ -391,6 +443,16 @@ impl AnimationState {
                 return true;
             }
         }
+        if let Some(at) = self.inspector_started_at {
+            if now.saturating_duration_since(at) < Duration::from_millis(INSPECTOR_SLIDE_MS) {
+                return true;
+            }
+        }
+        if let Some(at) = self.inspector_switch_at {
+            if now.saturating_duration_since(at) < Duration::from_millis(INSPECTOR_SWITCH_MS) {
+                return true;
+            }
+        }
         if let Some((_, _, at)) = self.theme_morph {
             if now.saturating_duration_since(at) < Duration::from_millis(THEME_MORPH_MS) {
                 return true;
@@ -454,6 +516,17 @@ impl AnimationState {
             if now.saturating_duration_since(at) >= Duration::from_millis(BULK_BAR_SLIDE_MS) {
                 self.bulk_from = self.bulk_to;
                 self.bulk_started_at = None;
+            }
+        }
+        if let Some(at) = self.inspector_started_at {
+            if now.saturating_duration_since(at) >= Duration::from_millis(INSPECTOR_SLIDE_MS) {
+                self.inspector_from = self.inspector_to;
+                self.inspector_started_at = None;
+            }
+        }
+        if let Some(at) = self.inspector_switch_at {
+            if now.saturating_duration_since(at) >= Duration::from_millis(INSPECTOR_SWITCH_MS) {
+                self.inspector_switch_at = None;
             }
         }
         if let Some((_, _, at)) = self.theme_morph {
@@ -571,5 +644,35 @@ mod tests {
         }
         assert!((anim.strength_displayed() - 0.80).abs() < 0.01);
         assert!(!anim.needs_high_fps(t));
+    }
+
+    #[test]
+    fn inspector_open_close_and_switch_springs_settle_to_zero_fps_idle() {
+        let t0 = Instant::now();
+        let mut anim = AnimationState::new();
+        assert_eq!(anim.inspector_progress(t0), 0.0);
+        assert!(!anim.needs_high_fps(t0));
+
+        anim.set_inspector_open(true, t0);
+        anim.trigger_inspector_switch(t0);
+        assert!(anim.needs_high_fps(t0));
+
+        let mid = t0 + Duration::from_millis(100);
+        let p_mid = anim.inspector_progress(mid);
+        assert!(p_mid > 0.3 && p_mid < 1.0);
+        assert!(anim.inspector_slide_offset(mid) > 0.0);
+
+        let settled = t0 + Duration::from_millis(320);
+        anim.step(settled);
+        assert!((anim.inspector_progress(settled) - 1.0).abs() < 0.001);
+        assert_eq!(anim.inspector_slide_offset(settled), 0.0);
+        assert!(!anim.needs_high_fps(settled));
+
+        anim.set_inspector_open(false, settled);
+        assert!(anim.needs_high_fps(settled));
+        let closed = settled + Duration::from_millis(320);
+        anim.step(closed);
+        assert_eq!(anim.inspector_progress(closed), 0.0);
+        assert!(!anim.needs_high_fps(closed));
     }
 }

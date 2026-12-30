@@ -5,12 +5,12 @@ use masterpasswd_core::audit::{AuditReport, BreachedEntry};
 use crate::i18n::{t, tr, txt, txt_block, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    banner_style, flat_row_btn, ghost_btn, glass_card_style, primary_btn, progress_style,
-    secondary_btn, subtle_tile_style, ThemeTokens,
+    active_ui_font_semibold, banner_style, flat_row_btn, ghost_btn, glass_card_style, primary_btn,
+    progress_style, secondary_btn, subtle_tile_style, sz, ThemeTokens,
 };
 use crate::views::logins::strength_tier_label;
-use crate::views::{animated_detail_sheet, badge, empty_state_card, hairline, pro_badge_btn};
-use crate::{Message, NavTab};
+use crate::views::{badge, empty_state_card, full_width_sheet, hairline, pro_badge_btn};
+use crate::Message;
 
 #[allow(clippy::too_many_arguments)]
 pub fn audit_view<'a>(
@@ -20,6 +20,7 @@ pub fn audit_view<'a>(
     hibp_results: Option<&'a [BreachedEntry]>,
     hibp_error: Option<&'a str>,
     slide_offset: f32,
+    workspace_width: f32,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -33,6 +34,7 @@ pub fn audit_view<'a>(
         );
     };
 
+    let bold = active_ui_font_semibold();
     let (score_color, score_tier_key) = if report.score >= 80 {
         (tokens.success, Key::AuditScoreExcellent)
     } else if report.score >= 50 {
@@ -45,7 +47,7 @@ pub fn audit_view<'a>(
         row![
             pro_badge_btn(lang, tokens),
             button(t(lang, Key::RunHibp).size(12))
-                .on_press(Message::SelectTab(NavTab::Settings))
+                .on_press(Message::OpenLicenseTab)
                 .padding(Padding::from([7, 12]))
                 .style(secondary_btn(tokens)),
         ]
@@ -76,7 +78,7 @@ pub fn audit_view<'a>(
         column![
             row![
                 icon(Icon::ShieldCheck, 18.0, score_color),
-                t(lang, Key::TabAudit).size(18),
+                t(lang, Key::TabAudit).size(sz(17.0)).font(bold),
                 badge(
                     format!("{} {}", report.total_entries, tr(lang, Key::AccountsLabel)),
                     tokens.accent,
@@ -106,6 +108,7 @@ pub fn audit_view<'a>(
                     row![
                         txt(format!("{}", report.score))
                             .size(34)
+                            .font(bold)
                             .color(score_color),
                         txt("/100").size(14).color(tokens.text_muted),
                     ]
@@ -113,7 +116,7 @@ pub fn audit_view<'a>(
                     .align_y(Alignment::End),
                 ]
                 .spacing(2),
-                Space::new().width(14),
+                Space::new().width(16),
                 column![
                     row![
                         badge(tr(lang, score_tier_key), score_color),
@@ -134,7 +137,7 @@ pub fn audit_view<'a>(
         ]
         .spacing(12),
     )
-    .padding(Padding::from([16, 18]))
+    .padding(Padding::from([16, 20]))
     .width(Length::Fill)
     .style(glass_card_style(tokens));
 
@@ -164,10 +167,10 @@ pub fn audit_view<'a>(
             tokens
         ),
     ]
-    .spacing(10);
+    .spacing(12);
 
     let mut weak_col = column![row![
-        t(lang, Key::Weak).size(13),
+        t(lang, Key::Weak).size(sz(13.5)).font(bold),
         space::horizontal(),
         badge(report.weak_entries.len().to_string(), tokens.danger),
     ]
@@ -203,7 +206,7 @@ pub fn audit_view<'a>(
     }
 
     let mut reused_col = column![row![
-        t(lang, Key::Reused).size(13),
+        t(lang, Key::Reused).size(sz(13.5)).font(bold),
         space::horizontal(),
         badge(report.reused_groups.len().to_string(), tokens.warning),
     ]
@@ -227,7 +230,7 @@ pub fn audit_view<'a>(
     }
 
     let mut stale_col = column![row![
-        t(lang, Key::Stale).size(13),
+        t(lang, Key::Stale).size(sz(13.5)).font(bold),
         space::horizontal(),
         badge(report.stale_entries.len().to_string(), tokens.warning),
     ]
@@ -259,7 +262,7 @@ pub fn audit_view<'a>(
     }
 
     let mut totp_col = column![row![
-        t(lang, Key::No2fa).size(13),
+        t(lang, Key::No2fa).size(sz(13.5)).font(bold),
         space::horizontal(),
         badge(report.missing_totp.len().to_string(), tokens.accent),
     ]
@@ -268,7 +271,7 @@ pub fn audit_view<'a>(
     if report.missing_totp.is_empty() {
         totp_col = totp_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
     } else {
-        for chunk in report.missing_totp.chunks(4) {
+        for chunk in report.missing_totp.chunks(3) {
             let mut chip_row = row![].spacing(6).align_y(Alignment::Center);
             for platform in chunk {
                 chip_row = chip_row.push(
@@ -282,27 +285,42 @@ pub fn audit_view<'a>(
         }
     }
 
-    let mut content = column![
-        hero_card,
-        summary_row,
-        container(weak_col)
-            .padding(Padding::from([14, 16]))
+    let weak_card = container(weak_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+    let reused_card = container(reused_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+    let stale_card = container(stale_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+    let totp_card = container(totp_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+
+    // Responsive 2-column finding cards
+    let findings: Element<'a, Message> = if workspace_width >= 760.0 {
+        column![
+            row![weak_card, reused_card].spacing(12).width(Length::Fill),
+            row![stale_card, totp_card].spacing(12).width(Length::Fill),
+        ]
+        .spacing(12)
+        .width(Length::Fill)
+        .into()
+    } else {
+        column![weak_card, reused_card, stale_card, totp_card]
+            .spacing(12)
             .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-        container(reused_col)
-            .padding(Padding::from([14, 16]))
-            .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-        container(stale_col)
-            .padding(Padding::from([14, 16]))
-            .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-        container(totp_col)
-            .padding(Padding::from([14, 16]))
-            .width(Length::Fill)
-            .style(glass_card_style(tokens)),
-    ]
-    .spacing(12);
+            .into()
+    };
+
+    let mut content = column![hero_card, summary_row, findings]
+        .spacing(14)
+        .width(Length::Fill);
 
     if let Some(err) = hibp_error {
         content = content.push(
@@ -320,7 +338,7 @@ pub fn audit_view<'a>(
         );
     } else if let Some(breached) = hibp_results {
         let mut hibp_col = column![row![
-            t(lang, Key::Breached).size(13),
+            t(lang, Key::Breached).size(sz(13.5)).font(bold),
             space::horizontal(),
             badge(
                 breached.len().to_string(),
@@ -365,7 +383,7 @@ pub fn audit_view<'a>(
         );
     }
 
-    scrollable(animated_detail_sheet(content, 1120.0, slide_offset))
+    scrollable(full_width_sheet(content, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -380,15 +398,14 @@ fn metric_tile<'a>(
     container(
         column![
             txt(label.to_string()).size(11).color(tokens.text_muted),
-            txt(count.to_string()).size(20).color(if count == 0 {
-                tokens.success
-            } else {
-                color
-            }),
+            txt(count.to_string())
+                .size(22)
+                .font(active_ui_font_semibold())
+                .color(if count == 0 { tokens.success } else { color }),
         ]
         .spacing(3),
     )
-    .padding(Padding::from([10, 12]))
+    .padding(Padding::from([12, 14]))
     .width(Length::Fill)
     .style(subtle_tile_style(tokens))
     .into()

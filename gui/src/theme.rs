@@ -34,17 +34,41 @@ const FONT_NOTO_AR_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArab
 pub const GLASS_OPACITY_MIN: f32 = 0.20;
 pub const GLASS_OPACITY_MAX: f32 = 0.95;
 
-/// Curated palette swatches for first-class Categories.
-pub const CATEGORY_COLOR_SWATCHES: [&str; 8] = [
-    "#8B7CFF", // Violet
-    "#38BDF8", // Sky
-    "#34D399", // Emerald
-    "#FBBF24", // Amber
-    "#FB7185", // Rose
+/// 12 vibrant palette swatches for first-class Categories.
+pub const CATEGORY_COLOR_SWATCHES: [&str; 12] = [
+    "#EF4444", // Red
     "#F97316", // Orange
-    "#2DD4BF", // Teal
-    "#94A3B8", // Slate
+    "#F59E0B", // Amber
+    "#10B981", // Emerald
+    "#14B8A6", // Teal
+    "#06B6D4", // Cyan
+    "#3B82F6", // Blue
+    "#6366F1", // Indigo
+    "#A855F7", // Purple
+    "#EC4899", // Pink
+    "#F43F5E", // Rose
+    "#64748B", // Slate
 ];
+
+/// Resolve a category's display color: uses its saved custom hex when present, otherwise picks a
+/// distinct deterministic swatch from `CATEGORY_COLOR_SWATCHES` so every category looks vivid.
+pub fn resolved_category_color(name: &str, saved_hex: Option<&str>, fallback: Color) -> Color {
+    if let Some(hex) = saved_hex {
+        if let Some(c) = parse_hex_color(hex) {
+            return c;
+        }
+    }
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return fallback;
+    }
+    let hash = trimmed
+        .to_lowercase()
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    parse_hex_color(CATEGORY_COLOR_SWATCHES[hash % CATEGORY_COLOR_SWATCHES.len()])
+        .unwrap_or(fallback)
+}
 
 /// Unified 4/8/12/16/24px spacing rhythm across all screens.
 #[allow(dead_code)]
@@ -396,53 +420,51 @@ impl AppTheme {
         let alpha = glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
         t.is_glassy = true;
 
-        // Genuine frosted glass: root canvas carries real translucency so wallpaper & OS blur
-        // shine straight through; rail and list column use airy light tints (never opaque-on-opaque
-        // mud); cards float as luminous frosted panes with crisp 1px specular borders.
+        // Genuine frosted glass with guaranteed readability: root canvas stays translucent so OS
+        // wallpaper & compositor blur shine through, while sidebar, cards, and docked inspector
+        // receive a strong frosted backing (`clamp(opacity + 0.30, 0.72, 0.94)`) + crisp 1px
+        // luminous edge borders so text never turns unreadable against busy wallpapers.
         if backdrop_blur {
+            let frosted_panel = (alpha + 0.30).clamp(0.72, 0.94);
+            let frosted_elevated = (alpha + 0.36).clamp(0.78, 0.96);
             t.bg = with_alpha(t.bg, alpha);
             t.rail = with_alpha(
                 if t.is_light {
-                    lighten(t.rail, 0.04)
-                } else {
                     lighten(t.rail, 0.03)
+                } else {
+                    lighten(t.rail, 0.02)
                 },
-                (alpha * 0.56).clamp(0.10, 0.72),
+                frosted_panel,
             );
-            t.list_bg = with_alpha(t.list_bg, (alpha * 0.28).clamp(0.05, 0.54));
+            t.list_bg = with_alpha(t.list_bg, frosted_panel);
             t.surface = if t.is_light {
-                with_alpha(rgb(255, 255, 255), (alpha * 0.65 + 0.24).clamp(0.42, 0.90))
+                with_alpha(rgb(255, 255, 255), (alpha + 0.34).clamp(0.76, 0.95))
             } else {
-                with_alpha(
-                    lighten(t.surface, 0.09),
-                    (alpha * 0.64 + 0.12).clamp(0.22, 0.82),
-                )
+                with_alpha(lighten(t.surface, 0.05), frosted_panel)
             };
             t.surface_elevated = if t.is_light {
-                with_alpha(rgb(255, 255, 255), (alpha * 0.72 + 0.26).clamp(0.52, 0.94))
+                with_alpha(rgb(255, 255, 255), (alpha + 0.40).clamp(0.82, 0.97))
             } else {
-                with_alpha(
-                    lighten(t.surface_elevated, 0.10),
-                    (alpha * 0.72 + 0.18).clamp(0.32, 0.92),
-                )
+                with_alpha(lighten(t.surface_elevated, 0.07), frosted_elevated)
             };
         } else {
-            t.bg = with_alpha(t.bg, (alpha + 0.36).clamp(0.72, 0.98));
-            t.rail = with_alpha(t.rail, (alpha + 0.38).clamp(0.76, 0.98));
-            t.list_bg = with_alpha(t.list_bg, (alpha + 0.32).clamp(0.70, 0.95));
-            t.surface = with_alpha(lighten(t.surface, 0.06), (alpha + 0.42).clamp(0.80, 0.97));
+            let frosted_panel = (alpha + 0.36).clamp(0.76, 0.96);
+            t.bg = with_alpha(t.bg, (alpha + 0.34).clamp(0.72, 0.96));
+            t.rail = with_alpha(t.rail, (alpha + 0.38).clamp(0.78, 0.97));
+            t.list_bg = with_alpha(t.list_bg, frosted_panel);
+            t.surface = with_alpha(lighten(t.surface, 0.05), (alpha + 0.40).clamp(0.80, 0.97));
             t.surface_elevated =
-                with_alpha(lighten(t.surface_elevated, 0.08), (alpha + 0.48).clamp(0.88, 0.99));
+                with_alpha(lighten(t.surface_elevated, 0.07), (alpha + 0.44).clamp(0.86, 0.98));
         }
 
         if t.is_light {
-            t.surface_hover = rgba(15, 23, 42, 0.07);
-            t.hairline = rgba(255, 255, 255, 0.78);
-            t.border = rgba(15, 23, 42, 0.16);
+            t.surface_hover = rgba(15, 23, 42, 0.08);
+            t.hairline = rgba(15, 23, 42, 0.14);
+            t.border = rgba(15, 23, 42, 0.22);
         } else {
-            t.surface_hover = rgba(255, 255, 255, 0.12);
+            t.surface_hover = rgba(255, 255, 255, 0.13);
             t.hairline = rgba(255, 255, 255, 0.18);
-            t.border = rgba(255, 255, 255, 0.28);
+            t.border = rgba(255, 255, 255, 0.30);
         }
         t
     }
@@ -468,7 +490,7 @@ impl AppTheme {
             t.rail = with_alpha(
                 darken(bg, 0.88),
                 if active_glass {
-                    (a * 0.78).clamp(0.14, 0.88)
+                    (custom.glass_opacity + 0.30).clamp(0.72, 0.94)
                 } else {
                     1.0
                 },
@@ -476,7 +498,7 @@ impl AppTheme {
             t.list_bg = with_alpha(
                 darken(bg, 0.94),
                 if active_glass {
-                    (a * 0.54).clamp(0.10, 0.80)
+                    (custom.glass_opacity + 0.30).clamp(0.72, 0.94)
                 } else {
                     1.0
                 },
@@ -497,9 +519,9 @@ impl AppTheme {
         }
         if let Some(surface) = parse_hex_color(&custom.surface_hex) {
             let a = if active_glass && custom.backdrop_blur {
-                (custom.glass_opacity + 0.14).clamp(0.26, 0.90)
+                (custom.glass_opacity + 0.30).clamp(0.72, 0.94)
             } else if active_glass {
-                (custom.glass_opacity + 0.46).clamp(0.84, 0.98)
+                (custom.glass_opacity + 0.40).clamp(0.80, 0.97)
             } else {
                 1.0
             };
@@ -508,9 +530,9 @@ impl AppTheme {
                 if t.is_light {
                     surface
                 } else {
-                    lighten(surface, 0.04)
+                    lighten(surface, 0.05)
                 },
-                (a + 0.08).min(0.98),
+                (a + 0.05).min(0.97),
             );
         }
         if let Some(text) = parse_hex_color(&custom.text_hex) {
@@ -1026,21 +1048,257 @@ pub fn rail_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn list_pane_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.list_bg)),
+        background: Some(Background::Color(if tokens.is_glassy {
+            with_alpha(tokens.rail, tokens.rail.a.clamp(0.72, 0.94))
+        } else {
+            tokens.bg
+        })),
         text_color: Some(tokens.text),
         ..Default::default()
     }
 }
 
-pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+/// Full-height cohesive docked Inspector side panel (solid/frosted elevated surface, no void).
+pub fn docked_inspector_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(frosted_background(
+            if tokens.is_glassy {
+                tokens.surface_elevated
+            } else {
+                tokens.surface
+            },
+            tokens.is_glassy,
+        )),
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Wide pill-shaped command bar search container with luminous focus/hover framing.
+pub fn pill_search_container_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_glassy {
-            with_alpha(tokens.rail, (tokens.rail.a * 0.80).clamp(0.14, 0.82))
+            tokens.surface_elevated
         } else {
-            tokens.bg
+            tokens.surface
         })),
+        border: Border {
+            color: if tokens.is_glassy {
+                tokens.border
+            } else {
+                tokens.hairline
+            },
+            width: 1.0,
+            radius: radius::PILL.into(),
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Borderless transparent text input meant to sit inside a pill search container.
+pub fn borderless_input_style(
+    tokens: ThemeTokens,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    move |_, _status| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 0.0.into(),
+        },
+        icon: tokens.text_muted,
+        placeholder: tokens.text_muted,
+        value: tokens.text,
+        selection: with_alpha(tokens.accent, 0.30),
+    }
+}
+
+/// Crisp segmented bar backing (for Grid/List toggle and Settings 4-tab bar).
+pub fn segmented_bar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if tokens.is_glassy {
+            tokens.surface
+        } else {
+            tokens.list_bg
+        })),
+        border: Border {
+            color: if tokens.is_glassy {
+                tokens.border
+            } else {
+                tokens.hairline
+            },
+            width: 1.0,
+            radius: radius::MD.into(),
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Individual tab button inside a segmented bar.
+pub fn segmented_tab_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border, txt_c) = if active {
+            (
+                Some(Background::Color(tokens.accent)),
+                Color::TRANSPARENT,
+                tokens.accent_text,
+            )
+        } else if hovered {
+            (
+                Some(Background::Color(tokens.surface_hover)),
+                Color::TRANSPARENT,
+                tokens.text,
+            )
+        } else {
+            (None, Color::TRANSPARENT, tokens.text_muted)
+        };
+        button::Style {
+            background: bg,
+            text_color: txt_c,
+            border: Border {
+                color: border,
+                width: 0.0,
+                radius: radius::SM.into(),
+            },
+            ..Default::default()
+        }
+    })
+}
+
+/// Elevated account/wallet card button with hover elevation, border glow, and selected highlight.
+pub fn account_card_btn(
+    tokens: ThemeTokens,
+    cat_color: Color,
+    selected: bool,
+) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border_color, border_w, shadow) = if selected {
+            (
+                with_alpha(
+                    color_lerp(tokens.surface_elevated, cat_color, if tokens.is_light { 0.07 } else { 0.11 }),
+                    tokens.surface_elevated.a.max(0.88),
+                ),
+                with_alpha(cat_color, 0.78),
+                1.5,
+                Shadow {
+                    color: with_alpha(cat_color, if tokens.is_light { 0.18 } else { 0.28 }),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 16.0,
+                },
+            )
+        } else if hovered {
+            (
+                if tokens.is_glassy {
+                    tokens.surface_elevated
+                } else {
+                    tokens.surface_hover
+                },
+                with_alpha(cat_color, 0.52),
+                1.2,
+                Shadow {
+                    color: with_alpha(
+                        if tokens.is_light { rgb(15, 23, 42) } else { Color::BLACK },
+                        if tokens.is_light { 0.10 } else { 0.30 },
+                    ),
+                    offset: Vector::new(0.0, 5.0),
+                    blur_radius: 16.0,
+                },
+            )
+        } else {
+            (
+                tokens.surface,
+                if tokens.is_glassy {
+                    tokens.border
+                } else {
+                    tokens.hairline
+                },
+                1.0,
+                Shadow {
+                    color: with_alpha(
+                        if tokens.is_light { rgb(15, 23, 42) } else { Color::BLACK },
+                        if tokens.is_light { 0.04 } else { 0.16 },
+                    ),
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 8.0,
+                },
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: tokens.text,
+            border: Border {
+                color: border_color,
+                width: border_w,
+                radius: radius::LG.into(),
+            },
+            shadow,
+            snap: false,
+        }
+    })
+}
+
+/// Sidebar category button with subtle tinted active background in the category's custom color.
+pub fn sidebar_category_btn(
+    tokens: ThemeTokens,
+    cat_color: Color,
+    active: bool,
+) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border, txt_c) = if active {
+            (
+                Some(Background::Color(with_alpha(
+                    cat_color,
+                    if tokens.is_light { 0.15 } else { 0.18 },
+                ))),
+                with_alpha(cat_color, 0.45),
+                tokens.text,
+            )
+        } else if hovered {
+            (
+                Some(Background::Color(with_alpha(tokens.text, 0.07))),
+                Color::TRANSPARENT,
+                tokens.text,
+            )
+        } else {
+            (None, Color::TRANSPARENT, tokens.text_muted)
+        };
+        button::Style {
+            background: bg,
+            text_color: txt_c,
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius::MD.into(),
+            },
+            ..Default::default()
+        }
+    })
+}
+
+/// Elevated frosted popover card for Import drawer & inline Category editor.
+pub fn popover_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(frosted_background(
+            with_alpha(tokens.surface_elevated, tokens.surface_elevated.a.max(0.90)),
+            tokens.is_glassy,
+        )),
+        border: Border {
+            color: tokens.border,
+            width: 1.0,
+            radius: radius::LG.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(Color::BLACK, if tokens.is_light { 0.12 } else { 0.36 }),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 20.0,
+        },
         text_color: Some(tokens.text),
         ..Default::default()
     }
@@ -1090,7 +1348,11 @@ pub fn glass_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::St
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
         border: Border {
-            color: tokens.hairline,
+            color: if tokens.is_glassy {
+                tokens.border
+            } else {
+                tokens.hairline
+            },
             width: 1.0,
             radius: radius::LG.into(),
         },
@@ -1256,46 +1518,6 @@ pub fn floating_bulk_bar_style(
         text_color: Some(tokens.text),
         ..Default::default()
     }
-}
-
-/// Clean filter chip pill button for Categories bar (`All`, `★ Favorites`, pinned & named).
-pub fn category_chip_btn(tokens: ThemeTokens, chip_color: Color, active: bool) -> ButtonStyleFn {
-    Box::new(move |_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let (bg, border, txt_c) = if active {
-            (
-                with_alpha(chip_color, if tokens.is_light { 0.18 } else { 0.22 }),
-                with_alpha(chip_color, 0.65),
-                if tokens.is_light {
-                    tokens.text
-                } else {
-                    chip_color
-                },
-            )
-        } else if hovered {
-            (tokens.surface_hover, tokens.border, tokens.text)
-        } else {
-            (
-                if tokens.is_glassy {
-                    with_alpha(Color::WHITE, if tokens.is_light { 0.35 } else { 0.06 })
-                } else {
-                    tokens.surface
-                },
-                tokens.hairline,
-                tokens.text_muted,
-            )
-        };
-        button::Style {
-            background: Some(Background::Color(bg)),
-            text_color: txt_c,
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: radius::PILL.into(),
-            },
-            ..Default::default()
-        }
-    })
 }
 
 /// Crisp green-tinted feedback button while an item shows "Copied ✓".
@@ -1806,9 +2028,12 @@ mod tests {
             assert!((solid.bg.a - 1.0).abs() < 0.001);
             let resolved = theme.tokens(&default_custom);
             if theme.is_glassy() {
+                // Root canvas stays genuinely translucent while cards/sidebar/inspector have
+                // strong frosted backing (`0.72..=0.96`) so text stays 100% readable!
                 assert!(resolved.bg.a < 0.55);
-                assert!(resolved.list_bg.a < resolved.bg.a);
-                assert!(resolved.surface.a < 0.70);
+                assert!(resolved.rail.a >= 0.72 && resolved.rail.a <= 0.94);
+                assert!(resolved.surface.a >= 0.72 && resolved.surface.a <= 0.94);
+                assert!(resolved.surface_elevated.a >= 0.78 && resolved.surface_elevated.a <= 0.96);
             }
         }
 

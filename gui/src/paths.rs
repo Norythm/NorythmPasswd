@@ -12,15 +12,29 @@ fn default_true() -> bool {
 }
 
 fn default_sidebar_width() -> f32 {
-    200.0
+    236.0
 }
 
 fn default_list_pane_width() -> f32 {
     340.0
 }
 
+fn default_inspector_width() -> f32 {
+    420.0
+}
+
 pub const LIST_PANE_MIN_W: f32 = 240.0;
 pub const LIST_PANE_MAX_W: f32 = 520.0;
+pub const INSPECTOR_MIN_W: f32 = 340.0;
+pub const INSPECTOR_MAX_W: f32 = 640.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewMode {
+    #[default]
+    Grid,
+    List,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -36,10 +50,14 @@ pub struct AppConfig {
     pub font_pref: FontPreference,
     #[serde(default)]
     pub ui_density: UiDensity,
+    #[serde(default)]
+    pub view_mode: ViewMode,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
     #[serde(default = "default_list_pane_width")]
     pub list_pane_width: f32,
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
 }
@@ -53,8 +71,10 @@ impl Default for AppConfig {
             custom_colors: CustomColors::default(),
             font_pref: FontPreference::default(),
             ui_density: UiDensity::default(),
+            view_mode: ViewMode::default(),
             sidebar_width: default_sidebar_width(),
             list_pane_width: default_list_pane_width(),
+            inspector_width: default_inspector_width(),
             auto_check_updates: true,
         }
     }
@@ -118,11 +138,17 @@ pub fn save_app_config(cfg: &AppConfig) {
     if let Ok(v) = serde_json::to_value(cfg.ui_density) {
         obj.insert("ui_density".to_string(), v);
     }
-    if let Ok(v) = serde_json::to_value(cfg.sidebar_width.clamp(58.0, 230.0)) {
+    if let Ok(v) = serde_json::to_value(cfg.view_mode) {
+        obj.insert("view_mode".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.sidebar_width.clamp(58.0, 300.0)) {
         obj.insert("sidebar_width".to_string(), v);
     }
     if let Ok(v) = serde_json::to_value(cfg.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W)) {
         obj.insert("list_pane_width".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W)) {
+        obj.insert("inspector_width".to_string(), v);
     }
     obj.insert(
         "auto_check_updates".to_string(),
@@ -325,25 +351,33 @@ mod tests {
     }
 
     #[test]
-    fn resizable_layout_widths_serialize_and_default_cleanly() {
+    fn resizable_layout_widths_and_view_mode_serialize_cleanly() {
         let cfg = AppConfig::default();
-        assert_eq!(cfg.sidebar_width, 200.0);
+        assert_eq!(cfg.sidebar_width, 236.0);
         assert_eq!(cfg.list_pane_width, 340.0);
+        assert_eq!(cfg.inspector_width, 420.0);
+        assert_eq!(cfg.view_mode, ViewMode::Grid);
 
-        // Old config.json without list_pane_width still deserializes cleanly with default
+        // Old config.json without view_mode / inspector_width still deserializes cleanly with defaults
         let legacy: AppConfig =
             serde_json::from_str(r#"{"sidebar_width": 160.0}"#).expect("legacy config");
         assert_eq!(legacy.sidebar_width, 160.0);
         assert_eq!(legacy.list_pane_width, 340.0);
+        assert_eq!(legacy.inspector_width, 420.0);
+        assert_eq!(legacy.view_mode, ViewMode::Grid);
 
         let custom = AppConfig {
-            sidebar_width: 185.0,
+            sidebar_width: 248.0,
             list_pane_width: 410.0,
+            inspector_width: 480.0,
+            view_mode: ViewMode::List,
             ..Default::default()
         };
         let raw = serde_json::to_string(&custom).unwrap();
         let parsed: AppConfig = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.sidebar_width, 185.0);
+        assert_eq!(parsed.sidebar_width, 248.0);
         assert_eq!(parsed.list_pane_width, 410.0);
+        assert_eq!(parsed.inspector_width, 480.0);
+        assert_eq!(parsed.view_mode, ViewMode::List);
     }
 }

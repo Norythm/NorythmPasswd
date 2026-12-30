@@ -15,7 +15,7 @@ use crate::theme::{
     copied_btn, empty_state_badge_style, ghost_btn, hairline_rule, kbd_badge_style, pill_btn,
     pill_style, secondary_btn, ThemeTokens,
 };
-use crate::{Message, NavTab};
+use crate::Message;
 
 pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message> {
     container(txt(label.into()).size(11).color(color))
@@ -26,10 +26,43 @@ pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message>
 
 pub fn pro_badge_btn<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message> {
     button(txt(tr(lang, Key::ProRequired)).size(11).color(tokens.pro_accent))
-        .on_press(Message::SelectTab(NavTab::Settings))
+        .on_press(Message::OpenLicenseTab)
         .padding(Padding::from([3, 9]))
         .style(pill_btn(tokens.pro_accent))
         .into()
+}
+
+/// Colored category pill with crisp leading dot or star + tinted translucent pill backing.
+pub fn category_pill<'a>(
+    label: impl Into<String>,
+    color: Color,
+    pinned: bool,
+) -> Element<'a, Message> {
+    let lead: Element<'a, Message> = if pinned {
+        icon(Icon::StarFilled, 9.5, color)
+    } else {
+        container(iced::widget::Space::new())
+            .width(Length::Fixed(6.0))
+            .height(Length::Fixed(6.0))
+            .style(move |_| container::Style {
+                background: Some(iced::Background::Color(color)),
+                border: iced::Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+    container(
+        row![lead, txt(label.into()).size(11).color(color)]
+            .spacing(5)
+            .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([3, 8]))
+    .style(pill_style(color))
+    .into()
 }
 
 /// Subtle muted keyboard shortcut keycap pill (`Ctrl+K`, `Ctrl+L`).
@@ -190,41 +223,20 @@ pub fn hairline<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
     rule::horizontal(1).style(hairline_rule(tokens)).into()
 }
 
-pub fn centered_sheet<'a>(
+/// Spacious full-width workspace sheet with smooth slide-in reveal offset (zero wasted void).
+pub fn full_width_sheet<'a>(
     content: impl Into<Element<'a, Message>>,
-    max_w: f32,
-) -> Element<'a, Message> {
-    container(
-        container(content)
-            .max_width(max_w)
-            .width(Length::Fill)
-            .padding(Padding::from([22, 26])),
-    )
-    .width(Length::Fill)
-    .center_x(Length::Fill)
-    .into()
-}
-
-/// Spacious flagship detail sheet with smooth slide-in reveal offset.
-pub fn animated_detail_sheet<'a>(
-    content: impl Into<Element<'a, Message>>,
-    max_w: f32,
     slide_offset: f32,
 ) -> Element<'a, Message> {
-    container(
-        container(content)
-            .max_width(max_w)
-            .width(Length::Fill)
-            .padding(Padding {
-                top: 22.0 + slide_offset,
-                right: 28.0,
-                bottom: 28.0,
-                left: 28.0,
-            }),
-    )
-    .width(Length::Fill)
-    .center_x(Length::Fill)
-    .into()
+    container(content)
+        .width(Length::Fill)
+        .padding(Padding {
+            top: 18.0 + slide_offset,
+            right: 24.0,
+            bottom: 28.0,
+            left: 24.0,
+        })
+        .into()
 }
 
 /// Format a byte count into a human-readable size string (`512 B`, `4.2 KB`, `1.8 MB`).

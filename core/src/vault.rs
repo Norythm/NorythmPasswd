@@ -88,9 +88,25 @@ pub struct SafeFileMeta {
     pub notes: String,
 }
 
+fn deserialize_string_or_null<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Normalize a user-provided `#RRGGBB` or `RRGGBB` hex color into `#RRGGBB` uppercase.
+pub fn normalize_hex_color(raw: &str) -> Option<String> {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", hex.to_ascii_uppercase()))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SectionConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_or_null")]
     pub color: String,
     #[serde(default)]
     pub starred: bool,
@@ -577,6 +593,14 @@ impl VaultPayload {
         if trimmed.is_empty() {
             return false;
         }
+        let raw_color = color_hex.trim();
+        let normalized = if raw_color.is_empty() {
+            String::new()
+        } else if let Some(valid) = normalize_hex_color(raw_color) {
+            valid
+        } else {
+            return false;
+        };
         self.add_category(trimmed);
         let key = self
             .section_settings
@@ -586,8 +610,37 @@ impl VaultPayload {
             .cloned()
             .unwrap_or_else(|| trimmed.to_string());
         let cfg = self.section_settings.sections.entry(key).or_default();
-        cfg.color = color_hex.trim().to_string();
+        cfg.color = normalized;
         true
+    }
+
+    pub fn category_count(&self, name: &str) -> usize {
+        let target = name.trim();
+        if target.is_empty() {
+            return 0;
+        }
+        self.vault
+            .values()
+            .filter(|e| e.section.trim().eq_ignore_ascii_case(target))
+            .count()
+    }
+
+    pub fn favorites_count(&self) -> usize {
+        self.vault.values().filter(|e| e.starred).count()
+    }
+
+    pub fn uncategorized_count(&self) -> usize {
+        self.vault
+            .values()
+            .filter(|e| e.section.trim().is_empty())
+            .count()
+    }
+
+    pub fn totp_count(&self) -> usize {
+        self.vault
+            .values()
+            .filter(|e| !e.totp_secret.trim().is_empty())
+            .count()
     }
 
     /// Delete multiple login entries in one atomic payload mutation. Returns count removed.
@@ -2280,5 +2333,57 @@ mod tests {
         assert!(!payload.vault.contains_key("GitHub"));
         assert!(!payload.vault.contains_key("Stripe"));
         assert!(payload.vault.contains_key("LocalTool"));
+    }
+
+    #[test]
+    fn category_favorite_and_custom_color_persist_across_roundtrip() {
+        let mut payload = VaultPayload::default();
+        let mut e1 = VaultEntry::default();
+        e1.section = "Work".to_string();
+        e1.starred = true;
+        e1.totp_secret = "JBSWY3DPEHPK3PXP".to_string();
+        payload.vault.insert("GitHub".to_string(), e1);
+
+        let mut e2 = VaultEntry::default();
+        e2.section = "".to_string();
+        payload.vault.insert("Scratch".to_string(), e2);
+
+        assert!(payload.add_category("Finance"));
+        assert!(payload.toggle_category_pinned("Finance"));
+        assert!(payload.set_category_color("Finance", "ef4444"));
+        assert_eq!(payload.category_color("finance"), Some("#EF4444"));
+        assert!(!payload.set_category_color("Finance", "not-a-color"));
+
+        // Counts
+        assert_eq!(payload.category_count("work"), 1);
+        assert_eq!(payload.category_count("Finance"), 0);
+        assert_eq!(payload.favorites_count(), 1);
+        assert_eq!(payload.uncategorized_count(), 1);
+        assert_eq!(payload.totp_count(), 1);
+
+        // JSON roundtrip preserves pinned & custom color
+        let json = serde_json::to_string(&payload).expect("serialize");
+        let mut decoded: VaultPayload = serde_json::from_str(&json).expect("deserialize");
+        assert!(decoded.is_category_pinned("Finance"));
+        assert_eq!(decoded.category_color("Finance"), Some("#EF4444"));
+        assert_eq!(decoded.all_categories(), vec!["Finance", "Work"]);
+
+        // Rename preserves pinned & color
+        assert!(decoded.rename_category("Finance", "Banking"));
+        assert!(decoded.is_category_pinned("Banking"));
+        assert_eq!(decoded.category_color("Banking"), Some("#EF4444"));
+
+        // Clear color returns None
+        assert!(decoded.set_category_color("Banking", ""));
+        assert_eq!(decoded.category_color("Banking"), None);
+
+        // Backward compatibility: null or missing color & pinned deserialize cleanly
+        let legacy_null: SectionConfig =
+            serde_json::from_str(r#"{"color":null}"#).expect("null color");
+        assert!(legacy_null.color.is_empty());
+        assert!(!legacy_null.is_pinned());
+        let legacy_empty: SectionConfig = serde_json::from_str(r#"{}"#).expect("empty config");
+        assert!(legacy_empty.color.is_empty());
+        assert!(!legacy_empty.is_pinned());
     }
 }

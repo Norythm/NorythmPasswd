@@ -12,18 +12,22 @@ use crate::icons::{icon, Icon};
 use crate::theme::{
     active_mono_font, active_ui_font_semibold, banner_style, detail_row_style, font_card_btn,
     ghost_btn, ghost_danger_btn, glass_card_style, input_style, primary_btn, progress_style,
-    secondary_btn, sz, theme_card_btn, with_alpha, AppTheme, CustomColors, FontPreference,
-    ThemeTokens, UiDensity, GLASS_OPACITY_MAX, GLASS_OPACITY_MIN,
+    secondary_btn, segmented_bar_style, segmented_tab_btn, sz, theme_card_btn, with_alpha,
+    AppTheme, CustomColors, FontPreference, ThemeTokens, UiDensity, GLASS_OPACITY_MAX,
+    GLASS_OPACITY_MIN,
 };
 use crate::views::logins::{password_generator_panel, strength_tier_label, strength_visual};
 use crate::views::{
-    animated_detail_sheet, badge, copy_btn_ghost, copy_btn_secondary, format_timestamp_pretty,
-    hairline,
+    badge, copy_btn_ghost, copy_btn_secondary, format_timestamp_pretty, full_width_sheet, hairline,
 };
 use crate::widgets::animated_toggle;
 use crate::{
-    mask_license_key, Message, PasswordField, PasswordGenConfig, PasswordVisibility, PendingConfirm,
+    mask_license_key, Message, PasswordField, PasswordGenConfig, PasswordVisibility,
+    PendingConfirm, SettingsTab,
 };
+
+const HYPRLAND_BLUR_RULE: &str =
+    "windowrulev2 = opacity 0.96, class:^(norythmpasswd)$\nlayerrule = blur, norythmpasswd";
 
 pub struct LicenseSlotsFullView<'a> {
     pub active_devices: &'a [ActiveDeviceSlot],
@@ -77,6 +81,7 @@ pub struct ColorStudioViewData {
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view<'a>(
+    active_tab: SettingsTab,
     lang: Lang,
     current_theme: AppTheme,
     custom_colors: &'a CustomColors,
@@ -99,57 +104,46 @@ pub fn settings_view<'a>(
     updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let bottom_row: Element<'a, Message> = if is_wide {
-        row![
-            column![security_card(
-                lang,
-                auto_lock_secs,
-                pw_current,
-                pw_new,
-                pw_confirm,
-                pw_vis,
-                pw_change_busy,
-                pw_change_error,
-                passgen,
-                strength_fill,
-                active_copied_id,
-                tokens,
-            )]
-            .width(Length::Fill),
-            column![
-                license_card(lang, license, active_copied_id, tokens),
-                updates_card(lang, updates, studio.sw_auto_updates, tokens),
-            ]
-            .spacing(16)
-            .width(Length::Fill),
-        ]
-        .spacing(16)
-        .into()
-    } else {
-        column![
-            security_card(
-                lang,
-                auto_lock_secs,
-                pw_current,
-                pw_new,
-                pw_confirm,
-                pw_vis,
-                pw_change_busy,
-                pw_change_error,
-                passgen,
-                strength_fill,
-                active_copied_id,
-                tokens,
-            ),
-            license_card(lang, license, active_copied_id, tokens),
-            updates_card(lang, updates, studio.sw_auto_updates, tokens),
-        ]
-        .spacing(16)
-        .into()
-    };
+    let tabs: [(SettingsTab, Icon, Key); 4] = [
+        (SettingsTab::Appearance, Icon::Sliders, Key::TabAppearance),
+        (SettingsTab::Security, Icon::Shield, Key::TabSecurity),
+        (SettingsTab::ProLicense, Icon::ShieldCheck, Key::TabLicense),
+        (SettingsTab::Updates, Icon::Refresh, Key::SettingsUpdatesTab),
+    ];
 
-    let content = column![
-        appearance_card(
+    let mut seg_row = row![].spacing(4).align_y(Alignment::Center);
+    for (tab, ic, key) in tabs {
+        let selected = active_tab == tab;
+        let ic_c = if selected {
+            tokens.accent_text
+        } else {
+            tokens.text_muted
+        };
+        seg_row = seg_row.push(
+            button(
+                container(
+                    row![icon(ic, 14.0, ic_c), t(lang, key).size(sz(12.5))]
+                        .spacing(7)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+            )
+            .on_press(Message::SelectSettingsTab(tab))
+            .width(Length::Fill)
+            .padding(Padding::from([9, 14]))
+            .style(segmented_tab_btn(tokens, selected)),
+        );
+    }
+
+    let segmented_bar = container(seg_row)
+        .padding(Padding::from([4, 4]))
+        .width(Length::Fill)
+        .max_width(720.0)
+        .style(segmented_bar_style(tokens));
+
+    let active_body: Element<'a, Message> = match active_tab {
+        SettingsTab::Appearance => appearance_card(
             lang,
             current_theme,
             custom_colors,
@@ -160,11 +154,40 @@ pub fn settings_view<'a>(
             is_wide,
             tokens,
         ),
-        bottom_row,
-    ]
-    .spacing(16);
+        SettingsTab::Security => container(security_card(
+            lang,
+            auto_lock_secs,
+            pw_current,
+            pw_new,
+            pw_confirm,
+            pw_vis,
+            pw_change_busy,
+            pw_change_error,
+            passgen,
+            strength_fill,
+            active_copied_id,
+            tokens,
+        ))
+        .max_width(780.0)
+        .width(Length::Fill)
+        .into(),
+        SettingsTab::ProLicense => container(license_card(lang, license, active_copied_id, tokens))
+            .max_width(780.0)
+            .width(Length::Fill)
+            .into(),
+        SettingsTab::Updates => {
+            container(updates_card(lang, updates, studio.sw_auto_updates, tokens))
+                .max_width(780.0)
+                .width(Length::Fill)
+                .into()
+        }
+    };
 
-    scrollable(animated_detail_sheet(content, 1120.0, slide_offset))
+    let content = column![segmented_bar, active_body]
+        .spacing(18)
+        .width(Length::Fill);
+
+    scrollable(full_width_sheet(content, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -400,6 +423,44 @@ fn appearance_card<'a>(
                 t(lang, Key::GlassStatusNote)
                     .size(sz(11.0))
                     .color(tokens.text_muted),
+            )
+            .push(
+                container(
+                    column![
+                        row![
+                            t(lang, Key::HyprlandBlurTitle)
+                                .size(sz(11.0))
+                                .font(bold)
+                                .color(tokens.accent),
+                            space::horizontal(),
+                            copy_btn_ghost(
+                                "settings:hyprland",
+                                active_copied_id,
+                                true,
+                                Message::CopySecret {
+                                    label: "Hyprland Rule".to_string(),
+                                    value: HYPRLAND_BLUR_RULE.to_string(),
+                                    copy_id: Some("settings:hyprland".to_string()),
+                                },
+                                lang,
+                                tokens,
+                            ),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        t(lang, Key::HyprlandBlurHint)
+                            .size(sz(10.5))
+                            .color(tokens.text_muted),
+                        txt(HYPRLAND_BLUR_RULE)
+                            .size(sz(10.5))
+                            .font(active_mono_font())
+                            .color(tokens.text),
+                    ]
+                    .spacing(4),
+                )
+                .padding(Padding::from([8, 10]))
+                .width(Length::Fill)
+                .style(detail_row_style(tokens)),
             );
     }
 
