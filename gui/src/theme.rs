@@ -34,24 +34,28 @@ const FONT_NOTO_AR_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArab
 pub const GLASS_OPACITY_MIN: f32 = 0.20;
 pub const GLASS_OPACITY_MAX: f32 = 0.95;
 
-/// 12 vibrant palette swatches for first-class Categories.
-pub const CATEGORY_COLOR_SWATCHES: [&str; 12] = [
-    "#EF4444", // Red
-    "#F97316", // Orange
+/// 16 curated high-contrast instant-pick palette swatches for Categories (2 rows × 8).
+pub const CATEGORY_COLOR_SWATCHES: [&str; 16] = [
+    "#DC2626", // Crimson
+    "#F97316", // Coral
     "#F59E0B", // Amber
+    "#EAB308", // Gold
+    "#84CC16", // Lime
     "#10B981", // Emerald
     "#14B8A6", // Teal
     "#06B6D4", // Cyan
-    "#3B82F6", // Blue
+    "#0EA5E9", // Sky
+    "#2563EB", // Cobalt
     "#6366F1", // Indigo
+    "#8B5CF6", // Violet
     "#A855F7", // Purple
-    "#EC4899", // Pink
+    "#D946EF", // Magenta
     "#F43F5E", // Rose
     "#64748B", // Slate
 ];
 
-/// Resolve a category's display color: uses its saved custom hex when present, otherwise picks a
-/// distinct deterministic swatch from `CATEGORY_COLOR_SWATCHES` so every category looks vivid.
+/// Resolve a category's display color: prefers an active live-drag preview, then its saved custom
+/// hex, otherwise picks a distinct deterministic swatch from `CATEGORY_COLOR_SWATCHES`.
 pub fn resolved_category_color(name: &str, saved_hex: Option<&str>, fallback: Color) -> Color {
     if let Some(hex) = saved_hex {
         if let Some(c) = parse_hex_color(hex) {
@@ -68,6 +72,59 @@ pub fn resolved_category_color(name: &str, saved_hex: Option<&str>, fallback: Co
         .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
     parse_hex_color(CATEGORY_COLOR_SWATCHES[hash % CATEGORY_COLOR_SWATCHES.len()])
         .unwrap_or(fallback)
+}
+
+/// Resolve a category's color honoring an in-flight live color-picker preview (`(cat_name, hex)`).
+pub fn resolved_category_color_with_preview(
+    name: &str,
+    saved_hex: Option<&str>,
+    preview: Option<(&str, &str)>,
+    fallback: Color,
+) -> Color {
+    if let Some((p_cat, p_hex)) = preview {
+        if p_cat.trim().eq_ignore_ascii_case(name.trim()) {
+            if let Some(c) = parse_hex_color(p_hex) {
+                return c;
+            }
+        }
+    }
+    resolved_category_color(name, saved_hex, fallback)
+}
+
+/// Adapt any custom category color (even pure yellow, cyan, white, or near-black) so text,
+/// icons, and pill borders stay crisp and readable across both Dark and Light themes.
+pub fn category_ink_color(raw: Color, tokens: ThemeTokens) -> Color {
+    let luma = relative_luma(raw);
+    if tokens.is_light {
+        // Darken overly bright custom colors (yellow, cyan, lime, white) on light surfaces
+        if luma > 0.54 {
+            let factor = (0.46 / luma).clamp(0.32, 0.85);
+            darken(raw, factor)
+        } else {
+            raw
+        }
+    } else {
+        // Lift overly dark custom colors (near-black, deep navy) on dark surfaces
+        if luma < 0.32 {
+            let lift = ((0.44 - luma) / (1.0 - luma).max(0.1)).clamp(0.28, 0.72);
+            color_lerp(raw, Color::WHITE, lift)
+        } else {
+            raw
+        }
+    }
+}
+
+/// Contrasting 1px outline for circular category dots so white dots on light themes and black
+/// dots on dark themes remain clearly visible.
+pub fn category_dot_border(raw: Color, tokens: ThemeTokens) -> Color {
+    let luma = relative_luma(raw);
+    if tokens.is_light && luma > 0.72 {
+        with_alpha(tokens.text, 0.35)
+    } else if !tokens.is_light && luma < 0.22 {
+        with_alpha(Color::WHITE, 0.42)
+    } else {
+        with_alpha(raw, 0.30)
+    }
 }
 
 /// Unified 4/8/12/16/24px spacing rhythm across all screens.
@@ -1176,18 +1233,19 @@ pub fn account_card_btn(
     cat_color: Color,
     selected: bool,
 ) -> ButtonStyleFn {
+    let glow_c = category_ink_color(cat_color, tokens);
     Box::new(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, border_color, border_w, shadow) = if selected {
             (
                 with_alpha(
-                    color_lerp(tokens.surface_elevated, cat_color, if tokens.is_light { 0.07 } else { 0.11 }),
+                    color_lerp(tokens.surface_elevated, glow_c, if tokens.is_light { 0.07 } else { 0.11 }),
                     tokens.surface_elevated.a.max(0.88),
                 ),
-                with_alpha(cat_color, 0.78),
+                with_alpha(glow_c, 0.78),
                 1.5,
                 Shadow {
-                    color: with_alpha(cat_color, if tokens.is_light { 0.18 } else { 0.28 }),
+                    color: with_alpha(glow_c, if tokens.is_light { 0.18 } else { 0.28 }),
                     offset: Vector::new(0.0, 4.0),
                     blur_radius: 16.0,
                 },
@@ -1199,7 +1257,7 @@ pub fn account_card_btn(
                 } else {
                     tokens.surface_hover
                 },
-                with_alpha(cat_color, 0.52),
+                with_alpha(glow_c, 0.52),
                 1.2,
                 Shadow {
                     color: with_alpha(
@@ -1249,6 +1307,7 @@ pub fn sidebar_category_btn(
     cat_color: Color,
     active: bool,
 ) -> ButtonStyleFn {
+    let ink_c = category_ink_color(cat_color, tokens);
     Box::new(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, border, txt_c) = if active {
@@ -1257,7 +1316,7 @@ pub fn sidebar_category_btn(
                     cat_color,
                     if tokens.is_light { 0.15 } else { 0.18 },
                 ))),
-                with_alpha(cat_color, 0.45),
+                with_alpha(ink_c, 0.50),
                 tokens.text,
             )
         } else if hovered {
@@ -1718,6 +1777,43 @@ pub fn pill_style(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+pub fn pill_style_adaptive(raw: Color, tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    let ink = category_ink_color(raw, tokens);
+    let bg_alpha = if tokens.is_light { 0.16 } else { 0.18 };
+    let border_alpha = if tokens.is_light { 0.42 } else { 0.46 };
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(raw, bg_alpha))),
+        border: Border {
+            color: with_alpha(ink, border_alpha),
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        text_color: Some(ink),
+        ..Default::default()
+    }
+}
+
+pub fn pill_btn_adaptive(raw: Color, tokens: ThemeTokens) -> ButtonStyleFn {
+    let ink = category_ink_color(raw, tokens);
+    Box::new(move |_, status| {
+        let bg_alpha = match status {
+            button::Status::Hovered => if tokens.is_light { 0.24 } else { 0.28 },
+            button::Status::Pressed => if tokens.is_light { 0.30 } else { 0.34 },
+            _ => if tokens.is_light { 0.15 } else { 0.18 },
+        };
+        button::Style {
+            background: Some(Background::Color(with_alpha(raw, bg_alpha))),
+            text_color: ink,
+            border: Border {
+                color: with_alpha(ink, 0.48),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+}
+
 pub fn pill_btn(color: Color) -> ButtonStyleFn {
     Box::new(move |_, status| {
         let bg_alpha = match status {
@@ -2107,5 +2203,44 @@ mod tests {
         assert!((mid_warn.r - (dark.accent.r + dark.warning.r) * 0.5).abs() < 0.01);
         let mid_danger = totp_countdown_color(2.0, dark);
         assert!((mid_danger.r - (dark.warning.r + dark.danger.r) * 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn category_adaptive_contrast_handles_bright_and_dark_custom_colors() {
+        let dark = AppTheme::Obsidian.tokens(&CustomColors::default());
+        let light = AppTheme::AlabasterLight.tokens(&CustomColors::default());
+
+        assert_eq!(CATEGORY_COLOR_SWATCHES.len(), 16);
+
+        // Bright colors (white, yellow, cyan) darken cleanly on light themes for readability
+        for hex in ["#FFFFFF", "#FFFF00", "#00FFFF", "#EAB308"] {
+            let raw = parse_hex_color(hex).unwrap();
+            let ink_light = category_ink_color(raw, light);
+            assert!(
+                relative_luma(ink_light) < 0.55,
+                "expected darkened ink on light theme for {hex}, got luma {}",
+                relative_luma(ink_light)
+            );
+        }
+
+        // Dark colors (black, deep navy) lift cleanly on dark themes for readability
+        for hex in ["#000000", "#0A0F2C", "#111111"] {
+            let raw = parse_hex_color(hex).unwrap();
+            let ink_dark = category_ink_color(raw, dark);
+            assert!(
+                relative_luma(ink_dark) >= 0.35,
+                "expected lifted ink on dark theme for {hex}, got luma {}",
+                relative_luma(ink_dark)
+            );
+        }
+
+        // Live preview overrides saved color case-insensitively
+        let preview_c = resolved_category_color_with_preview(
+            "Chess",
+            Some("#10B981"),
+            Some(("chess", "#D946EF")),
+            dark.accent,
+        );
+        assert_eq!(preview_c, parse_hex_color("#D946EF").unwrap());
     }
 }

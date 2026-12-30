@@ -12,8 +12,9 @@ use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 use crate::i18n::{t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    copied_btn, empty_state_badge_style, ghost_btn, hairline_rule, kbd_badge_style, pill_btn,
-    pill_style, secondary_btn, ThemeTokens,
+    category_dot_border, category_ink_color, copied_btn, empty_state_badge_style, ghost_btn,
+    hairline_rule, kbd_badge_style, pill_btn, pill_style, pill_style_adaptive, secondary_btn,
+    ThemeTokens,
 };
 use crate::Message;
 
@@ -32,23 +33,26 @@ pub fn pro_badge_btn<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message
         .into()
 }
 
-/// Colored category pill with crisp leading dot or star + tinted translucent pill backing.
+/// Colored category pill with adaptive Dark/Light text & border contrast for any custom color.
 pub fn category_pill<'a>(
     label: impl Into<String>,
-    color: Color,
+    raw_color: Color,
     pinned: bool,
+    tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let ink = category_ink_color(raw_color, tokens);
+    let dot_border = category_dot_border(raw_color, tokens);
     let lead: Element<'a, Message> = if pinned {
-        icon(Icon::StarFilled, 9.5, color)
+        icon(Icon::StarFilled, 9.5, tokens.warning)
     } else {
         container(iced::widget::Space::new())
-            .width(Length::Fixed(6.0))
-            .height(Length::Fixed(6.0))
+            .width(Length::Fixed(7.0))
+            .height(Length::Fixed(7.0))
             .style(move |_| container::Style {
-                background: Some(iced::Background::Color(color)),
+                background: Some(iced::Background::Color(raw_color)),
                 border: iced::Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
+                    color: dot_border,
+                    width: 1.0,
                     radius: 999.0.into(),
                 },
                 ..Default::default()
@@ -56,12 +60,12 @@ pub fn category_pill<'a>(
             .into()
     };
     container(
-        row![lead, txt(label.into()).size(11).color(color)]
+        row![lead, txt(label.into()).size(11).color(ink)]
             .spacing(5)
             .align_y(Alignment::Center),
     )
     .padding(Padding::from([3, 8]))
-    .style(pill_style(color))
+    .style(pill_style_adaptive(raw_color, tokens))
     .into()
 }
 

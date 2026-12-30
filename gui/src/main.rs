@@ -55,14 +55,14 @@ use crate::paths::{
     AppConfig, ViewMode, INSPECTOR_MAX_W, INSPECTOR_MIN_W, LIST_PANE_MAX_W, LIST_PANE_MIN_W,
 };
 use crate::theme::{
-    accent_bar_style, active_mono_font, active_ui_font_semibold, banner_style,
-    borderless_input_style, detail_row_style, empty_state_badge_style, floating_bulk_bar_style,
+    accent_bar_style, active_ui_font_semibold, banner_style, borderless_input_style,
+    category_dot_border, detail_row_style, empty_state_badge_style, floating_bulk_bar_style,
     floating_toast_style, ghost_btn, ghost_danger_btn, hero_card_style, input_style, menu_style,
-    modal_backdrop_style, nav_rail_btn, parse_hex_color, pick_list_style,
-    pill_search_container_style, popover_card_style, primary_btn, progress_style, rail_style,
-    resize_handle_style, resolved_category_color, secondary_btn, segmented_bar_style,
-    segmented_tab_btn, sidebar_category_btn, sz, tooltip_style, topbar_style, with_alpha,
-    workspace_bg_style, AppTheme, CustomColors, FontPreference, UiDensity, CATEGORY_COLOR_SWATCHES,
+    modal_backdrop_style, nav_rail_btn, pick_list_style, pill_search_container_style,
+    popover_card_style, primary_btn, progress_style, rail_style, resize_handle_style,
+    resolved_category_color_with_preview, secondary_btn, segmented_bar_style, segmented_tab_btn,
+    sidebar_category_btn, sz, tooltip_style, topbar_style, with_alpha, workspace_bg_style,
+    AppTheme, CustomColors, FontPreference, UiDensity,
 };
 use crate::views::{badge, hairline, kbd_hint, pro_badge_btn};
 use crate::widgets::sidebar_sliding_indicator;
@@ -610,8 +610,11 @@ pub enum Message {
     ToggleWorkspaceCategoryEditor(String),
     ToggleFavoritesSectionCollapsed,
     ToggleSidebarAddCategory,
-    CategoryCustomHexChanged(String),
-    ApplyCategoryCustomHex(String),
+    ToggleCategoryCustomPicker,
+    CategoryColorSvChanged(f32, f32),
+    CategoryColorHueChanged(f32),
+    CommitCategoryColorPreview,
+    ResetCategoryColor(String),
     SetCategoryColor(String, String),
     OpenLoginFromAudit(String),
     BackToLoginsList,
@@ -1007,7 +1010,12 @@ struct App {
     cat_mgr_rename_input: String,
     editing_category: Option<String>,
     workspace_cat_editor_open: bool,
-    cat_custom_hex_input: String,
+    cat_custom_picker_open: bool,
+    cat_picker_h: f32,
+    cat_picker_s: f32,
+    cat_picker_v: f32,
+    cat_color_preview: Option<(String, String)>,
+    pending_cat_color_commit: Option<(String, String)>,
     favorites_section_collapsed: bool,
     import_drawer_open: bool,
     bulk_quick_add_open: bool,
@@ -1180,7 +1188,12 @@ impl App {
             cat_mgr_rename_input: String::new(),
             editing_category: None,
             workspace_cat_editor_open: false,
-            cat_custom_hex_input: String::new(),
+            cat_custom_picker_open: false,
+            cat_picker_h: 220.0,
+            cat_picker_s: 0.75,
+            cat_picker_v: 0.90,
+            cat_color_preview: None,
+            pending_cat_color_commit: None,
             favorites_section_collapsed: false,
             import_drawer_open: false,
             bulk_quick_add_open: false,
@@ -1353,6 +1366,41 @@ impl App {
             auto_check_updates: self.auto_check_updates,
         };
         paths::save_app_config(&cfg);
+    }
+
+    fn active_edited_category(&self) -> Option<String> {
+        if let Some(ref cat) = self.editing_category {
+            return Some(cat.clone());
+        }
+        if self.workspace_cat_editor_open {
+            if let SectionFilter::Named(ref cat) = self.selected_section {
+                return Some(cat.clone());
+            }
+        }
+        None
+    }
+
+    fn sync_cat_picker_hsv(&mut self, cat: &str) {
+        let tokens = self.current_theme.tokens(&self.custom_colors);
+        let saved = self
+            .vault_snapshot
+            .as_ref()
+            .and_then(|v| v.category_color(cat));
+        let preview = self
+            .cat_color_preview
+            .as_ref()
+            .map(|(c, h)| (c.as_str(), h.as_str()));
+        let col = resolved_category_color_with_preview(cat, saved, preview, tokens.accent);
+        let (h, s, v) = rgb_to_hsv(col);
+        self.cat_picker_h = h;
+        self.cat_picker_s = s;
+        self.cat_picker_v = v;
+    }
+
+    fn cat_color_preview_ref(&self) -> Option<(&str, &str)> {
+        self.cat_color_preview
+            .as_ref()
+            .map(|(c, h)| (c.as_str(), h.as_str()))
     }
 
     fn is_inspector_open(&self) -> bool {
@@ -1639,7 +1687,9 @@ impl App {
         self.cat_mgr_rename_input.clear();
         self.editing_category = None;
         self.workspace_cat_editor_open = false;
-        self.cat_custom_hex_input.clear();
+        self.cat_custom_picker_open = false;
+        self.cat_color_preview = None;
+        self.pending_cat_color_commit = None;
         self.favorites_section_collapsed = false;
         self.import_drawer_open = false;
         self.bulk_quick_add_open = false;
@@ -2046,16 +2096,18 @@ impl App {
                 }
                 if self.workspace_cat_editor_open {
                     self.workspace_cat_editor_open = false;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = None;
                     self.cat_mgr_rename_input.clear();
-                    self.cat_custom_hex_input.clear();
                     return Task::none();
                 }
                 if self.editing_category.is_some() {
                     self.editing_category = None;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = None;
                     self.cat_mgr_rename_input.clear();
-                    self.cat_custom_hex_input.clear();
                     return Task::none();
                 }
                 if self.sidebar_add_cat_open {
@@ -2669,6 +2721,7 @@ impl App {
                 let now = Instant::now();
                 self.active_tab = tab;
                 self.workspace_cat_editor_open = false;
+                self.cat_custom_picker_open = false;
                 self.pending_confirm = None;
                 self.anim.trigger_view_transition(now);
                 if let Some(slot) = vault_nav_slot(tab, &self.selected_section) {
@@ -2791,6 +2844,7 @@ impl App {
                 self.active_tab = NavTab::Logins;
                 self.selected_section = sec;
                 self.workspace_cat_editor_open = false;
+                self.cat_custom_picker_open = false;
                 self.pending_confirm = None;
                 if let Some(slot) = vault_nav_slot(self.active_tab, &self.selected_section) {
                     self.anim.slide_nav_to(slot, now);
@@ -3044,20 +3098,18 @@ impl App {
                     .unwrap_or(false)
                 {
                     self.editing_category = None;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = None;
                     self.cat_mgr_rename_input.clear();
-                    self.cat_custom_hex_input.clear();
                 } else {
                     self.sidebar_add_cat_open = false;
                     self.workspace_cat_editor_open = false;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = Some(cat.clone());
                     self.cat_mgr_rename_input = cat.clone();
-                    self.cat_custom_hex_input = self
-                        .vault_snapshot
-                        .as_ref()
-                        .and_then(|v| v.category_color(&cat))
-                        .unwrap_or("")
-                        .to_string();
+                    self.sync_cat_picker_hsv(&cat);
                     self.editing_category = Some(cat);
                     self.anim.trigger_popover_enter(Instant::now());
                 }
@@ -3067,21 +3119,19 @@ impl App {
             Message::ToggleWorkspaceCategoryEditor(cat) => {
                 if self.workspace_cat_editor_open {
                     self.workspace_cat_editor_open = false;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = None;
                     self.cat_mgr_rename_input.clear();
-                    self.cat_custom_hex_input.clear();
                 } else {
                     self.editing_category = None;
                     self.sidebar_add_cat_open = false;
                     self.import_drawer_open = false;
+                    self.cat_custom_picker_open = false;
+                    self.cat_color_preview = None;
                     self.cat_mgr_rename_target = Some(cat.clone());
                     self.cat_mgr_rename_input = cat.clone();
-                    self.cat_custom_hex_input = self
-                        .vault_snapshot
-                        .as_ref()
-                        .and_then(|v| v.category_color(&cat))
-                        .unwrap_or("")
-                        .to_string();
+                    self.sync_cat_picker_hsv(&cat);
                     self.workspace_cat_editor_open = true;
                     self.anim.trigger_popover_enter(Instant::now());
                 }
@@ -3093,40 +3143,101 @@ impl App {
                 Task::none()
             }
 
-            Message::CategoryCustomHexChanged(v) => {
-                self.cat_custom_hex_input = v;
+            Message::ToggleCategoryCustomPicker => {
+                self.cat_custom_picker_open = !self.cat_custom_picker_open;
+                if self.cat_custom_picker_open {
+                    if let Some(cat) = self.active_edited_category() {
+                        self.sync_cat_picker_hsv(&cat);
+                    }
+                    self.anim.trigger_popover_enter(Instant::now());
+                }
                 Task::none()
             }
 
-            Message::ApplyCategoryCustomHex(cat) => {
-                let raw = self.cat_custom_hex_input.trim().to_string();
-                if raw.is_empty() {
-                    return self.update(Message::SetCategoryColor(cat, String::new()));
+            Message::CategoryColorSvChanged(s, v) => {
+                self.cat_picker_s = s.clamp(0.0, 1.0);
+                self.cat_picker_v = v.clamp(0.0, 1.0);
+                if let Some(cat) = self.active_edited_category() {
+                    let hex = color_to_hex(hsv_to_rgb(
+                        self.cat_picker_h,
+                        self.cat_picker_s,
+                        self.cat_picker_v,
+                    ));
+                    self.cat_color_preview = Some((cat, hex));
                 }
-                if let Some(valid) = vault::normalize_hex_color(&raw) {
-                    self.cat_custom_hex_input = valid.clone();
-                    self.update(Message::SetCategoryColor(cat, valid))
-                } else {
-                    self.show_toast(
-                        match self.lang {
-                            Lang::En => "Use 6-digit hex color (e.g. #EF4444)",
-                            Lang::Ar => "استخدم لون Hex من 6 خانات (مثل #EF4444)",
-                        },
-                        true,
-                    );
-                    Task::none()
-                }
+                Task::none()
             }
 
-            Message::SetCategoryColor(cat, hex) => {
+            Message::CategoryColorHueChanged(h) => {
+                self.cat_picker_h = h.rem_euclid(360.0);
+                if let Some(cat) = self.active_edited_category() {
+                    let hex = color_to_hex(hsv_to_rgb(
+                        self.cat_picker_h,
+                        self.cat_picker_s,
+                        self.cat_picker_v,
+                    ));
+                    self.cat_color_preview = Some((cat, hex));
+                }
+                Task::none()
+            }
+
+            Message::CommitCategoryColorPreview => {
+                let Some((cat, hex)) = self.cat_color_preview.clone() else {
+                    return Task::none();
+                };
                 if self.vault_write_busy() {
+                    self.pending_cat_color_commit = Some((cat, hex));
                     return Task::none();
                 }
                 let Some(mut next_payload) = self.vault_snapshot.clone() else {
                     return Task::none();
                 };
+                self.pending_cat_color_commit = None;
                 if next_payload.set_category_color(&cat, &hex) {
-                    self.cat_custom_hex_input = hex;
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
+            Message::ResetCategoryColor(cat) => {
+                self.cat_color_preview = None;
+                self.pending_cat_color_commit = None;
+                let tokens = self.current_theme.tokens(&self.custom_colors);
+                let auto_c = theme::resolved_category_color(&cat, None, tokens.accent);
+                let (h, s, v) = rgb_to_hsv(auto_c);
+                self.cat_picker_h = h;
+                self.cat_picker_s = s;
+                self.cat_picker_v = v;
+                if self.vault_write_busy() {
+                    self.pending_cat_color_commit = Some((cat, String::new()));
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if next_payload.set_category_color(&cat, "") {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
+            Message::SetCategoryColor(cat, hex) => {
+                if let Some(c) = theme::parse_hex_color(&hex) {
+                    let (h, s, v) = rgb_to_hsv(c);
+                    self.cat_picker_h = h;
+                    self.cat_picker_s = s;
+                    self.cat_picker_v = v;
+                }
+                self.cat_color_preview = Some((cat.clone(), hex.clone()));
+                if self.vault_write_busy() {
+                    self.pending_cat_color_commit = Some((cat, hex));
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                self.pending_cat_color_commit = None;
+                if next_payload.set_category_color(&cat, &hex) {
                     return self.persist_payload(next_payload);
                 }
                 Task::none()
@@ -3788,9 +3899,30 @@ impl App {
                             self.passgen.expanded_login = false;
                         }
                         self.vault_snapshot = Some(saved_payload);
+                        // Clear live preview once persisted to snapshot (unless user started another drag)
+                        if let Some((ref p_cat, ref p_hex)) = self.cat_color_preview {
+                            let persisted_match = self
+                                .vault_snapshot
+                                .as_ref()
+                                .and_then(|v| v.category_color(p_cat))
+                                .unwrap_or("")
+                                .eq_ignore_ascii_case(p_hex);
+                            if persisted_match {
+                                self.cat_color_preview = None;
+                            }
+                        }
                         self.refresh_audit();
                         if !matches!(self.toast, Some((_, _, true, _))) {
                             self.show_toast(tr(self.lang, Key::ToastSaved), false);
+                        }
+                        // Flush any queued category color commit that arrived while vault_write_busy()
+                        if let Some((queued_cat, queued_hex)) = self.pending_cat_color_commit.take()
+                        {
+                            if let Some(mut next_payload) = self.vault_snapshot.clone() {
+                                if next_payload.set_category_color(&queued_cat, &queued_hex) {
+                                    return self.persist_payload(next_payload);
+                                }
+                            }
                         }
                     }
                     Err(e) => {
@@ -5381,7 +5513,13 @@ impl App {
                         views::logins::WorkspaceCategoryEditorView {
                             open: self.workspace_cat_editor_open,
                             rename_input: &self.cat_mgr_rename_input,
-                            custom_hex_input: &self.cat_custom_hex_input,
+                            color_picker: views::logins::CategoryColorPickerView {
+                                custom_open: self.cat_custom_picker_open,
+                                hue: self.cat_picker_h,
+                                sat: self.cat_picker_s,
+                                val: self.cat_picker_v,
+                                live_preview: self.cat_color_preview_ref(),
+                            },
                             popover_slide: self.anim.popover_slide_offset(now),
                         },
                         views::logins::BulkSelectView {
@@ -5416,6 +5554,7 @@ impl App {
                         payload,
                         self.totp_sub_tab,
                         &self.totp_search_query,
+                        self.cat_color_preview_ref(),
                         self.now_unix,
                         self.now_subsec,
                         active_copied,
@@ -6708,7 +6847,17 @@ impl App {
 
             for cat in categories {
                 let pinned = payload.is_category_pinned(&cat);
-                let cat_c = resolved_category_color(&cat, payload.category_color(&cat), tokens.accent);
+                let cat_c = resolved_category_color_with_preview(
+                    &cat,
+                    payload.category_color(&cat),
+                    self.cat_color_preview_ref(),
+                    tokens.accent,
+                );
+                let dot_b = if pinned {
+                    tokens.warning
+                } else {
+                    category_dot_border(cat_c, tokens)
+                };
                 let count = payload.category_count(&cat);
                 let is_active = self.active_tab == NavTab::Logins
                     && matches!(
@@ -6722,17 +6871,13 @@ impl App {
                     .unwrap_or(false);
 
                 let color_dot = container(Space::new())
-                    .width(Length::Fixed(8.0))
-                    .height(Length::Fixed(8.0))
+                    .width(Length::Fixed(8.5))
+                    .height(Length::Fixed(8.5))
                     .style(move |_| container::Style {
                         background: Some(Background::Color(cat_c)),
                         border: Border {
-                            color: if pinned {
-                                tokens.warning
-                            } else {
-                                Color::TRANSPARENT
-                            },
-                            width: if pinned { 1.5 } else { 0.0 },
+                            color: dot_b,
+                            width: if pinned { 1.5 } else { 1.0 },
                             radius: 999.0.into(),
                         },
                         ..Default::default()
@@ -7025,7 +7170,8 @@ impl App {
         .into()
     }
 
-    /// Inline sidebar category popover/editor: Star/Unstar, 12 Swatches + Custom Hex, Rename, 2-step Delete.
+    /// Inline sidebar category popover/editor: Star/Unstar, 16 Instant Swatches + Expandable GPU
+    /// Custom Color Picker + Auto Color Reset, Rename, and 2-step Delete.
     fn sidebar_category_editor_popover<'a>(
         &'a self,
         cat: &str,
@@ -7071,65 +7217,23 @@ impl App {
         .padding(Padding::from([5, 8]))
         .style(secondary_btn(tokens));
 
-        // 12 vibrant swatches in 2 crisp rows of 6
-        let mut swatch_grid = column![].spacing(5);
-        for chunk in CATEGORY_COLOR_SWATCHES.chunks(6) {
-            let mut r = row![].spacing(5).align_y(Alignment::Center);
-            for &hex_str in chunk {
-                let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
-                let is_this = (sw_c.r - active_color.r).abs() < 0.02
-                    && (sw_c.g - active_color.g).abs() < 0.02
-                    && (sw_c.b - active_color.b).abs() < 0.02;
-                let dot = container(Space::new())
-                    .width(Length::Fixed(18.0))
-                    .height(Length::Fixed(18.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(sw_c)),
-                        border: Border {
-                            color: if is_this {
-                                Color::WHITE
-                            } else {
-                                with_alpha(Color::WHITE, 0.25)
-                            },
-                            width: if is_this { 2.0 } else { 1.0 },
-                            radius: 999.0.into(),
-                        },
-                        ..Default::default()
-                    });
-                r = r.push(
-                    button(dot)
-                        .on_press(Message::SetCategoryColor(
-                            cat_owned.clone(),
-                            hex_str.to_string(),
-                        ))
-                        .padding(Padding::from([1, 1]))
-                        .style(ghost_btn(tokens)),
-                );
-            }
-            swatch_grid = swatch_grid.push(r);
-        }
-
-        // Custom Hex color input + Apply
-        let custom_hex_row = row![
-            input(
-                tr(self.lang, Key::CustomHexPlaceholder),
-                &self.cat_custom_hex_input,
-                self.lang
-            )
-            .on_input(Message::CategoryCustomHexChanged)
-            .on_submit(Message::ApplyCategoryCustomHex(cat_owned.clone()))
-            .font(active_mono_font())
-            .size(11)
-            .padding(Padding::from([5, 7]))
-            .style(input_style(tokens))
-            .width(Length::Fill),
-            button(t(self.lang, Key::ApplyColor).size(10.5))
-                .on_press(Message::ApplyCategoryCustomHex(cat_owned.clone()))
-                .padding(Padding::from([5, 8]))
-                .style(secondary_btn(tokens)),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
+        let now = Instant::now();
+        let picker_view = views::logins::CategoryColorPickerView {
+            custom_open: self.cat_custom_picker_open,
+            hue: self.cat_picker_h,
+            sat: self.cat_picker_s,
+            val: self.cat_picker_v,
+            live_preview: self.cat_color_preview_ref(),
+        };
+        let color_block = views::logins::category_color_picker_block(
+            cat,
+            active_color,
+            &picker_view,
+            true,
+            self.anim.copied_id(now),
+            self.lang,
+            tokens,
+        );
 
         // Inline Rename
         let rename_row = row![
@@ -7188,7 +7292,7 @@ impl App {
             .into()
         };
 
-        let pop_slide = self.anim.popover_slide_offset(Instant::now());
+        let pop_slide = self.anim.popover_slide_offset(now);
         container(
             column![
                 row![
@@ -7200,8 +7304,7 @@ impl App {
                         .style(ghost_btn(tokens)),
                 ]
                 .align_y(Alignment::Center),
-                swatch_grid,
-                custom_hex_row,
+                color_block,
                 hairline(tokens),
                 rename_row,
                 delete_row,
@@ -7851,10 +7954,10 @@ mod tests {
 
         // Category color resolution prefers saved hex and falls back deterministically
         let fallback = theme::rgb(100, 100, 100);
-        let red = resolved_category_color("Work", Some("#EF4444"), fallback);
-        assert_eq!(red, parse_hex_color("#EF4444").unwrap());
-        let auto1 = resolved_category_color("Finance", None, fallback);
-        let auto2 = resolved_category_color("finance", None, fallback);
+        let red = theme::resolved_category_color("Work", Some("#EF4444"), fallback);
+        assert_eq!(red, theme::parse_hex_color("#EF4444").unwrap());
+        let auto1 = theme::resolved_category_color("Finance", None, fallback);
+        let auto2 = theme::resolved_category_color("finance", None, fallback);
         assert_eq!(auto1, auto2);
         assert_ne!(auto1, fallback);
     }

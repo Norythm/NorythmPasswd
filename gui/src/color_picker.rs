@@ -97,11 +97,24 @@ pub fn harmonize_palette_from_accent(accent: Color, is_light: bool) -> (String, 
     }
 }
 
-/// Interactive 2D Saturation × Brightness GPU-rendered Canvas widget.
+/// Interactive 2D Saturation × Brightness GPU-rendered Canvas widget (default height `168px`).
 pub fn sv_picker<'a, Message: Clone + 'a>(
     hue: f32,
     sat: f32,
     val: f32,
+    tokens: ThemeTokens,
+    on_change: impl Fn(f32, f32) -> Message + 'a,
+    on_release: Message,
+) -> Element<'a, Message> {
+    sv_picker_sized(hue, sat, val, 168.0, tokens, on_change, on_release)
+}
+
+/// Interactive 2D Saturation × Brightness GPU-rendered Canvas widget with custom height.
+pub fn sv_picker_sized<'a, Message: Clone + 'a>(
+    hue: f32,
+    sat: f32,
+    val: f32,
+    height: f32,
     tokens: ThemeTokens,
     on_change: impl Fn(f32, f32) -> Message + 'a,
     on_release: Message,
@@ -115,7 +128,7 @@ pub fn sv_picker<'a, Message: Clone + 'a>(
         on_release,
     })
     .width(Length::Fill)
-    .height(Length::Fixed(168.0))
+    .height(Length::Fixed(height))
     .into()
 }
 
@@ -238,9 +251,20 @@ impl<'a, Message: Clone + 'a> canvas::Program<Message> for SvProgram<'a, Message
     }
 }
 
-/// Interactive GPU-rendered Hue rainbow strip (`0°..360°`).
+/// Interactive GPU-rendered Hue rainbow strip (`0°..360°`, default height `24px`).
 pub fn hue_bar<'a, Message: Clone + 'a>(
     hue: f32,
+    tokens: ThemeTokens,
+    on_change: impl Fn(f32) -> Message + 'a,
+    on_release: Message,
+) -> Element<'a, Message> {
+    hue_bar_sized(hue, 24.0, tokens, on_change, on_release)
+}
+
+/// Interactive GPU-rendered Hue rainbow strip (`0°..360°`) with custom height.
+pub fn hue_bar_sized<'a, Message: Clone + 'a>(
+    hue: f32,
+    height: f32,
     tokens: ThemeTokens,
     on_change: impl Fn(f32) -> Message + 'a,
     on_release: Message,
@@ -252,7 +276,7 @@ pub fn hue_bar<'a, Message: Clone + 'a>(
         on_release,
     })
     .width(Length::Fill)
-    .height(Length::Fixed(24.0))
+    .height(Length::Fixed(height))
     .into()
 }
 

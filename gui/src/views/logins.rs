@@ -9,6 +9,7 @@ use masterpasswd_core::passgen::{evaluate_strength, StrengthTier};
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
+use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar_sized, sv_picker_sized};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{
     country_by_code, filter_countries, flag_icon, icon, split_phone_dial_opt, Icon,
@@ -16,11 +17,13 @@ use crate::icons::{
 use crate::paths::ViewMode;
 use crate::theme::{
     accent_bar_style, account_card_btn, active_mono_font, active_ui_font_semibold,
-    avatar_color_for_tokens, avatar_style, detail_row_style, docked_inspector_style, flat_row_btn,
-    ghost_btn, ghost_danger_btn, glass_card_style, hero_avatar_style, input_style, menu_style,
-    parse_hex_color, pick_list_style, pill_btn, popover_card_style, primary_btn, progress_style,
-    resize_handle_style, resolved_category_color, secondary_btn, subtle_tile_style, sz,
-    text_editor_style, totp_countdown_color, with_alpha, ThemeTokens, CATEGORY_COLOR_SWATCHES,
+    avatar_color_for_tokens, avatar_style, category_dot_border, category_ink_color,
+    contrasting_ink, detail_row_style, docked_inspector_style, flat_row_btn, ghost_btn,
+    ghost_danger_btn, glass_card_style, hero_avatar_style, input_style, menu_style,
+    parse_hex_color, pick_list_style, pill_btn, pill_btn_adaptive, popover_card_style,
+    primary_btn, progress_style, resize_handle_style, resolved_category_color_with_preview,
+    secondary_btn, subtle_tile_style, sz, text_editor_style, totp_countdown_color, with_alpha,
+    ThemeTokens, CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
     badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
@@ -44,10 +47,18 @@ pub struct BulkSelectView<'a> {
     pub selected: &'a HashSet<String>,
 }
 
+pub struct CategoryColorPickerView<'a> {
+    pub custom_open: bool,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub live_preview: Option<(&'a str, &'a str)>,
+}
+
 pub struct WorkspaceCategoryEditorView<'a> {
     pub open: bool,
     pub rename_input: &'a str,
-    pub custom_hex_input: &'a str,
+    pub color_picker: CategoryColorPickerView<'a>,
     pub popover_slide: f32,
 }
 
@@ -89,11 +100,12 @@ fn entry_accent_color(
     service: &str,
     entry: &VaultEntry,
     payload: &VaultPayload,
+    preview: Option<(&str, &str)>,
     tokens: ThemeTokens,
 ) -> Color {
     let sec = entry.section.trim();
     if !sec.is_empty() {
-        resolved_category_color(sec, payload.category_color(sec), tokens.accent)
+        resolved_category_color_with_preview(sec, payload.category_color(sec), preview, tokens.accent)
     } else {
         avatar_color_for_tokens(service, tokens)
     }
@@ -139,6 +151,7 @@ pub fn logins_view<'a>(
     let narrow_single_pane = workspace_width < 760.0;
 
     // On very narrow windows when Inspector/Editor is open, display full-width docked Inspector
+    let cat_preview = cat_editor.color_picker.live_preview;
     if narrow_single_pane && inspector_active {
         let content = build_inspector_content(
             payload,
@@ -150,6 +163,7 @@ pub fn logins_view<'a>(
             backup_codes_input,
             pending_import,
             pending_confirm,
+            cat_preview,
             now_unix,
             now_subsec,
             strength_fill,
@@ -226,17 +240,23 @@ pub fn logins_view<'a>(
                 .push(badge(entries.len().to_string(), tokens.text_muted));
         }
         SectionFilter::Named(cat) => {
-            let cat_color =
-                resolved_category_color(cat, payload.category_color(cat), tokens.accent);
+            let cat_color = resolved_category_color_with_preview(
+                cat,
+                payload.category_color(cat),
+                cat_preview,
+                tokens.accent,
+            );
+            let cat_ink = category_ink_color(cat_color, tokens);
+            let dot_border = category_dot_border(cat_color, tokens);
             let pinned = payload.is_category_pinned(cat);
             let dot = container(Space::new())
-                .width(Length::Fixed(8.0))
-                .height(Length::Fixed(8.0))
+                .width(Length::Fixed(9.0))
+                .height(Length::Fixed(9.0))
                 .style(move |_| container::Style {
                     background: Some(Background::Color(cat_color)),
                     border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
+                        color: dot_border,
+                        width: 1.0,
                         radius: 999.0.into(),
                     },
                     ..Default::default()
@@ -248,18 +268,18 @@ pub fn logins_view<'a>(
                     txt_lang(cat.clone(), lang)
                         .size(sz(13.5))
                         .font(bold)
-                        .color(cat_color),
+                        .color(cat_ink),
                     txt(entries.len().to_string())
                         .size(sz(11.5))
-                        .color(with_alpha(cat_color, 0.85)),
-                    icon(Icon::Edit, 12.0, with_alpha(cat_color, 0.90)),
+                        .color(with_alpha(cat_ink, 0.85)),
+                    icon(Icon::Edit, 12.0, with_alpha(cat_ink, 0.90)),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
             )
             .on_press(Message::ToggleWorkspaceCategoryEditor(cat.clone()))
             .padding(Padding::from([5, 12]))
-            .style(pill_btn(cat_color));
+            .style(pill_btn_adaptive(cat_color, tokens));
 
             let quick_star_btn = button(icon(
                 if pinned { Icon::StarFilled } else { Icon::Star },
@@ -304,7 +324,12 @@ pub fn logins_view<'a>(
 
     if let SectionFilter::Named(cat) = selected_section {
         if cat_editor.open {
-            let cat_c = resolved_category_color(cat, payload.category_color(cat), tokens.accent);
+            let cat_c = resolved_category_color_with_preview(
+                cat,
+                payload.category_color(cat),
+                cat_preview,
+                tokens.accent,
+            );
             let pinned = payload.is_category_pinned(cat);
             browse_col = browse_col.push(workspace_category_editor_card(
                 cat,
@@ -312,6 +337,7 @@ pub fn logins_view<'a>(
                 cat_c,
                 &cat_editor,
                 pending_confirm,
+                active_copied_id,
                 lang,
                 tokens,
             ));
@@ -405,6 +431,7 @@ pub fn logins_view<'a>(
                     selected_service,
                     editor.is_some(),
                     &bulk,
+                    cat_preview,
                     active_copied_id,
                     lang,
                     tokens,
@@ -433,6 +460,7 @@ pub fn logins_view<'a>(
                         selected_service,
                         editor.is_some(),
                         &bulk,
+                        cat_preview,
                         active_copied_id,
                         lang,
                         tokens,
@@ -447,6 +475,7 @@ pub fn logins_view<'a>(
                 selected_service,
                 editor.is_some(),
                 &bulk,
+                cat_preview,
                 active_copied_id,
                 lang,
                 tokens,
@@ -461,6 +490,7 @@ pub fn logins_view<'a>(
             selected_service,
             editor.is_some(),
             &bulk,
+            cat_preview,
             active_copied_id,
             lang,
             tokens,
@@ -485,6 +515,7 @@ pub fn logins_view<'a>(
         backup_codes_input,
         None,
         pending_confirm,
+        cat_preview,
         now_unix,
         now_subsec,
         strength_fill,
@@ -541,6 +572,7 @@ fn render_entries_collection<'a>(
     selected_service: Option<&'a str>,
     editor_open: bool,
     bulk: &BulkSelectView<'a>,
+    cat_preview: Option<(&'a str, &'a str)>,
     active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
@@ -559,6 +591,7 @@ fn render_entries_collection<'a>(
                         selected_service,
                         editor_open,
                         bulk,
+                        cat_preview,
                         active_copied_id,
                         lang,
                         tokens,
@@ -581,6 +614,7 @@ fn render_entries_collection<'a>(
                     selected_service,
                     editor_open,
                     bulk,
+                    cat_preview,
                     active_copied_id,
                     lang,
                     tokens,
@@ -589,6 +623,219 @@ fn render_entries_collection<'a>(
             list.into()
         }
     }
+}
+
+/// Reusable 16-swatch instant palette grid + expandable GPU Canvas 2D SV/Hue Custom Color picker
+/// + Auto Color reset, shared by BOTH the Category Header popover and Sidebar Category Editor.
+#[allow(clippy::too_many_arguments)]
+pub fn category_color_picker_block<'a>(
+    cat: &str,
+    active_color: Color,
+    picker: &CategoryColorPickerView<'a>,
+    compact: bool,
+    active_copied_id: Option<&'a str>,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let cat_owned = cat.to_string();
+    let tile_size = if compact { 20.0 } else { 28.0 };
+    let tile_gap = if compact { 4u32 } else { 6u32 };
+    let tile_radius = if compact { 6.0 } else { 8.0 };
+
+    // 1. Curated 2-row × 8-column instant-pick palette (16 distinct high-contrast colors)
+    let mut swatch_rows = column![].spacing(tile_gap);
+    for chunk in CATEGORY_COLOR_SWATCHES.chunks(8) {
+        let mut r = row![].spacing(tile_gap).align_y(Alignment::Center);
+        for &hex_str in chunk {
+            let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
+            let is_selected = (sw_c.r - active_color.r).abs() < 0.025
+                && (sw_c.g - active_color.g).abs() < 0.025
+                && (sw_c.b - active_color.b).abs() < 0.025;
+            let check_ink = contrasting_ink(sw_c);
+            let ring_color = if is_selected {
+                if tokens.is_light {
+                    tokens.text
+                } else {
+                    Color::WHITE
+                }
+            } else {
+                category_dot_border(sw_c, tokens)
+            };
+
+            let inner: Element<'a, Message> = if is_selected {
+                icon(Icon::Check, if compact { 11.0 } else { 14.0 }, check_ink)
+            } else {
+                Space::new().into()
+            };
+
+            let tile = container(inner)
+                .width(Length::Fixed(tile_size))
+                .height(Length::Fixed(tile_size))
+                .center_x(Length::Fixed(tile_size))
+                .center_y(Length::Fixed(tile_size))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(sw_c)),
+                    border: Border {
+                        color: ring_color,
+                        width: if is_selected { 2.0 } else { 1.0 },
+                        radius: tile_radius.into(),
+                    },
+                    ..Default::default()
+                });
+
+            r = r.push(
+                button(tile)
+                    .on_press(Message::SetCategoryColor(
+                        cat_owned.clone(),
+                        hex_str.to_string(),
+                    ))
+                    .padding(0)
+                    .style(ghost_btn(tokens)),
+            );
+        }
+        swatch_rows = swatch_rows.push(r);
+    }
+
+    // 2. Toggle row: "Custom Color" expandable GPU picker + "Auto Color" reset
+    let custom_btn = button(
+        row![
+            icon(
+                Icon::Sparkles,
+                if compact { 11.5 } else { 12.5 },
+                if picker.custom_open {
+                    tokens.accent_text
+                } else {
+                    tokens.accent
+                },
+            ),
+            t(lang, Key::CustomColorBtn).size(if compact { 10.5 } else { 11.5 }),
+            icon(
+                if picker.custom_open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                if compact { 10.5 } else { 11.5 },
+                if picker.custom_open {
+                    tokens.accent_text
+                } else {
+                    tokens.text_muted
+                },
+            ),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ToggleCategoryCustomPicker)
+    .padding(if compact {
+        Padding::from([5, 8])
+    } else {
+        Padding::from([6, 11])
+    })
+    .style(if picker.custom_open {
+        primary_btn(tokens)
+    } else {
+        secondary_btn(tokens)
+    });
+
+    let reset_btn = button(
+        row![
+            icon(Icon::Refresh, if compact { 11.0 } else { 12.0 }, tokens.text_muted),
+            t(lang, Key::AutoColorReset).size(if compact { 10.5 } else { 11.5 }),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ResetCategoryColor(cat_owned))
+    .padding(if compact {
+        Padding::from([5, 7])
+    } else {
+        Padding::from([6, 10])
+    })
+    .style(ghost_btn(tokens));
+
+    let mut col = column![
+        swatch_rows,
+        row![custom_btn, space::horizontal(), reset_btn]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    ]
+    .spacing(if compact { 7 } else { 9 });
+
+    // 3. Expandable GPU Canvas 2D Saturation × Brightness pad + Hue rainbow bar + live hex copy
+    if picker.custom_open {
+        let live_c = hsv_to_rgb(picker.hue, picker.sat, picker.val);
+        let live_hex = color_to_hex(live_c);
+        let dot_b = category_dot_border(live_c, tokens);
+        let copy_id = format!("cathex:{cat}");
+
+        let sv_h = if compact { 104.0 } else { 128.0 };
+        let hue_h = if compact { 18.0 } else { 22.0 };
+
+        let readout_row = container(
+            row![
+                container(Space::new())
+                    .width(Length::Fixed(16.0))
+                    .height(Length::Fixed(16.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(live_c)),
+                        border: Border {
+                            color: dot_b,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                txt(live_hex.clone())
+                    .size(if compact { 11.0 } else { 12.0 })
+                    .font(active_mono_font())
+                    .color(tokens.text),
+                space::horizontal(),
+                copy_btn_ghost(
+                    &copy_id,
+                    active_copied_id,
+                    !compact,
+                    Message::CopySecret {
+                        label: format!("{cat} color"),
+                        value: live_hex,
+                        copy_id: Some(copy_id.clone()),
+                    },
+                    lang,
+                    tokens,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([5, 9]))
+        .width(Length::Fill)
+        .style(detail_row_style(tokens));
+
+        col = col.push(
+            column![
+                sv_picker_sized(
+                    picker.hue,
+                    picker.sat,
+                    picker.val,
+                    sv_h,
+                    tokens,
+                    Message::CategoryColorSvChanged,
+                    Message::CommitCategoryColorPreview,
+                ),
+                hue_bar_sized(
+                    picker.hue,
+                    hue_h,
+                    tokens,
+                    Message::CategoryColorHueChanged,
+                    Message::CommitCategoryColorPreview,
+                ),
+                readout_row,
+            ]
+            .spacing(if compact { 6 } else { 8 }),
+        );
+    }
+
+    col.into()
 }
 
 /// Interactive inline Category Editor popover anchored directly under the workspace Category header.
@@ -600,6 +847,7 @@ fn workspace_category_editor_card<'a>(
     active_color: Color,
     editor: &WorkspaceCategoryEditorView<'a>,
     pending_confirm: Option<&'a PendingConfirm>,
+    active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -609,6 +857,7 @@ fn workspace_category_editor_card<'a>(
         pending_confirm,
         Some(PendingConfirm::DeleteCategory(c)) if c.eq_ignore_ascii_case(cat)
     );
+    let icon_ink = category_ink_color(active_color, tokens);
 
     let star_btn = button(
         row![
@@ -643,7 +892,7 @@ fn workspace_category_editor_card<'a>(
     });
 
     let header = row![
-        icon(Icon::Tag, 14.0, active_color),
+        icon(Icon::Tag, 14.0, icon_ink),
         t(lang, Key::EditCategoryTitle).size(sz(13.0)).font(bold),
         space::horizontal(),
         star_btn,
@@ -671,118 +920,63 @@ fn workspace_category_editor_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 12 vibrant preset swatches + compact live hex color input
-    let mut swatches_row = row![].spacing(6).align_y(Alignment::Center);
-    for hex_str in CATEGORY_COLOR_SWATCHES {
-        let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
-        let is_this = (sw_c.r - active_color.r).abs() < 0.02
-            && (sw_c.g - active_color.g).abs() < 0.02
-            && (sw_c.b - active_color.b).abs() < 0.02;
-        let dot = container(Space::new())
-            .width(Length::Fixed(20.0))
-            .height(Length::Fixed(20.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(sw_c)),
-                border: Border {
-                    color: if is_this {
-                        Color::WHITE
-                    } else {
-                        with_alpha(Color::WHITE, 0.25)
-                    },
-                    width: if is_this { 2.0 } else { 1.0 },
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            });
-        swatches_row = swatches_row.push(
-            button(dot)
-                .on_press(Message::SetCategoryColor(
-                    cat_owned.clone(),
-                    hex_str.to_string(),
-                ))
-                .padding(Padding::from([2, 2]))
-                .style(ghost_btn(tokens)),
-        );
-    }
+    let color_block = category_color_picker_block(
+        cat,
+        active_color,
+        &editor.color_picker,
+        false,
+        active_copied_id,
+        lang,
+        tokens,
+    );
 
-    let preview_c = parse_hex_color(editor.custom_hex_input).unwrap_or(active_color);
-    let custom_hex_row = row![
-        container(Space::new())
-            .width(Length::Fixed(20.0))
-            .height(Length::Fixed(20.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(preview_c)),
-                border: Border {
-                    color: tokens.border,
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            }),
-        input(
-            tr(lang, Key::CustomHexPlaceholder),
-            editor.custom_hex_input,
-            lang
-        )
-        .on_input(Message::CategoryCustomHexChanged)
-        .on_submit(Message::ApplyCategoryCustomHex(cat_owned.clone()))
-        .font(active_mono_font())
-        .size(12)
-        .padding(Padding::from([6, 10]))
-        .style(input_style(tokens))
-        .width(Length::Fixed(130.0)),
-        button(t(lang, Key::ApplyColor).size(11.5))
-            .on_press(Message::ApplyCategoryCustomHex(cat_owned.clone()))
-            .padding(Padding::from([6, 12]))
-            .style(secondary_btn(tokens)),
-        space::horizontal(),
-        if is_confirming_del {
-            Element::from(
+    let delete_row: Element<'a, Message> = if is_confirming_del {
+        row![
+            space::horizontal(),
+            button(t(lang, Key::ConfirmDelete).size(11.5))
+                .on_press(Message::DeleteCategory(cat_owned.clone()))
+                .padding(Padding::from([6, 12]))
+                .style(ghost_danger_btn(tokens)),
+            button(t(lang, Key::Cancel).size(11.5))
+                .on_press(Message::CancelConfirm)
+                .padding(Padding::from([6, 10]))
+                .style(ghost_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        row![
+            space::horizontal(),
+            button(
                 row![
-                    button(t(lang, Key::ConfirmDelete).size(11.5))
-                        .on_press(Message::DeleteCategory(cat_owned.clone()))
-                        .padding(Padding::from([6, 12]))
-                        .style(ghost_danger_btn(tokens)),
-                    button(t(lang, Key::Cancel).size(11.5))
-                        .on_press(Message::CancelConfirm)
-                        .padding(Padding::from([6, 10]))
-                        .style(ghost_btn(tokens)),
+                    icon(Icon::Trash, 13.0, tokens.danger),
+                    t(lang, Key::DeleteSelected).size(11.5),
                 ]
-                .spacing(6)
+                .spacing(5)
                 .align_y(Alignment::Center),
             )
-        } else {
-            Element::from(
-                button(
-                    row![
-                        icon(Icon::Trash, 13.0, tokens.danger),
-                        t(lang, Key::DeleteSelected).size(11.5),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::RequestConfirm(PendingConfirm::DeleteCategory(
-                    cat_owned,
-                )))
-                .padding(Padding::from([6, 10]))
-                .style(ghost_danger_btn(tokens)),
-            )
-        },
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+            .on_press(Message::RequestConfirm(PendingConfirm::DeleteCategory(
+                cat_owned,
+            )))
+            .padding(Padding::from([6, 10]))
+            .style(ghost_danger_btn(tokens)),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    };
 
     container(
         column![
             header,
             rename_row,
-            swatches_row,
+            color_block,
             hairline(tokens),
-            custom_hex_row,
+            delete_row,
         ]
         .spacing(10),
     )
-    .max_width(580.0)
+    .max_width(480.0)
     .width(Length::Fill)
     .padding(Padding {
         top: 12.0 + editor.popover_slide,
@@ -802,6 +996,7 @@ fn account_grid_card<'a>(
     selected_service: Option<&'a str>,
     editor_open: bool,
     bulk: &BulkSelectView<'a>,
+    cat_preview: Option<(&'a str, &'a str)>,
     active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
@@ -809,19 +1004,20 @@ fn account_grid_card<'a>(
     let bold = active_ui_font_semibold();
     let is_checked = bulk.selected.contains(name.as_str());
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
-    let card_accent = entry_accent_color(name, entry, payload, tokens);
+    let card_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
+    let card_ink = category_ink_color(card_accent, tokens);
     let initial = name
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_string());
 
-    let avatar = container(txt(initial).size(sz(15.0)).font(bold).color(card_accent))
+    let avatar = container(txt(initial).size(sz(15.0)).font(bold).color(card_ink))
         .width(Length::Fixed(38.0))
         .height(Length::Fixed(38.0))
         .center_x(Length::Fixed(38.0))
         .center_y(Length::Fixed(38.0))
-        .style(avatar_style(card_accent));
+        .style(avatar_style(card_ink));
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -882,9 +1078,14 @@ fn account_grid_card<'a>(
     let has_totp = !entry.totp_secret.trim().is_empty();
     let mut footer_row = row![].spacing(6).align_y(Alignment::Center);
     if !sec.is_empty() {
-        let cat_c = resolved_category_color(sec, payload.category_color(sec), tokens.accent);
+        let cat_c = resolved_category_color_with_preview(
+            sec,
+            payload.category_color(sec),
+            cat_preview,
+            tokens.accent,
+        );
         let cat_pinned = payload.is_category_pinned(sec);
-        footer_row = footer_row.push(category_pill(sec.to_string(), cat_c, cat_pinned));
+        footer_row = footer_row.push(category_pill(sec.to_string(), cat_c, cat_pinned, tokens));
     } else {
         footer_row = footer_row.push(
             txt(tr(lang, Key::Uncategorized))
@@ -911,14 +1112,15 @@ fn account_grid_card<'a>(
         tokens,
     ));
 
-    // Subtle colored top accent bar reflecting the category's custom color
+    // Subtle colored top accent bar reflecting the category's custom color with adaptive contrast
+    let strip_c = category_ink_color(card_accent, tokens);
     let top_strip = container(Space::new())
         .width(Length::Fill)
         .height(Length::Fixed(3.0))
         .style(move |_| container::Style {
             background: Some(Background::Color(with_alpha(
-                card_accent,
-                if is_selected { 0.95 } else { 0.55 },
+                strip_c,
+                if is_selected { 0.95 } else { 0.65 },
             ))),
             border: Border {
                 color: Color::TRANSPARENT,
@@ -952,6 +1154,7 @@ fn account_list_row<'a>(
     selected_service: Option<&'a str>,
     editor_open: bool,
     bulk: &BulkSelectView<'a>,
+    cat_preview: Option<(&'a str, &'a str)>,
     active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
@@ -959,19 +1162,20 @@ fn account_list_row<'a>(
     let bold = active_ui_font_semibold();
     let is_checked = bulk.selected.contains(name.as_str());
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
-    let row_accent = entry_accent_color(name, entry, payload, tokens);
+    let row_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
+    let row_ink = category_ink_color(row_accent, tokens);
     let initial = name
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_string());
 
-    let avatar = container(txt(initial).size(sz(13.5)).font(bold).color(row_accent))
+    let avatar = container(txt(initial).size(sz(13.5)).font(bold).color(row_ink))
         .width(Length::Fixed(34.0))
         .height(Length::Fixed(34.0))
         .center_x(Length::Fixed(34.0))
         .center_y(Length::Fixed(34.0))
-        .style(avatar_style(row_accent));
+        .style(avatar_style(row_ink));
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -985,8 +1189,8 @@ fn account_list_row<'a>(
         .width(Length::Fixed(3.0))
         .height(Length::Fixed(26.0))
         .style(accent_bar_style(with_alpha(
-            row_accent,
-            if is_selected { 1.0 } else { 0.65 },
+            row_ink,
+            if is_selected { 1.0 } else { 0.68 },
         )));
 
     let mut inner = row![accent_strip].spacing(10).align_y(Alignment::Center);
@@ -1020,9 +1224,14 @@ fn account_list_row<'a>(
 
     let sec = entry.section.trim();
     if !sec.is_empty() {
-        let cat_c = resolved_category_color(sec, payload.category_color(sec), tokens.accent);
+        let cat_c = resolved_category_color_with_preview(
+            sec,
+            payload.category_color(sec),
+            cat_preview,
+            tokens.accent,
+        );
         let cat_pinned = payload.is_category_pinned(sec);
-        inner = inner.push(category_pill(sec.to_string(), cat_c, cat_pinned));
+        inner = inner.push(category_pill(sec.to_string(), cat_c, cat_pinned, tokens));
     }
     if !entry.totp_secret.trim().is_empty() {
         inner = inner.push(badge("2FA", tokens.success));
@@ -1086,6 +1295,7 @@ fn build_inspector_content<'a>(
     backup_codes_input: &'a str,
     pending_import: Option<&'a PendingCodesImport>,
     pending_confirm: Option<&'a PendingConfirm>,
+    cat_preview: Option<(&'a str, &'a str)>,
     now_unix: u64,
     now_subsec: f64,
     strength_fill: f32,
@@ -1101,6 +1311,7 @@ fn build_inspector_content<'a>(
             payload,
             passgen,
             reveal_editor_password,
+            cat_preview,
             now_unix,
             strength_fill,
             saving,
@@ -1120,6 +1331,7 @@ fn build_inspector_content<'a>(
                 pending_import,
                 pending_confirm,
                 payload,
+                cat_preview,
                 reveal_password,
                 now_unix,
                 now_subsec,
@@ -1445,6 +1657,7 @@ fn detail_inspector<'a>(
     pending_import: Option<&'a PendingCodesImport>,
     pending_confirm: Option<&'a PendingConfirm>,
     payload: &'a VaultPayload,
+    cat_preview: Option<(&'a str, &'a str)>,
     reveal_password: bool,
     now_unix: u64,
     now_subsec: f64,
@@ -1455,7 +1668,10 @@ fn detail_inspector<'a>(
     let mono = active_mono_font();
     let bold = active_ui_font_semibold();
     let sec_trimmed = entry.section.trim();
-    let av_color = entry_accent_color(service, entry, payload, tokens);
+    let av_color = category_ink_color(
+        entry_accent_color(service, entry, payload, cat_preview, tokens),
+        tokens,
+    );
     let initial = service
         .chars()
         .next()
@@ -1545,15 +1761,17 @@ fn detail_inspector<'a>(
     .align_y(Alignment::Center);
 
     let cat_badge: Element<'a, Message> = if !sec_trimmed.is_empty() {
-        let cat_c = resolved_category_color(
+        let cat_c = resolved_category_color_with_preview(
             sec_trimmed,
             payload.category_color(sec_trimmed),
+            cat_preview,
             tokens.accent,
         );
         category_pill(
             sec_trimmed.to_string(),
             cat_c,
             payload.is_category_pinned(sec_trimmed),
+            tokens,
         )
     } else {
         badge(tr(lang, Key::Uncategorized), tokens.text_muted)
@@ -2110,6 +2328,7 @@ fn editor_inspector<'a>(
     payload: &'a VaultPayload,
     passgen: &'a PasswordGenConfig,
     reveal_editor_password: bool,
+    cat_preview: Option<(&'a str, &'a str)>,
     now_unix: u64,
     strength_fill: f32,
     saving: bool,
@@ -2146,15 +2365,19 @@ fn editor_inspector<'a>(
     } else {
         ed.service.trim()
     };
-    let av_color = if !ed.section.trim().is_empty() {
-        resolved_category_color(
-            ed.section.trim(),
-            payload.category_color(ed.section.trim()),
-            tokens.accent,
-        )
-    } else {
-        avatar_color_for_tokens(preview_name, tokens)
-    };
+    let av_color = category_ink_color(
+        if !ed.section.trim().is_empty() {
+            resolved_category_color_with_preview(
+                ed.section.trim(),
+                payload.category_color(ed.section.trim()),
+                cat_preview,
+                tokens.accent,
+            )
+        } else {
+            avatar_color_for_tokens(preview_name, tokens)
+        },
+        tokens,
+    );
     let initial = preview_name
         .chars()
         .next()
@@ -2610,6 +2833,7 @@ pub fn totp_view<'a>(
     payload: &'a VaultPayload,
     sub_tab: TotpSubTab,
     search_query: &'a str,
+    cat_preview: Option<(&'a str, &'a str)>,
     now_unix: u64,
     now_subsec: f64,
     active_copied_id: Option<&'a str>,
@@ -2675,6 +2899,7 @@ pub fn totp_view<'a>(
                             svc,
                             entry,
                             payload,
+                            cat_preview,
                             now_unix,
                             now_subsec,
                             active_copied_id,
@@ -2838,6 +3063,7 @@ fn totp_tile<'a>(
     service: &'a str,
     entry: &'a VaultEntry,
     payload: &'a VaultPayload,
+    cat_preview: Option<(&'a str, &'a str)>,
     now_unix: u64,
     now_subsec: f64,
     active_copied_id: Option<&'a str>,
@@ -2846,7 +3072,10 @@ fn totp_tile<'a>(
 ) -> Element<'a, Message> {
     let mono = active_mono_font();
     let bold = active_ui_font_semibold();
-    let av_color = entry_accent_color(service, entry, payload, tokens);
+    let av_color = category_ink_color(
+        entry_accent_color(service, entry, payload, cat_preview, tokens),
+        tokens,
+    );
     let initial = service
         .chars()
         .next()
@@ -2918,12 +3147,17 @@ fn totp_tile<'a>(
 
             let sec = entry.section.trim();
             if !sec.is_empty() {
-                let cat_c =
-                    resolved_category_color(sec, payload.category_color(sec), tokens.accent);
+                let cat_c = resolved_category_color_with_preview(
+                    sec,
+                    payload.category_color(sec),
+                    cat_preview,
+                    tokens.accent,
+                );
                 card_col = card_col.push(category_pill(
                     sec.to_string(),
                     cat_c,
                     payload.is_category_pinned(sec),
+                    tokens,
                 ));
             }
 

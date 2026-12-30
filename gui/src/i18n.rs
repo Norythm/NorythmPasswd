@@ -322,8 +322,6 @@ pub enum Key {
     NewItem,
     GridView,
     ListView,
-    CustomHexPlaceholder,
-    ApplyColor,
     StarCategory,
     UnstarCategory,
     RenameCategory,
@@ -335,6 +333,8 @@ pub enum Key {
     CollapseSidebar,
     EditCategoryTitle,
     OtherAccounts,
+    CustomColorBtn,
+    AutoColorReset,
 }
 
 impl Key {
@@ -610,8 +610,6 @@ impl Key {
         Key::NewItem,
         Key::GridView,
         Key::ListView,
-        Key::CustomHexPlaceholder,
-        Key::ApplyColor,
         Key::StarCategory,
         Key::UnstarCategory,
         Key::RenameCategory,
@@ -623,6 +621,8 @@ impl Key {
         Key::CollapseSidebar,
         Key::EditCategoryTitle,
         Key::OtherAccounts,
+        Key::CustomColorBtn,
+        Key::AutoColorReset,
     ];
 }
 
@@ -1224,10 +1224,6 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::GridView) => "شبكة",
         (Lang::En, Key::ListView) => "List",
         (Lang::Ar, Key::ListView) => "قائمة",
-        (Lang::En, Key::CustomHexPlaceholder) => "#RRGGBB",
-        (Lang::Ar, Key::CustomHexPlaceholder) => "#RRGGBB",
-        (Lang::En, Key::ApplyColor) => "Apply",
-        (Lang::Ar, Key::ApplyColor) => "تطبيق",
         (Lang::En, Key::StarCategory) => "Favorite",
         (Lang::Ar, Key::StarCategory) => "تفضيل",
         (Lang::En, Key::UnstarCategory) => "Unfavorite",
@@ -1250,6 +1246,10 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::EditCategoryTitle) => "تعديل التصنيف",
         (Lang::En, Key::OtherAccounts) => "Other Accounts",
         (Lang::Ar, Key::OtherAccounts) => "الحسابات الأخرى",
+        (Lang::En, Key::CustomColorBtn) => "Custom Color",
+        (Lang::Ar, Key::CustomColorBtn) => "لون مخصص",
+        (Lang::En, Key::AutoColorReset) => "Auto Color",
+        (Lang::Ar, Key::AutoColorReset) => "لون تلقائي",
     }
 }
 
