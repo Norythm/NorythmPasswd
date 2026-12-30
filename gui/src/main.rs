@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::widget::{
-    button, column, container, mouse_area, progress_bar, row, space, stack, text_editor, tooltip,
-    Space,
+    button, column, container, mouse_area, pick_list, progress_bar, row, space, stack, text,
+    text_editor, tooltip, Space,
 };
 use iced::{mouse, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
@@ -48,15 +48,16 @@ use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{
     brand_emblem, combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon,
 };
-use crate::paths::AppConfig;
+use crate::paths::{AppConfig, LIST_PANE_MAX_W, LIST_PANE_MIN_W};
 use crate::theme::{
     accent_bar_style, active_ui_font_semibold, banner_style, detail_row_style,
-    empty_state_badge_style, floating_toast_style, ghost_btn, ghost_danger_btn, hero_card_style,
-    input_style, modal_backdrop_style, nav_rail_btn, primary_btn, progress_style, rail_style,
-    resize_handle_style, secondary_btn, sz, tooltip_style, topbar_style, workspace_bg_style,
-    AppTheme, CustomColors, FontPreference, UiDensity,
+    empty_state_badge_style, floating_bulk_bar_style, floating_toast_style, ghost_btn,
+    ghost_danger_btn, hero_card_style, input_style, menu_style, modal_backdrop_style, nav_rail_btn,
+    pick_list_style, primary_btn, progress_style, rail_style, resize_handle_style, secondary_btn,
+    sz, tooltip_style, topbar_style, workspace_bg_style, AppTheme, CustomColors, FontPreference,
+    UiDensity,
 };
-use crate::views::{hairline, kbd_hint};
+use crate::views::{badge, hairline, kbd_hint};
 use crate::widgets::sidebar_sliding_indicator;
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
@@ -184,15 +185,23 @@ pub enum TotpSubTab {
 pub enum SectionFilter {
     #[default]
     All,
+    Favorites,
     Uncategorized,
     Named(String),
 }
 
 impl SectionFilter {
+    pub fn matches_entry(&self, entry: &VaultEntry) -> bool {
+        match self {
+            Self::Favorites => entry.starred,
+            _ => self.matches_entry_section(&entry.section),
+        }
+    }
+
     pub fn matches_entry_section(&self, raw_section: &str) -> bool {
         let trimmed = raw_section.trim();
         match self {
-            Self::All => true,
+            Self::All | Self::Favorites => true,
             Self::Uncategorized => trimmed.is_empty(),
             Self::Named(target) => !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(target),
         }
@@ -209,6 +218,7 @@ impl SectionFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingConfirm {
     DeleteLogin(String),
+    BulkDeleteLogins,
     DeleteWallet(String),
     DeleteCategory(String),
     DeleteBackupCode(String, usize),
@@ -502,6 +512,10 @@ pub enum Message {
     StartSidebarResize,
     SidebarResizeMove(f32),
     EndSidebarResize,
+    StartListResize,
+    ListResizeMove(f32),
+    EndListResize,
+    ModifiersChanged(bool),
     LockVault,
     ShortcutLock,
     ShortcutSearch,
@@ -536,7 +550,6 @@ pub enum Message {
     SetUiDensity(UiDensity),
     ToggleGlassMode(bool),
     GlassOpacityChanged(f32),
-    ToggleBackdropBlur(bool),
     ToggleAutoHarmonize(bool),
     SelectColorTarget(ColorStudioTarget),
     ColorStudioSvChanged(f32, f32),
@@ -559,7 +572,22 @@ pub enum Message {
     },
     SelectSection(SectionFilter),
     SelectService(String),
+    ClickLoginRow(String),
     ToggleEntryStarred(String),
+    ToggleImportDrawer,
+    ToggleBulkQuickAdd,
+    BulkQuickAddAction(text_editor::Action),
+    SubmitBulkQuickAdd,
+    ToggleBulkSelectMode,
+    BulkToggleSelect(String),
+    BulkSelectAll,
+    BulkClearSelection,
+    BulkMoveCategory(String),
+    BulkSetStarred(bool),
+    BulkConfirmDelete,
+    ToggleCategoryPinned(String),
+    ToggleCategoryColorPicker(String),
+    SetCategoryColor(String, String),
     OpenLoginFromAudit(String),
     BackToLoginsList,
     ToggleRevealPassword,
@@ -752,6 +780,7 @@ impl Message {
             Message::Tick
                 | Message::AnimTick
                 | Message::WindowResized(_)
+                | Message::ModifiersChanged(_)
                 | Message::FlushConfigSave
                 | Message::BackdropApplied
                 | Message::VaultUnlocked(_)
@@ -906,6 +935,9 @@ struct App {
     shortcuts_modal_open: bool,
     sidebar_width: f32,
     resizing_sidebar: bool,
+    list_pane_width: f32,
+    resizing_list: bool,
+    shift_held: bool,
     device_hash: String,
     device_name: String,
     license_status: LicenseStatus,
@@ -946,6 +978,13 @@ struct App {
     cat_mgr_new_name: String,
     cat_mgr_rename_target: Option<String>,
     cat_mgr_rename_input: String,
+    cat_mgr_color_target: Option<String>,
+    import_drawer_open: bool,
+    bulk_quick_add_open: bool,
+    bulk_quick_add_content: text_editor::Content,
+    bulk_select_mode: bool,
+    bulk_selected: HashSet<String>,
+    bulk_anchor: Option<String>,
     backup_codes_input: String,
     totp_codes_service: String,
     attach_targets: HashMap<String, String>,
@@ -1065,6 +1104,9 @@ impl App {
             shortcuts_modal_open: false,
             sidebar_width: cfg.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             resizing_sidebar: false,
+            list_pane_width: cfg.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
+            resizing_list: false,
+            shift_held: false,
             device_hash,
             device_name,
             license_status,
@@ -1103,6 +1145,13 @@ impl App {
             cat_mgr_new_name: String::new(),
             cat_mgr_rename_target: None,
             cat_mgr_rename_input: String::new(),
+            cat_mgr_color_target: None,
+            import_drawer_open: false,
+            bulk_quick_add_open: false,
+            bulk_quick_add_content: text_editor::Content::new(),
+            bulk_select_mode: false,
+            bulk_selected: HashSet::new(),
+            bulk_anchor: None,
             backup_codes_input: String::new(),
             totp_codes_service: String::new(),
             attach_targets: HashMap::new(),
@@ -1262,6 +1311,7 @@ impl App {
             font_pref: self.font_pref,
             ui_density: self.ui_density,
             sidebar_width: self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
+            list_pane_width: self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
             auto_check_updates: self.auto_check_updates,
         };
         paths::save_app_config(&cfg);
@@ -1316,7 +1366,7 @@ impl App {
                 } else {
                     entry.section.trim()
                 };
-                let matches_sec = self.selected_section.matches_entry_section(&entry.section);
+                let matches_sec = self.selected_section.matches_entry(entry);
                 let matches_q = q.is_empty()
                     || name.to_lowercase().contains(&q)
                     || entry.email.to_lowercase().contains(&q)
@@ -1407,6 +1457,9 @@ impl App {
                     iced::mouse::Event::ButtonPressed(_)
                     | iced::mouse::Event::WheelScrolled { .. },
                 ) => Some(Message::UserActivity),
+                iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)) => {
+                    Some(Message::ModifiersChanged(mods.shift()))
+                }
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key, modifiers, ..
                 }) => {
@@ -1450,6 +1503,16 @@ impl App {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
                     iced::mouse::Button::Left,
                 )) => Some(Message::EndSidebarResize),
+                _ => None,
+            }));
+        } else if self.resizing_list {
+            subs.push(iced::event::listen_with(|event, _status, _id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::ListResizeMove(position.x))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::EndListResize),
                 _ => None,
             }));
         }
@@ -1520,10 +1583,19 @@ impl App {
         self.pw_change_error = None;
         self.pw_change_failed_attempts = 0;
         self.resizing_sidebar = false;
+        self.resizing_list = false;
+        self.shift_held = false;
         self.cat_mgr_open = false;
         self.cat_mgr_new_name.clear();
         self.cat_mgr_rename_target = None;
         self.cat_mgr_rename_input.clear();
+        self.cat_mgr_color_target = None;
+        self.import_drawer_open = false;
+        self.bulk_quick_add_open = false;
+        self.bulk_quick_add_content = text_editor::Content::new();
+        self.bulk_select_mode = false;
+        self.bulk_selected.clear();
+        self.bulk_anchor = None;
         if let Some(mut ed) = self.editor.take() {
             ed.zeroize_secrets();
         }
@@ -1915,9 +1987,24 @@ impl App {
                 if self.wallet_editor.is_some() {
                     return self.update(Message::CancelWalletEdit);
                 }
+                if self.import_drawer_open {
+                    self.import_drawer_open = false;
+                    self.bulk_quick_add_open = false;
+                    self.bulk_quick_add_content = text_editor::Content::new();
+                    return Task::none();
+                }
                 if self.cat_mgr_open {
                     self.cat_mgr_open = false;
                     self.cat_mgr_rename_target = None;
+                    self.cat_mgr_color_target = None;
+                    return Task::none();
+                }
+                if self.bulk_select_mode || !self.bulk_selected.is_empty() {
+                    self.bulk_select_mode = false;
+                    self.bulk_selected.clear();
+                    self.bulk_anchor = None;
+                    self.pending_confirm = None;
+                    self.anim.set_bulk_bar_visible(false, Instant::now());
                     return Task::none();
                 }
                 if self.pending_codes_import.is_some() {
@@ -2056,6 +2143,37 @@ impl App {
                 Task::none()
             }
 
+            Message::StartListResize => {
+                self.resizing_list = true;
+                Task::none()
+            }
+
+            Message::ListResizeMove(x) => {
+                if self.resizing_list {
+                    let rail_w = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W) + 6.0;
+                    let raw_w = if self.lang.is_rtl() {
+                        self.window_width - rail_w - x
+                    } else {
+                        x - rail_w
+                    };
+                    self.list_pane_width = raw_w.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W);
+                }
+                Task::none()
+            }
+
+            Message::EndListResize => {
+                if self.resizing_list {
+                    self.resizing_list = false;
+                    self.save_preferences();
+                }
+                Task::none()
+            }
+
+            Message::ModifiersChanged(shift) => {
+                self.shift_held = shift;
+                Task::none()
+            }
+
             Message::SetLang(lang) => {
                 self.lang = lang;
                 theme::set_active_lang(lang);
@@ -2104,6 +2222,7 @@ impl App {
                 let now = Instant::now();
                 let prev = self.resolved_tokens();
                 self.custom_colors.glass_mode = enabled;
+                self.custom_colors.backdrop_blur = enabled;
                 if !enabled && self.current_theme.is_glassy() {
                     self.current_theme = AppTheme::Obsidian;
                 }
@@ -2119,17 +2238,6 @@ impl App {
                     v.clamp(theme::GLASS_OPACITY_MIN, theme::GLASS_OPACITY_MAX);
                 self.anim.schedule_config_save(Instant::now());
                 Task::none()
-            }
-
-            Message::ToggleBackdropBlur(enabled) => {
-                let now = Instant::now();
-                let prev = self.resolved_tokens();
-                self.custom_colors.backdrop_blur = enabled;
-                self.anim.toggle_switch("backdrop_blur", enabled, now);
-                let next = self.current_theme.tokens(&self.custom_colors);
-                self.anim.morph_theme(prev, next, now);
-                self.save_preferences();
-                self.sync_window_backdrop_task()
             }
 
             Message::ToggleAutoHarmonize(enabled) => {
@@ -2577,6 +2685,242 @@ impl App {
                 Task::none()
             }
 
+            Message::ClickLoginRow(name) => {
+                if self.shift_held {
+                    self.bulk_select_mode = true;
+                    return self.update(Message::BulkToggleSelect(name));
+                }
+                self.bulk_anchor = Some(name.clone());
+                self.update(Message::SelectService(name))
+            }
+
+            Message::ToggleImportDrawer => {
+                self.import_drawer_open = !self.import_drawer_open;
+                if self.import_drawer_open {
+                    self.cat_mgr_open = false;
+                    self.anim.trigger_popover_enter(Instant::now());
+                } else {
+                    self.bulk_quick_add_open = false;
+                    self.bulk_quick_add_content = text_editor::Content::new();
+                }
+                Task::none()
+            }
+
+            Message::ToggleBulkQuickAdd => {
+                self.bulk_quick_add_open = !self.bulk_quick_add_open;
+                if !self.bulk_quick_add_open {
+                    self.bulk_quick_add_content = text_editor::Content::new();
+                }
+                Task::none()
+            }
+
+            Message::BulkQuickAddAction(action) => {
+                self.bulk_quick_add_content.perform(action);
+                Task::none()
+            }
+
+            Message::SubmitBulkQuickAdd => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                let raw = Zeroizing::new(self.bulk_quick_add_content.text());
+                let parsed = vault::parse_bulk_quick_add(&raw);
+                if parsed.is_empty() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let default_sec = self.selected_section.prefill_section().unwrap_or("");
+                let now_iso = audit::Utc::now().to_rfc3339();
+                let (added, skipped) =
+                    next_payload.apply_bulk_quick_add(parsed, default_sec, &now_iso);
+                self.bulk_quick_add_content = text_editor::Content::new();
+                self.bulk_quick_add_open = false;
+                self.import_drawer_open = false;
+                let msg = match self.lang {
+                    Lang::En => format!("Bulk added: +{added} logins ({skipped} skipped)"),
+                    Lang::Ar => format!("تمت الإضافة: +{added} حسابات (تم تخطي {skipped})"),
+                };
+                self.show_toast(msg, added == 0);
+                if added > 0 {
+                    self.persist_payload(next_payload)
+                } else {
+                    Task::none()
+                }
+            }
+
+            Message::ToggleBulkSelectMode => {
+                let now = Instant::now();
+                self.bulk_select_mode = !self.bulk_select_mode;
+                if !self.bulk_select_mode {
+                    self.bulk_selected.clear();
+                    self.bulk_anchor = None;
+                    if matches!(self.pending_confirm, Some(PendingConfirm::BulkDeleteLogins)) {
+                        self.pending_confirm = None;
+                    }
+                    self.anim.set_bulk_bar_visible(false, now);
+                }
+                Task::none()
+            }
+
+            Message::BulkToggleSelect(name) => {
+                let now = Instant::now();
+                if self.shift_held {
+                    let visible = self.filtered_login_names();
+                    if let (Some(anchor), Some(target_idx)) = (
+                        self.bulk_anchor
+                            .as_deref()
+                            .and_then(|a| visible.iter().position(|n| n == a)),
+                        visible.iter().position(|n| n == &name),
+                    ) {
+                        let (lo, hi) = if anchor <= target_idx {
+                            (anchor, target_idx)
+                        } else {
+                            (target_idx, anchor)
+                        };
+                        for item in &visible[lo..=hi] {
+                            self.bulk_selected.insert(item.clone());
+                        }
+                    } else {
+                        self.bulk_selected.insert(name.clone());
+                    }
+                } else if !self.bulk_selected.remove(&name) {
+                    self.bulk_selected.insert(name.clone());
+                }
+                self.bulk_anchor = Some(name);
+                if matches!(self.pending_confirm, Some(PendingConfirm::BulkDeleteLogins)) {
+                    self.pending_confirm = None;
+                }
+                self.anim
+                    .set_bulk_bar_visible(!self.bulk_selected.is_empty(), now);
+                Task::none()
+            }
+
+            Message::BulkSelectAll => {
+                let now = Instant::now();
+                for name in self.filtered_login_names() {
+                    self.bulk_selected.insert(name);
+                }
+                self.anim
+                    .set_bulk_bar_visible(!self.bulk_selected.is_empty(), now);
+                Task::none()
+            }
+
+            Message::BulkClearSelection => {
+                let now = Instant::now();
+                self.bulk_selected.clear();
+                self.bulk_anchor = None;
+                self.bulk_select_mode = false;
+                if matches!(self.pending_confirm, Some(PendingConfirm::BulkDeleteLogins)) {
+                    self.pending_confirm = None;
+                }
+                self.anim.set_bulk_bar_visible(false, now);
+                Task::none()
+            }
+
+            Message::BulkMoveCategory(cat) => {
+                if self.vault_write_busy() || self.bulk_selected.is_empty() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let targets: Vec<String> = self.bulk_selected.iter().cloned().collect();
+                let now_iso = audit::Utc::now().to_rfc3339();
+                let moved = next_payload.bulk_move_category(&targets, &cat, &now_iso);
+                self.bulk_selected.clear();
+                self.bulk_select_mode = false;
+                self.anim.set_bulk_bar_visible(false, Instant::now());
+                if moved > 0 {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
+            Message::BulkSetStarred(starred) => {
+                if self.vault_write_busy() || self.bulk_selected.is_empty() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let targets: Vec<String> = self.bulk_selected.iter().cloned().collect();
+                let now_iso = audit::Utc::now().to_rfc3339();
+                let updated = next_payload.bulk_set_starred(&targets, starred, &now_iso);
+                self.bulk_selected.clear();
+                self.bulk_select_mode = false;
+                self.anim.set_bulk_bar_visible(false, Instant::now());
+                if updated > 0 {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
+            Message::BulkConfirmDelete => {
+                self.pending_confirm = None;
+                if self.vault_write_busy() || self.bulk_selected.is_empty() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                let targets: Vec<String> = self.bulk_selected.iter().cloned().collect();
+                if let Some(ref sel) = self.selected_service {
+                    if self.bulk_selected.contains(sel) {
+                        self.selected_service = None;
+                    }
+                }
+                let removed = next_payload.bulk_delete_entries(&targets);
+                self.bulk_selected.clear();
+                self.bulk_anchor = None;
+                self.bulk_select_mode = false;
+                self.anim.set_bulk_bar_visible(false, Instant::now());
+                if removed > 0 {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
+            Message::ToggleCategoryPinned(cat) => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                next_payload.toggle_category_pinned(&cat);
+                self.persist_payload(next_payload)
+            }
+
+            Message::ToggleCategoryColorPicker(cat) => {
+                if self
+                    .cat_mgr_color_target
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(&cat))
+                    .unwrap_or(false)
+                {
+                    self.cat_mgr_color_target = None;
+                } else {
+                    self.cat_mgr_color_target = Some(cat);
+                }
+                Task::none()
+            }
+
+            Message::SetCategoryColor(cat, hex) => {
+                self.cat_mgr_color_target = None;
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if next_payload.set_category_color(&cat, &hex) {
+                    return self.persist_payload(next_payload);
+                }
+                Task::none()
+            }
+
             Message::ToggleEntryStarred(service) => {
                 if self.vault_write_busy() {
                     return Task::none();
@@ -2852,6 +3196,11 @@ impl App {
                 self.cat_mgr_open = !self.cat_mgr_open;
                 self.cat_mgr_rename_target = None;
                 self.cat_mgr_rename_input.clear();
+                self.cat_mgr_color_target = None;
+                if self.cat_mgr_open {
+                    self.import_drawer_open = false;
+                    self.anim.trigger_popover_enter(Instant::now());
+                }
                 Task::none()
             }
             Message::NewCategoryInputChanged(v) => {
@@ -4785,6 +5134,17 @@ impl App {
                             new_name: &self.cat_mgr_new_name,
                             rename_target: self.cat_mgr_rename_target.as_deref(),
                             rename_input: &self.cat_mgr_rename_input,
+                            color_picker_cat: self.cat_mgr_color_target.as_deref(),
+                        },
+                        views::logins::ImportDrawerView {
+                            open: self.import_drawer_open,
+                            bulk_add_open: self.bulk_quick_add_open,
+                            bulk_add_content: &self.bulk_quick_add_content,
+                            popover_slide: self.anim.popover_slide_offset(now),
+                        },
+                        views::logins::BulkSelectView {
+                            active: self.bulk_select_mode,
+                            selected: &self.bulk_selected,
                         },
                         &self.backup_codes_input,
                         self.pending_codes_import.as_ref(),
@@ -4794,6 +5154,8 @@ impl App {
                         self.anim.strength_displayed(),
                         active_copied,
                         slide_offset,
+                        self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
+                        self.resizing_list,
                         split_pane,
                         wide_detail,
                         self.saving,
@@ -4882,6 +5244,8 @@ impl App {
                         self.pending_confirm.as_ref(),
                         active_copied,
                         slide_offset,
+                        self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
+                        self.resizing_list,
                         split_pane,
                         self.is_pro_enabled(ProFeature::Wallets),
                         self.saving,
@@ -4925,11 +5289,6 @@ impl App {
                         self.custom_colors.glass_mode,
                         now,
                     ),
-                    sw_backdrop_blur: self.anim.switch_progress(
-                        "backdrop_blur",
-                        self.custom_colors.backdrop_blur,
-                        now,
-                    ),
                     sw_auto_harmonize: self.anim.switch_progress(
                         "auto_harmonize",
                         self.custom_colors.auto_harmonize,
@@ -4970,6 +5329,7 @@ impl App {
                 self.anim.strength_displayed(),
                 active_copied,
                 slide_offset,
+                self.window_width >= 1120.0,
                 views::settings::UpdatesViewData {
                     current_version: env!("CARGO_PKG_VERSION"),
                     auto_check: self.auto_check_updates,
@@ -5025,6 +5385,9 @@ impl App {
             .into();
 
         let mut layers: Vec<Element<'_, Message>> = vec![base_shell];
+        if let Some(bulk_bar) = self.floating_bulk_bar_overlay(tokens) {
+            layers.push(bulk_bar);
+        }
         if self.shortcuts_modal_open {
             layers.push(self.shortcuts_modal_overlay(tokens));
         }
@@ -5040,6 +5403,144 @@ impl App {
                 .height(Length::Fill)
                 .into()
         }
+    }
+
+    /// Sleek floating bottom bulk-action bar sliding up with a critically damped spring.
+    fn floating_bulk_bar_overlay(&self, tokens: theme::ThemeTokens) -> Option<Element<'_, Message>> {
+        if self.active_tab != NavTab::Logins {
+            return None;
+        }
+        let now = Instant::now();
+        let progress = self.anim.bulk_bar_progress(now);
+        let count = self.bulk_selected.len();
+        if count == 0 && progress <= 0.01 {
+            return None;
+        }
+        let shown_count = count.max(1);
+        let uncat_label = tr(self.lang, Key::Uncategorized).to_string();
+        let mut move_options: Vec<String> = self
+            .vault_snapshot
+            .as_ref()
+            .map(|v| v.all_categories())
+            .unwrap_or_default();
+        move_options.push(uncat_label.clone());
+        let uncat_for_cb = uncat_label;
+
+        let move_picker = pick_list(move_options, None::<String>, move |picked| {
+            if picked == uncat_for_cb {
+                Message::BulkMoveCategory(String::new())
+            } else {
+                Message::BulkMoveCategory(picked)
+            }
+        })
+        .placeholder(tr(self.lang, Key::MoveToCategory))
+        .text_size(12)
+        .text_shaping(text::Shaping::Advanced)
+        .padding(Padding::from([6, 10]))
+        .width(Length::Fixed(140.0))
+        .style(pick_list_style(tokens))
+        .menu_style(menu_style(tokens));
+
+        let confirming_delete =
+            matches!(self.pending_confirm, Some(PendingConfirm::BulkDeleteLogins));
+
+        let mut bar_row = row![
+            badge(
+                format!("{shown_count} {}", tr(self.lang, Key::SelectedCount)),
+                tokens.accent,
+            ),
+            move_picker,
+            button(
+                row![
+                    icon(Icon::StarFilled, 12.0, tokens.warning),
+                    t(self.lang, Key::StarSelected).size(sz(11.5)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::BulkSetStarred(true))
+            .padding(Padding::from([6, 10]))
+            .style(secondary_btn(tokens)),
+            button(
+                row![
+                    icon(Icon::Star, 12.0, tokens.text_muted),
+                    t(self.lang, Key::UnstarSelected).size(sz(11.5)),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::BulkSetStarred(false))
+            .padding(Padding::from([6, 10]))
+            .style(secondary_btn(tokens)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if confirming_delete {
+            bar_row = bar_row
+                .push(
+                    button(
+                        txt(format!(
+                            "{} ({shown_count})",
+                            tr(self.lang, Key::ConfirmDelete)
+                        ))
+                        .size(sz(11.5)),
+                    )
+                    .on_press(Message::BulkConfirmDelete)
+                    .padding(Padding::from([6, 12]))
+                    .style(ghost_danger_btn(tokens)),
+                )
+                .push(
+                    button(t(self.lang, Key::Cancel).size(sz(11.5)))
+                        .on_press(Message::CancelConfirm)
+                        .padding(Padding::from([6, 9]))
+                        .style(ghost_btn(tokens)),
+                );
+        } else {
+            bar_row = bar_row.push(
+                button(
+                    row![
+                        icon(Icon::Trash, 13.0, tokens.danger),
+                        t(self.lang, Key::DeleteSelected).size(sz(11.5)),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::RequestConfirm(PendingConfirm::BulkDeleteLogins))
+                .padding(Padding::from([6, 10]))
+                .style(ghost_danger_btn(tokens)),
+            );
+        }
+
+        bar_row = bar_row.push(
+            button(icon(Icon::Close, 13.0, tokens.text_muted))
+                .on_press(Message::BulkClearSelection)
+                .padding(Padding::from([5, 7]))
+                .style(ghost_btn(tokens)),
+        );
+
+        let bar = container(bar_row)
+            .padding(Padding::from([10, 14]))
+            .style(floating_bulk_bar_style(tokens, progress));
+
+        Some(
+            container(
+                column![
+                    space::vertical(),
+                    container(bar).width(Length::Fill).center_x(Length::Fill),
+                ]
+                .height(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 20.0,
+                bottom: (22.0 * progress).max(2.0),
+                left: 20.0,
+            })
+            .into(),
+        )
     }
 
     /// Clean centered Keyboard Shortcuts popover modal toggled from the `?` button in Topbar.

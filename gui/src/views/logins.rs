@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    button, checkbox, column, container, pick_list, progress_bar, row, scrollable, slider, space,
-    text, text_editor, Space,
+    button, checkbox, column, container, mouse_area, pick_list, progress_bar, row, scrollable,
+    slider, space, text, text_editor, Space,
 };
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{mouse, Alignment, Background, Border, Color, Element, Length, Padding};
 use masterpasswd_core::passgen::{evaluate_strength, StrengthTier};
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
@@ -15,15 +15,16 @@ use crate::icons::{
 };
 use crate::theme::{
     accent_bar_style, active_mono_font, active_ui_font_semibold, avatar_color_for_tokens,
-    avatar_style, detail_row_style, flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style,
-    hero_avatar_style, input_style, list_pane_style, menu_style, pick_list_style, primary_btn,
-    progress_style, secondary_btn, subtle_tile_style, sz, text_editor_style, totp_countdown_color,
-    ThemeTokens,
+    avatar_style, category_chip_btn, detail_row_style, flat_row_btn, ghost_btn, ghost_danger_btn,
+    glass_card_style, hero_avatar_style, input_style, list_pane_style, menu_style, parse_hex_color,
+    pick_list_style, primary_btn, progress_style, resize_handle_style, secondary_btn,
+    subtle_tile_style, sz, text_editor_style, totp_countdown_color, ThemeTokens,
+    CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
     animated_detail_sheet, badge, centered_sheet, copy_btn_ghost, copy_btn_secondary,
     empty_state_card, format_timestamp_pretty, format_totp_code, hairline, kbd_hint,
-    totp_subsec_remaining, v_hairline,
+    totp_subsec_remaining,
 };
 use crate::{
     EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
@@ -35,6 +36,19 @@ pub struct CategoryManagerView<'a> {
     pub new_name: &'a str,
     pub rename_target: Option<&'a str>,
     pub rename_input: &'a str,
+    pub color_picker_cat: Option<&'a str>,
+}
+
+pub struct ImportDrawerView<'a> {
+    pub open: bool,
+    pub bulk_add_open: bool,
+    pub bulk_add_content: &'a text_editor::Content,
+    pub popover_slide: f32,
+}
+
+pub struct BulkSelectView<'a> {
+    pub active: bool,
+    pub selected: &'a HashSet<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -48,6 +62,8 @@ pub fn logins_view<'a>(
     editor: Option<&'a EditorState>,
     passgen: &'a PasswordGenConfig,
     cat_mgr: CategoryManagerView<'a>,
+    import_drawer: ImportDrawerView<'a>,
+    bulk: BulkSelectView<'a>,
     backup_codes_input: &'a str,
     pending_import: Option<&'a PendingCodesImport>,
     pending_confirm: Option<&'a PendingConfirm>,
@@ -56,6 +72,8 @@ pub fn logins_view<'a>(
     strength_fill: f32,
     active_copied_id: Option<&'a str>,
     slide_offset: f32,
+    list_pane_width: f32,
+    resizing_list: bool,
     is_split_pane: bool,
     is_wide_detail: bool,
     saving: bool,
@@ -77,7 +95,7 @@ pub fn logins_view<'a>(
                     lang,
                     tokens,
                 ),
-                860.0,
+                960.0,
                 slide_offset,
             ))
             .width(Length::Fill)
@@ -108,7 +126,7 @@ pub fn logins_view<'a>(
                         lang,
                         tokens,
                     ),
-                    860.0,
+                    960.0,
                     slide_offset,
                 ))
                 .width(Length::Fill)
@@ -118,43 +136,10 @@ pub fn logins_view<'a>(
         }
     }
 
-    // Build shared filter/search/list logic
     let all_cats = payload.all_categories();
-    let all_label = tr(lang, Key::AllSections).to_string();
     let uncat_label = tr(lang, Key::Uncategorized).to_string();
-    let mut section_options: Vec<String> = Vec::with_capacity(all_cats.len() + 2);
-    section_options.push(all_label.clone());
-    section_options.extend(all_cats.iter().cloned());
-    section_options.push(uncat_label.clone());
 
-    let active_option = match selected_section {
-        SectionFilter::All => all_label.clone(),
-        SectionFilter::Uncategorized => uncat_label.clone(),
-        SectionFilter::Named(name) => name.clone(),
-    };
-
-    let all_for_cb = all_label;
-    let uncat_for_cb = uncat_label.clone();
-    let section_picker = pick_list(section_options, Some(active_option), move |picked| {
-        if picked == all_for_cb {
-            Message::SelectSection(SectionFilter::All)
-        } else if picked == uncat_for_cb {
-            Message::SelectSection(SectionFilter::Uncategorized)
-        } else {
-            Message::SelectSection(SectionFilter::Named(picked))
-        }
-    })
-    .text_size(12)
-    .text_shaping(text::Shaping::Advanced)
-    .padding(Padding::from([7, 10]))
-    .width(if is_split_pane {
-        Length::Fill
-    } else {
-        Length::Fixed(165.0)
-    })
-    .style(pick_list_style(tokens))
-    .menu_style(menu_style(tokens));
-
+    // 1. Clean Search + Primary `+` Row
     let mut search_bar_row = row![
         icon(Icon::Search, 14.0, tokens.text_muted),
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
@@ -201,83 +186,188 @@ pub fn logins_view<'a>(
 
     search_bar_row = search_bar_row.push(add_login_btn);
 
-    let secondary_actions = if is_split_pane {
-        row![
-            section_picker,
-            button(icon(
-                Icon::Tag,
-                13.0,
-                if cat_mgr.open {
-                    tokens.accent
-                } else {
-                    tokens.text_muted
-                },
-            ))
-            .on_press(Message::ToggleCategoryManager)
-            .padding(Padding::from([7, 8]))
-            .style(secondary_btn(tokens)),
-            button(txt("CSV").size(10))
-                .on_press(Message::PickCsvImport)
-                .padding(Padding::from([7, 8]))
-                .style(secondary_btn(tokens)),
-            button(txt(".txt").size(10))
-                .on_press(Message::PickBackupCodesTxt)
-                .padding(Padding::from([7, 8]))
-                .style(secondary_btn(tokens)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-    } else {
-        row![
-            section_picker,
-            space::horizontal(),
-            button(
-                row![
-                    icon(
-                        Icon::Tag,
-                        13.0,
-                        if cat_mgr.open {
-                            tokens.accent
-                        } else {
-                            tokens.text_muted
-                        }
-                    ),
-                    t(lang, Key::ManageCategories).size(12),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::ToggleCategoryManager)
-            .padding(Padding::from([7, 10]))
-            .style(secondary_btn(tokens)),
-            button(
-                row![
-                    icon(Icon::Upload, 13.0, tokens.text_muted),
-                    t(lang, Key::ImportCsv).size(12),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::PickCsvImport)
-            .padding(Padding::from([7, 10]))
-            .style(secondary_btn(tokens)),
-            button(
-                row![
-                    icon(Icon::Upload, 13.0, tokens.text_muted),
-                    t(lang, Key::ImportTxt).size(12),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::PickBackupCodesTxt)
-            .padding(Padding::from([7, 10]))
-            .style(secondary_btn(tokens)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-    };
+    // 2. Clean Action Row: Categories | Import | Select (no cryptic CSV / .txt buttons!)
+    let mut action_row = row![
+        button(
+            row![
+                icon(
+                    Icon::Folder,
+                    13.0,
+                    if cat_mgr.open {
+                        tokens.accent_text
+                    } else {
+                        tokens.accent
+                    },
+                ),
+                t(lang, Key::ManageCategories).size(sz(11.5)),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleCategoryManager)
+        .padding(Padding::from([6, 10]))
+        .style(if cat_mgr.open {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        }),
+        button(
+            row![
+                icon(
+                    Icon::Upload,
+                    13.0,
+                    if import_drawer.open {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                t(lang, Key::Import).size(sz(11.5)),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleImportDrawer)
+        .padding(Padding::from([6, 10]))
+        .style(if import_drawer.open {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        }),
+        space::horizontal(),
+        button(
+            row![
+                icon(
+                    if bulk.active {
+                        Icon::CheckSquare
+                    } else {
+                        Icon::Square
+                    },
+                    13.0,
+                    if bulk.active {
+                        tokens.accent_text
+                    } else {
+                        tokens.text_muted
+                    },
+                ),
+                t(lang, Key::SelectMode).size(sz(11.5)),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleBulkSelectMode)
+        .padding(Padding::from([6, 10]))
+        .style(if bulk.active {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        }),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
 
-    let toolbar = column![search_bar_row, secondary_actions].spacing(8);
+    if bulk.active {
+        action_row = action_row
+            .push(
+                button(t(lang, Key::SelectAll).size(sz(11.0)))
+                    .on_press(Message::BulkSelectAll)
+                    .padding(Padding::from([6, 8]))
+                    .style(ghost_btn(tokens)),
+            )
+            .push(
+                button(t(lang, Key::Clear).size(sz(11.0)))
+                    .on_press(Message::BulkClearSelection)
+                    .padding(Padding::from([6, 8]))
+                    .style(ghost_btn(tokens)),
+            );
+    }
+
+    // 3. First-Class Quick-Filter Category Chip Bar (All | ★ Favorites | Pinned | Named | Uncat)
+    let mut chips = row![
+        button(t(lang, Key::AllSections).size(sz(11.0)))
+            .on_press(Message::SelectSection(SectionFilter::All))
+            .padding(Padding::from([4, 10]))
+            .style(category_chip_btn(
+                tokens,
+                tokens.accent,
+                *selected_section == SectionFilter::All,
+            )),
+        button(
+            row![
+                icon(Icon::StarFilled, 10.0, tokens.warning),
+                t(lang, Key::FavoritesFilter).size(sz(11.0)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SelectSection(SectionFilter::Favorites))
+        .padding(Padding::from([4, 10]))
+        .style(category_chip_btn(
+            tokens,
+            tokens.warning,
+            *selected_section == SectionFilter::Favorites,
+        )),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center);
+
+    for cat in &all_cats {
+        let pinned = payload.is_category_pinned(cat);
+        let chip_c = payload
+            .category_color(cat)
+            .and_then(parse_hex_color)
+            .unwrap_or(tokens.accent);
+        let is_active = matches!(
+            selected_section,
+            SectionFilter::Named(n) if n.eq_ignore_ascii_case(cat)
+        );
+        let mut chip_inner = row![].spacing(4).align_y(Alignment::Center);
+        if pinned {
+            chip_inner = chip_inner.push(icon(Icon::StarFilled, 10.0, chip_c));
+        } else {
+            chip_inner = chip_inner.push(
+                container(Space::new())
+                    .width(Length::Fixed(6.0))
+                    .height(Length::Fixed(6.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(chip_c)),
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+        chip_inner = chip_inner.push(txt_lang(cat.clone(), lang).size(sz(11.0)));
+
+        chips = chips.push(
+            button(chip_inner)
+                .on_press(Message::SelectSection(SectionFilter::Named(cat.clone())))
+                .padding(Padding::from([4, 10]))
+                .style(category_chip_btn(tokens, chip_c, is_active)),
+        );
+    }
+
+    chips = chips.push(
+        button(t(lang, Key::Uncategorized).size(sz(11.0)))
+            .on_press(Message::SelectSection(SectionFilter::Uncategorized))
+            .padding(Padding::from([4, 10]))
+            .style(category_chip_btn(
+                tokens,
+                tokens.text_muted,
+                *selected_section == SectionFilter::Uncategorized,
+            )),
+    );
+
+    let chips_scroller = scrollable(container(chips).padding(Padding::from([1, 0])))
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new().width(3).scroller_width(3),
+        ))
+        .width(Length::Fill);
+
+    let toolbar = column![search_bar_row, action_row, chips_scroller].spacing(8);
 
     let q = search_query.trim().to_lowercase();
     let mut entries: Vec<(&String, &VaultEntry)> = payload
@@ -289,7 +379,7 @@ pub fn logins_view<'a>(
             } else {
                 entry.section.trim()
             };
-            let matches_sec = selected_section.matches_entry_section(&entry.section);
+            let matches_sec = selected_section.matches_entry(entry);
             let matches_q = q.is_empty()
                 || name.to_lowercase().contains(&q)
                 || entry.email.to_lowercase().contains(&q)
@@ -341,8 +431,9 @@ pub fn logins_view<'a>(
         ));
     } else {
         for (name, entry) in entries {
-            let is_selected =
-                is_split_pane && editor.is_none() && selected_service == Some(name.as_str());
+            let is_checked = bulk.selected.contains(name.as_str());
+            let is_selected = is_checked
+                || (is_split_pane && editor.is_none() && selected_service == Some(name.as_str()));
             let av_color = avatar_color_for_tokens(name, tokens);
             let initial = name
                 .chars()
@@ -374,15 +465,15 @@ pub fn logins_view<'a>(
             if entry.starred {
                 title_row = title_row.push(icon(Icon::StarFilled, 11.0, tokens.warning));
             }
-            title_row = title_row.push(txt_lang(name.as_str(), lang).size(13));
+            title_row = title_row.push(txt_lang(name.as_str(), lang).size(sz(13.0)));
             if has_totp {
                 title_row = title_row.push(
                     container(Space::new())
                         .width(Length::Fixed(6.0))
                         .height(Length::Fixed(6.0))
                         .style(move |_| container::Style {
-                            background: Some(iced::Background::Color(tokens.success)),
-                            border: iced::Border {
+                            background: Some(Background::Color(tokens.success)),
+                            border: Border {
                                 color: Color::TRANSPARENT,
                                 width: 0.0,
                                 radius: 999.0.into(),
@@ -395,16 +486,18 @@ pub fn logins_view<'a>(
             let meta_line: Element<'a, Message> = if is_split_pane {
                 row![
                     txt_lang(subtitle, lang)
-                        .size(11)
+                        .size(sz(11.0))
                         .color(tokens.text_muted)
                         .width(Length::Fill),
                 ]
                 .align_y(Alignment::Center)
                 .into()
             } else {
-                let mut m = row![txt_lang(sec_tag, lang).size(11).color(tokens.text_muted)]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
+                let mut m = row![txt_lang(sec_tag, lang)
+                    .size(sz(11.0))
+                    .color(tokens.text_muted)]
+                .spacing(8)
+                .align_y(Alignment::Center);
                 if has_totp {
                     m = m.push(badge("2FA", tokens.success));
                 }
@@ -420,33 +513,55 @@ pub fn logins_view<'a>(
                     Color::TRANSPARENT
                 }));
 
-            let row_inner = if is_split_pane {
-                row![
-                    sel_bar,
-                    avatar,
+            let mut row_inner = row![].spacing(9).align_y(Alignment::Center);
+            if bulk.active {
+                row_inner = row_inner.push(icon(
+                    if is_checked {
+                        Icon::CheckSquare
+                    } else {
+                        Icon::Square
+                    },
+                    15.0,
+                    if is_checked {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    },
+                ));
+            } else if is_split_pane {
+                row_inner = row_inner.push(sel_bar);
+            }
+
+            row_inner = row_inner.push(avatar);
+            if is_split_pane {
+                row_inner = row_inner.push(
                     column![title_row, meta_line]
                         .spacing(2)
                         .width(Length::Fill),
-                ]
-                .spacing(9)
-                .align_y(Alignment::Center)
+                );
             } else {
-                row![
-                    avatar,
-                    column![
-                        title_row,
-                        txt_lang(subtitle, lang).size(12).color(tokens.text_muted),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    meta_line,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
+                row_inner = row_inner
+                    .push(
+                        column![
+                            title_row,
+                            txt_lang(subtitle, lang)
+                                .size(sz(12.0))
+                                .color(tokens.text_muted),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                    )
+                    .push(meta_line);
+            }
+
+            let row_press = if bulk.active {
+                Message::BulkToggleSelect(name.clone())
+            } else {
+                Message::ClickLoginRow(name.clone())
             };
 
             let row_main = button(row_inner)
-                .on_press(Message::SelectService(name.clone()))
+                .on_press(row_press)
                 .width(Length::Fill)
                 .padding(if is_split_pane {
                     Padding::from([8, 8])
@@ -479,8 +594,12 @@ pub fn logins_view<'a>(
 
     if is_split_pane {
         let mut left_top = column![toolbar].spacing(8);
+        if import_drawer.open {
+            left_top = left_top.push(import_drawer_card(import_drawer, saving, lang, tokens));
+        }
         if cat_mgr.open {
             left_top = left_top.push(category_manager_card(
+                payload,
                 all_cats,
                 cat_mgr,
                 pending_confirm,
@@ -500,9 +619,23 @@ pub fn logins_view<'a>(
             ]
             .height(Length::Fill),
         )
-        .width(Length::Fixed(340.0))
+        .width(Length::Fixed(list_pane_width))
         .height(Length::Fill)
         .style(list_pane_style(tokens));
+
+        let list_splitter = mouse_area(
+            container(
+                container(Space::new())
+                    .width(Length::Fixed(if resizing_list { 2.5 } else { 1.0 }))
+                    .height(Length::Fill)
+                    .style(resize_handle_style(tokens, resizing_list)),
+            )
+            .width(Length::Fixed(6.0))
+            .height(Length::Fill)
+            .center_x(Length::Fixed(6.0)),
+        )
+        .on_press(Message::StartListResize)
+        .interaction(mouse::Interaction::ResizingHorizontally);
 
         let right_content: Element<'a, Message> = if let Some(ed) = editor {
             animated_detail_sheet(
@@ -517,7 +650,7 @@ pub fn logins_view<'a>(
                     lang,
                     tokens,
                 ),
-                980.0,
+                1120.0,
                 slide_offset,
             )
         } else if let Some(svc) = selected_service {
@@ -543,7 +676,7 @@ pub fn logins_view<'a>(
                         lang,
                         tokens,
                     ),
-                    980.0,
+                    1120.0,
                     slide_offset,
                 )
             } else {
@@ -595,13 +728,13 @@ pub fn logins_view<'a>(
             .width(Length::Fill)
             .height(Length::Fill);
 
-        // True mirrored Arabic RTL: Detail (Left) | List (Center) | Sidebar (Right)
+        // True mirrored Arabic RTL: Detail (Left) | Splitter | List (Center) | Sidebar (Right)
         return if lang.is_rtl() {
-            row![right_pane, v_hairline(tokens), left_pane]
+            row![right_pane, list_splitter, left_pane]
                 .height(Length::Fill)
                 .into()
         } else {
-            row![left_pane, v_hairline(tokens), right_pane]
+            row![left_pane, list_splitter, right_pane]
                 .height(Length::Fill)
                 .into()
         };
@@ -609,8 +742,12 @@ pub fn logins_view<'a>(
 
     // Narrow single-pane list view
     let mut sheet = column![toolbar].spacing(12);
+    if import_drawer.open {
+        sheet = sheet.push(import_drawer_card(import_drawer, saving, lang, tokens));
+    }
     if cat_mgr.open {
         sheet = sheet.push(category_manager_card(
+            payload,
             all_cats,
             cat_mgr,
             pending_confirm,
@@ -623,27 +760,177 @@ pub fn logins_view<'a>(
     }
     sheet = sheet.push(hairline(tokens)).push(rows_col);
 
-    scrollable(centered_sheet(sheet, 880.0))
+    scrollable(centered_sheet(sheet, 960.0))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
+/// Sleek unified Import Popover/Drawer replacing cryptic raw `CSV` / `.txt` buttons.
+fn import_drawer_card<'a>(
+    drawer: ImportDrawerView<'a>,
+    saving: bool,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let bold = active_ui_font_semibold();
+    let mut col = column![
+        row![
+            icon(Icon::Upload, 14.0, tokens.accent),
+            t(lang, Key::Import).size(sz(13.0)).font(bold),
+            space::horizontal(),
+            button(icon(Icon::Close, 13.0, tokens.text_muted))
+                .on_press(Message::ToggleImportDrawer)
+                .padding(Padding::from([4, 6]))
+                .style(ghost_btn(tokens)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        button(
+            row![
+                icon(Icon::File, 15.0, tokens.accent),
+                column![
+                    t(lang, Key::ImportCsvTitle).size(sz(12.5)).font(bold),
+                    t(lang, Key::ImportCsvDesc)
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                icon(Icon::ChevronRight, 13.0, tokens.text_muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::PickCsvImport)
+        .width(Length::Fill)
+        .padding(Padding::from([9, 11]))
+        .style(secondary_btn(tokens)),
+        button(
+            row![
+                icon(Icon::ClockOtp, 15.0, tokens.success),
+                column![
+                    t(lang, Key::ImportTxtTitle).size(sz(12.5)).font(bold),
+                    t(lang, Key::ImportTxtDesc)
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                icon(Icon::ChevronRight, 13.0, tokens.text_muted),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::PickBackupCodesTxt)
+        .width(Length::Fill)
+        .padding(Padding::from([9, 11]))
+        .style(secondary_btn(tokens)),
+        button(
+            row![
+                icon(Icon::Sparkles, 15.0, tokens.pro_accent),
+                column![
+                    t(lang, Key::BulkQuickAddTitle).size(sz(12.5)).font(bold),
+                    t(lang, Key::BulkQuickAddDesc)
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                icon(
+                    if drawer.bulk_add_open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    13.0,
+                    tokens.text_muted,
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::ToggleBulkQuickAdd)
+        .width(Length::Fill)
+        .padding(Padding::from([9, 11]))
+        .style(secondary_btn(tokens)),
+    ]
+    .spacing(7);
+
+    if drawer.bulk_add_open {
+        let parsed_count = vault::parse_bulk_quick_add(&drawer.bulk_add_content.text()).len();
+        let submit_btn = if saving || parsed_count == 0 {
+            button(
+                txt(format!(
+                    "{} ({parsed_count})",
+                    tr(lang, Key::AddAccountsBtn)
+                ))
+                .size(sz(11.5)),
+            )
+            .padding(Padding::from([7, 13]))
+            .style(primary_btn(tokens))
+        } else {
+            button(
+                txt(format!(
+                    "{} ({parsed_count})",
+                    tr(lang, Key::AddAccountsBtn)
+                ))
+                .size(sz(11.5)),
+            )
+            .on_press(Message::SubmitBulkQuickAdd)
+            .padding(Padding::from([7, 13]))
+            .style(primary_btn(tokens))
+        };
+
+        col = col.push(
+            container(
+                column![
+                    text_editor(drawer.bulk_add_content)
+                        .placeholder(tr(lang, Key::BulkQuickAddPlaceholder))
+                        .on_action(Message::BulkQuickAddAction)
+                        .font(active_mono_font())
+                        .height(Length::Fixed(104.0))
+                        .padding(8)
+                        .style(text_editor_style(tokens)),
+                    row![space::horizontal(), submit_btn].align_y(Alignment::Center),
+                ]
+                .spacing(8),
+            )
+            .padding(Padding::from([8, 10]))
+            .width(Length::Fill)
+            .style(detail_row_style(tokens)),
+        );
+    }
+
+    container(col)
+        .padding(Padding {
+            top: 12.0 + drawer.popover_slide,
+            right: 14.0,
+            bottom: 12.0,
+            left: 14.0,
+        })
+        .width(Length::Fill)
+        .style(glass_card_style(tokens))
+        .into()
+}
+
 fn category_manager_card<'a>(
+    payload: &'a VaultPayload,
     categories: Vec<String>,
     cat_mgr: CategoryManagerView<'a>,
     pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let bold = active_ui_font_semibold();
     let mut col = column![
         row![
-            icon(Icon::Tag, 14.0, tokens.accent),
-            t(lang, Key::ManageCategories).size(13),
+            icon(Icon::Folder, 14.0, tokens.accent),
+            t(lang, Key::ManageCategories).size(sz(13.0)).font(bold),
             space::horizontal(),
-            button(t(lang, Key::Cancel).size(11))
+            button(icon(Icon::Close, 13.0, tokens.text_muted))
                 .on_press(Message::ToggleCategoryManager)
-                .padding(Padding::from([4, 8]))
+                .padding(Padding::from([4, 6]))
                 .style(ghost_btn(tokens)),
         ]
         .spacing(8)
@@ -677,6 +964,16 @@ fn category_manager_card<'a>(
             .rename_target
             .map(|t| t == cat.as_str())
             .unwrap_or(false);
+        let pinned = payload.is_category_pinned(&cat);
+        let cat_color = payload
+            .category_color(&cat)
+            .and_then(parse_hex_color)
+            .unwrap_or(tokens.accent);
+        let color_open = cat_mgr
+            .color_picker_cat
+            .map(|c| c.eq_ignore_ascii_case(&cat))
+            .unwrap_or(false);
+
         if is_renaming {
             col = col.push(
                 row![
@@ -703,22 +1000,47 @@ fn category_manager_card<'a>(
                 pending_confirm,
                 Some(PendingConfirm::DeleteCategory(c)) if c == &cat
             );
+            let color_dot_btn = button(
+                container(Space::new())
+                    .width(Length::Fixed(12.0))
+                    .height(Length::Fixed(12.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(cat_color)),
+                        border: Border {
+                            color: tokens.border,
+                            width: 1.0,
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Message::ToggleCategoryColorPicker(cat.clone()))
+            .padding(Padding::from([4, 4]))
+            .style(ghost_btn(tokens));
+
+            let pin_btn = button(icon(
+                if pinned { Icon::StarFilled } else { Icon::Pin },
+                12.0,
+                if pinned {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .on_press(Message::ToggleCategoryPinned(cat.clone()))
+            .padding(Padding::from([4, 6]))
+            .style(ghost_btn(tokens));
+
             let mut cat_row = row![
-                icon(Icon::Tag, 12.0, tokens.text_muted),
-                txt_lang(cat.clone(), lang).size(13).width(Length::Fill),
-                button(
-                    row![
-                        icon(Icon::Edit, 12.0, tokens.text_muted),
-                        t(lang, Key::RenameCategory).size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::StartRenameCategory(cat.clone()))
-                .padding(Padding::from([4, 8]))
-                .style(ghost_btn(tokens)),
+                color_dot_btn,
+                pin_btn,
+                txt_lang(cat.clone(), lang).size(sz(12.5)).width(Length::Fill),
+                button(icon(Icon::Edit, 12.0, tokens.text_muted))
+                    .on_press(Message::StartRenameCategory(cat.clone()))
+                    .padding(Padding::from([4, 6]))
+                    .style(ghost_btn(tokens)),
             ]
-            .spacing(6)
+            .spacing(4)
             .align_y(Alignment::Center);
 
             if is_confirming {
@@ -746,6 +1068,38 @@ fn category_manager_card<'a>(
                 );
             }
             col = col.push(cat_row);
+
+            if color_open {
+                let mut swatches = row![].spacing(6).align_y(Alignment::Center);
+                for hex_str in CATEGORY_COLOR_SWATCHES {
+                    let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
+                    swatches = swatches.push(
+                        button(
+                            container(Space::new())
+                                .width(Length::Fixed(16.0))
+                                .height(Length::Fixed(16.0))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(sw_c)),
+                                    border: Border {
+                                        color: Color::WHITE,
+                                        width: 1.0,
+                                        radius: 999.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                        )
+                        .on_press(Message::SetCategoryColor(cat.clone(), hex_str.to_string()))
+                        .padding(Padding::from([2, 2]))
+                        .style(ghost_btn(tokens)),
+                    );
+                }
+                col = col.push(
+                    container(swatches)
+                        .padding(Padding::from([5, 8]))
+                        .width(Length::Fill)
+                        .style(detail_row_style(tokens)),
+                );
+            }
         }
     }
 

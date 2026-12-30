@@ -535,7 +535,7 @@ pub fn backups_view<'a>(
         tokens,
     );
 
-    scrollable(animated_detail_sheet(body, 900.0, slide_offset))
+    scrollable(animated_detail_sheet(body, 1120.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

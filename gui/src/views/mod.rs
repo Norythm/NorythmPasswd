@@ -190,10 +190,6 @@ pub fn hairline<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
     rule::horizontal(1).style(hairline_rule(tokens)).into()
 }
 
-pub fn v_hairline<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
-    rule::vertical(1).style(hairline_rule(tokens)).into()
-}
-
 pub fn centered_sheet<'a>(
     content: impl Into<Element<'a, Message>>,
     max_w: f32,

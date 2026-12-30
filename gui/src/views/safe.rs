@@ -241,7 +241,7 @@ pub fn safe_view<'a>(
         );
     }
 
-    scrollable(animated_detail_sheet(content, 920.0, slide_offset))
+    scrollable(animated_detail_sheet(content, 1120.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

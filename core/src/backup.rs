@@ -584,6 +584,7 @@ mod tests {
             SectionConfig {
                 color: "#00ff00".to_string(),
                 starred: true,
+                pinned: false,
                 order: Some(1),
             },
         );

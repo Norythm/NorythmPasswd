@@ -95,7 +95,15 @@ pub struct SectionConfig {
     #[serde(default)]
     pub starred: bool,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub order: Option<u32>,
+}
+
+impl SectionConfig {
+    pub fn is_pinned(&self) -> bool {
+        self.pinned || self.starred
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -121,6 +129,7 @@ impl Zeroize for SectionSettings {
             k.zeroize();
             cfg.color.zeroize();
             cfg.starred = false;
+            cfg.pinned = false;
             cfg.order = None;
         }
     }
@@ -496,7 +505,8 @@ impl VaultPayload {
     }
 
     /// Return all unique category names (persisted `self.categories` merged with existing
-    /// account `entry.section` values), deduplicated case-insensitively and sorted.
+    /// account `entry.section` values), deduplicated case-insensitively with pinned/starred
+    /// categories sorted first, then alphabetically.
     pub fn all_categories(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for cat in &self.categories {
@@ -511,8 +521,145 @@ impl VaultPayload {
                 out.push(trimmed.to_string());
             }
         }
-        out.sort_by_key(|c| c.to_lowercase());
+        out.sort_by(|a, b| {
+            let ap = self.is_category_pinned(a);
+            let bp = self.is_category_pinned(b);
+            bp.cmp(&ap)
+                .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+        });
         out
+    }
+
+    pub fn is_category_pinned(&self, name: &str) -> bool {
+        let target = name.trim();
+        self.section_settings
+            .sections
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(target))
+            .map(|(_, cfg)| cfg.is_pinned())
+            .unwrap_or(false)
+    }
+
+    pub fn category_color(&self, name: &str) -> Option<&str> {
+        let target = name.trim();
+        self.section_settings
+            .sections
+            .iter()
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(target))
+            .map(|(_, cfg)| cfg.color.trim())
+            .filter(|c| !c.is_empty())
+    }
+
+    /// Toggle the `pinned` (and legacy `starred`) flag on a category, returning the new state.
+    pub fn toggle_category_pinned(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.add_category(trimmed);
+        let key = self
+            .section_settings
+            .sections
+            .keys()
+            .find(|k| k.trim().eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .unwrap_or_else(|| trimmed.to_string());
+        let cfg = self.section_settings.sections.entry(key).or_default();
+        let next = !cfg.is_pinned();
+        cfg.pinned = next;
+        cfg.starred = next;
+        next
+    }
+
+    /// Set a category's `#RRGGBB` accent color (empty string clears it).
+    pub fn set_category_color(&mut self, name: &str, color_hex: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.add_category(trimmed);
+        let key = self
+            .section_settings
+            .sections
+            .keys()
+            .find(|k| k.trim().eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .unwrap_or_else(|| trimmed.to_string());
+        let cfg = self.section_settings.sections.entry(key).or_default();
+        cfg.color = color_hex.trim().to_string();
+        true
+    }
+
+    /// Delete multiple login entries in one atomic payload mutation. Returns count removed.
+    pub fn bulk_delete_entries(&mut self, services: &[String]) -> usize {
+        let mut removed = 0usize;
+        for svc in services {
+            if self.vault.remove(svc).is_some() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Move multiple login entries to a category (empty string moves to Uncategorized).
+    pub fn bulk_move_category(&mut self, services: &[String], category: &str, now_iso: &str) -> usize {
+        let cat_trimmed = category.trim();
+        if !cat_trimmed.is_empty() {
+            self.add_category(cat_trimmed);
+        }
+        let mut updated = 0usize;
+        for svc in services {
+            if let Some(entry) = self.vault.get_mut(svc) {
+                entry.section = cat_trimmed.to_string();
+                entry.last_modified = now_iso.to_string();
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Set starred/favorite flag on multiple login entries at once.
+    pub fn bulk_set_starred(&mut self, services: &[String], starred: bool, now_iso: &str) -> usize {
+        let mut updated = 0usize;
+        for svc in services {
+            if let Some(entry) = self.vault.get_mut(svc) {
+                entry.starred = starred;
+                entry.last_modified = now_iso.to_string();
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Apply parsed `(service, email, password)` rows from Bulk Quick-Add, skipping empty service
+    /// names or case-insensitive duplicates. Returns `(added, skipped)`.
+    pub fn apply_bulk_quick_add(
+        &mut self,
+        rows: Vec<(String, String, String)>,
+        default_section: &str,
+        now_iso: &str,
+    ) -> (usize, usize) {
+        let sec = default_section.trim();
+        if !sec.is_empty() {
+            self.add_category(sec);
+        }
+        let mut added = 0usize;
+        let mut skipped = 0usize;
+        for (service, email, password) in rows {
+            let svc = service.trim().to_string();
+            if svc.is_empty() || self.vault.keys().any(|k| k.eq_ignore_ascii_case(&svc)) {
+                skipped += 1;
+                continue;
+            }
+            let mut entry = VaultEntry::default();
+            entry.email = email.trim().to_string();
+            entry.password = password;
+            entry.section = sec.to_string();
+            entry.last_modified = now_iso.to_string();
+            self.vault.insert(svc, entry);
+            added += 1;
+        }
+        (added, skipped)
     }
 
     /// Add a new custom category name (case-insensitive deduplication).
@@ -609,6 +756,31 @@ impl VaultPayload {
         }
         changed
     }
+}
+
+/// Parse multi-line bulk quick-add input accepting either `service | email | password` or
+/// `service, email, password` (and 2-column `service | password` fallback).
+/// Blank lines and `#` comment lines are skipped.
+pub fn parse_bulk_quick_add(raw: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let delim = if trimmed.contains('|') { '|' } else { ',' };
+        let parts: Vec<&str> = trimmed.splitn(3, delim).map(|s| s.trim()).collect();
+        match parts.as_slice() {
+            [svc, email, pw] if !svc.is_empty() => {
+                out.push(((*svc).to_string(), (*email).to_string(), (*pw).to_string()));
+            }
+            [svc, pw] if !svc.is_empty() => {
+                out.push(((*svc).to_string(), String::new(), (*pw).to_string()));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Strictly validate an email address (`local@domain.tld`). Accepts any valid domain including
@@ -1995,6 +2167,7 @@ mod tests {
             SectionConfig {
                 color: "#5EA2FF".to_string(),
                 starred: true,
+                pinned: true,
                 order: Some(1),
             },
         );
@@ -2058,5 +2231,54 @@ mod tests {
         );
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn pinned_categories_sort_first_and_bulk_mutations_are_atomic() {
+        let mut payload = VaultPayload::default();
+        payload.add_category("Zebra");
+        payload.add_category("Alpha");
+        payload.add_category("Finance");
+
+        assert_eq!(payload.all_categories(), vec!["Alpha", "Finance", "Zebra"]);
+        assert!(payload.toggle_category_pinned("Zebra"));
+        assert!(payload.is_category_pinned("zebra"));
+        assert_eq!(payload.all_categories(), vec!["Zebra", "Alpha", "Finance"]);
+
+        assert!(payload.set_category_color("Zebra", "#34D399"));
+        assert_eq!(payload.category_color("zebra"), Some("#34D399"));
+
+        // Serde compatibility: missing `pinned` defaults to false, existing `starred` counts as pinned
+        let legacy: SectionConfig =
+            serde_json::from_str(r##"{"color":"#fff","starred":true}"##).unwrap();
+        assert!(!legacy.pinned);
+        assert!(legacy.is_pinned());
+
+        // Bulk quick-add parser handles pipe, comma, comments, and 2-column fallback
+        let raw = "\n# header comment\nGitHub | dev@example.com | s3cr3t!A\nStripe, ops@example.com, p@ss,with,comma\nLocalTool | onlypw123\nGitHub | dup@example.com | ignored\n";
+        let parsed = parse_bulk_quick_add(raw);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[1].2, "p@ss,with,comma");
+
+        let (added, skipped) = payload.apply_bulk_quick_add(parsed, "Work", "2026-12-30T00:00:00Z");
+        assert_eq!(added, 3);
+        assert_eq!(skipped, 1);
+        assert_eq!(payload.vault["GitHub"].section, "Work");
+
+        // Bulk star & move & delete
+        let targets = vec!["GitHub".to_string(), "Stripe".to_string()];
+        assert_eq!(payload.bulk_set_starred(&targets, true, "2026-12-30T01:00:00Z"), 2);
+        assert!(payload.vault["GitHub"].starred && payload.vault["Stripe"].starred);
+
+        assert_eq!(
+            payload.bulk_move_category(&targets, "Finance", "2026-12-30T02:00:00Z"),
+            2
+        );
+        assert_eq!(payload.vault["GitHub"].section, "Finance");
+
+        assert_eq!(payload.bulk_delete_entries(&targets), 2);
+        assert!(!payload.vault.contains_key("GitHub"));
+        assert!(!payload.vault.contains_key("Stripe"));
+        assert!(payload.vault.contains_key("LocalTool"));
     }
 }

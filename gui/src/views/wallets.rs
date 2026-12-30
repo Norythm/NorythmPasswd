@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, Space};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::widget::{
+    button, checkbox, column, container, mouse_area, row, scrollable, space, text, Space,
+};
+use iced::{mouse, Alignment, Color, Element, Length, Padding};
 use masterpasswd_core::vault::{VaultPayload, Wallet};
 
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
@@ -9,11 +11,12 @@ use crate::icons::{icon, Icon};
 use crate::theme::{
     accent_bar_style, active_mono_font, active_ui_font_semibold, avatar_color_for_tokens,
     detail_row_style, flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style,
-    hero_avatar_style, input_style, list_pane_style, primary_btn, secondary_btn, sz, ThemeTokens,
+    hero_avatar_style, input_style, list_pane_style, primary_btn, resize_handle_style,
+    secondary_btn, sz, ThemeTokens,
 };
 use crate::views::{
     animated_detail_sheet, badge, centered_sheet, copy_btn_ghost, empty_state_card, hairline,
-    kbd_hint, pro_badge_btn, v_hairline,
+    kbd_hint, pro_badge_btn,
 };
 use crate::{Message, PendingConfirm, WalletEditorState};
 
@@ -43,6 +46,8 @@ pub fn wallets_view<'a>(
     pending_confirm: Option<&'a PendingConfirm>,
     active_copied_id: Option<&'a str>,
     slide_offset: f32,
+    list_pane_width: f32,
+    resizing_list: bool,
     is_split_pane: bool,
     wallets_pro_enabled: bool,
     saving: bool,
@@ -241,14 +246,28 @@ pub fn wallets_view<'a>(
         ]
         .height(Length::Fill),
     )
-    .width(Length::Fixed(310.0))
+    .width(Length::Fixed(list_pane_width))
     .height(Length::Fill)
     .style(list_pane_style(tokens));
+
+    let list_splitter = mouse_area(
+        container(
+            container(Space::new())
+                .width(Length::Fixed(if resizing_list { 2.5 } else { 1.0 }))
+                .height(Length::Fill)
+                .style(resize_handle_style(tokens, resizing_list)),
+        )
+        .width(Length::Fixed(6.0))
+        .height(Length::Fill)
+        .center_x(Length::Fixed(6.0)),
+    )
+    .on_press(Message::StartListResize)
+    .interaction(mouse::Interaction::ResizingHorizontally);
 
     let right_pane: Element<'a, Message> = if let Some(ed) = editor {
         animated_detail_sheet(
             wallet_editor_panel(ed, revealed_editor_fields, saving, lang, tokens),
-            960.0,
+            1120.0,
             slide_offset,
         )
     } else if let Some(id) = selected_wallet_id {
@@ -264,7 +283,7 @@ pub fn wallets_view<'a>(
                     lang,
                     tokens,
                 ),
-                960.0,
+                1120.0,
                 slide_offset,
             )
         } else {
@@ -279,11 +298,11 @@ pub fn wallets_view<'a>(
         .height(Length::Fill);
 
     if lang.is_rtl() {
-        row![right_container, v_hairline(tokens), left_pane]
+        row![right_container, list_splitter, left_pane]
             .height(Length::Fill)
             .into()
     } else {
-        row![left_pane, v_hairline(tokens), right_container]
+        row![left_pane, list_splitter, right_container]
             .height(Length::Fill)
             .into()
     }

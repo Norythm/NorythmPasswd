@@ -86,7 +86,6 @@ pub enum Key {
     CategoryLabel,
     ManageCategories,
     NewCategoryPlaceholder,
-    RenameCategory,
     AddCategory,
     PasswordGenerator,
     LengthLabel,
@@ -109,7 +108,6 @@ pub enum Key {
     MarkUsed,
     NoBackupCodes,
     ImportTxt,
-    ImportCsv,
     Import,
     Clear,
     DetectedApp,
@@ -209,7 +207,6 @@ pub enum Key {
     ColorSurface,
     ColorText,
     GlassOpacity,
-    BackdropBlur,
     SearchCountryPlaceholder,
     ResetColors,
     AutoLock,
@@ -291,7 +288,8 @@ pub enum Key {
     AutoHarmonize,
     SaturationLabel,
     BrightnessLabel,
-    GlassModeLabel,
+    WindowGlassAndBlur,
+    GlassStatusNote,
     UiDensityLabel,
     DensityCompact,
     DensityNormal,
@@ -305,6 +303,23 @@ pub enum Key {
     ShortcutDescNew,
     ShortcutDescLock,
     ShortcutDescEsc,
+    // First-class categories, Import drawer & Bulk actions
+    FavoritesFilter,
+    ImportCsvTitle,
+    ImportCsvDesc,
+    ImportTxtTitle,
+    ImportTxtDesc,
+    BulkQuickAddTitle,
+    BulkQuickAddDesc,
+    BulkQuickAddPlaceholder,
+    AddAccountsBtn,
+    SelectMode,
+    SelectAll,
+    SelectedCount,
+    MoveToCategory,
+    StarSelected,
+    UnstarSelected,
+    DeleteSelected,
 }
 
 impl Key {
@@ -358,7 +373,6 @@ impl Key {
         Key::CategoryLabel,
         Key::ManageCategories,
         Key::NewCategoryPlaceholder,
-        Key::RenameCategory,
         Key::AddCategory,
         Key::PasswordGenerator,
         Key::LengthLabel,
@@ -381,7 +395,6 @@ impl Key {
         Key::MarkUsed,
         Key::NoBackupCodes,
         Key::ImportTxt,
-        Key::ImportCsv,
         Key::Import,
         Key::Clear,
         Key::DetectedApp,
@@ -474,7 +487,6 @@ impl Key {
         Key::ColorSurface,
         Key::ColorText,
         Key::GlassOpacity,
-        Key::BackdropBlur,
         Key::SearchCountryPlaceholder,
         Key::ResetColors,
         Key::AutoLock,
@@ -551,7 +563,8 @@ impl Key {
         Key::AutoHarmonize,
         Key::SaturationLabel,
         Key::BrightnessLabel,
-        Key::GlassModeLabel,
+        Key::WindowGlassAndBlur,
+        Key::GlassStatusNote,
         Key::UiDensityLabel,
         Key::DensityCompact,
         Key::DensityNormal,
@@ -565,6 +578,22 @@ impl Key {
         Key::ShortcutDescNew,
         Key::ShortcutDescLock,
         Key::ShortcutDescEsc,
+        Key::FavoritesFilter,
+        Key::ImportCsvTitle,
+        Key::ImportCsvDesc,
+        Key::ImportTxtTitle,
+        Key::ImportTxtDesc,
+        Key::BulkQuickAddTitle,
+        Key::BulkQuickAddDesc,
+        Key::BulkQuickAddPlaceholder,
+        Key::AddAccountsBtn,
+        Key::SelectMode,
+        Key::SelectAll,
+        Key::SelectedCount,
+        Key::MoveToCategory,
+        Key::StarSelected,
+        Key::UnstarSelected,
+        Key::DeleteSelected,
     ];
 }
 
@@ -673,8 +702,6 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::ManageCategories) => "إدارة التصنيفات",
         (Lang::En, Key::NewCategoryPlaceholder) => "New category...",
         (Lang::Ar, Key::NewCategoryPlaceholder) => "تصنيف جديد...",
-        (Lang::En, Key::RenameCategory) => "Rename",
-        (Lang::Ar, Key::RenameCategory) => "إعادة تسمية",
         (Lang::En, Key::AddCategory) => "Add",
         (Lang::Ar, Key::AddCategory) => "إضافة",
         (Lang::En, Key::PasswordGenerator) => "Generator",
@@ -719,8 +746,6 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::NoBackupCodes) => "لا توجد رموز استرداد",
         (Lang::En, Key::ImportTxt) => "Import .txt",
         (Lang::Ar, Key::ImportTxt) => "استيراد .txt",
-        (Lang::En, Key::ImportCsv) => "Import CSV",
-        (Lang::Ar, Key::ImportCsv) => "استيراد CSV",
         (Lang::En, Key::Import) => "Import",
         (Lang::Ar, Key::Import) => "استيراد",
         (Lang::En, Key::Clear) => "Clear",
@@ -914,10 +939,8 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::ColorSurface) => "السطح",
         (Lang::En, Key::ColorText) => "Text",
         (Lang::Ar, Key::ColorText) => "النص",
-        (Lang::En, Key::GlassOpacity) => "Glass Opacity",
-        (Lang::Ar, Key::GlassOpacity) => "شفافية الزجاج",
-        (Lang::En, Key::BackdropBlur) => "Backdrop Blur (OS native)",
-        (Lang::Ar, Key::BackdropBlur) => "ضبابية الخلفية (النظام)",
+        (Lang::En, Key::GlassOpacity) => "Opacity",
+        (Lang::Ar, Key::GlassOpacity) => "الشفافية",
         (Lang::En, Key::SearchCountryPlaceholder) => "Search country, ISO, or +code...",
         (Lang::Ar, Key::SearchCountryPlaceholder) => "ابحث بالدولة أو الرمز (+20)...",
         (Lang::En, Key::ResetColors) => "Reset",
@@ -1098,8 +1121,14 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::SaturationLabel) => "التشبع",
         (Lang::En, Key::BrightnessLabel) => "Brightness",
         (Lang::Ar, Key::BrightnessLabel) => "السطوع",
-        (Lang::En, Key::GlassModeLabel) => "Frosted Glass Mode (Translucent)",
-        (Lang::Ar, Key::GlassModeLabel) => "وضع الزجاج الشفاف (Frosted Glass)",
+        (Lang::En, Key::WindowGlassAndBlur) => "Window Glass & Blur",
+        (Lang::Ar, Key::WindowGlassAndBlur) => "زجاج النافذة والضبابية",
+        (Lang::En, Key::GlassStatusNote) => {
+            "Live translucency + OS blur (Hyprland/KWin/Picom or Windows 11 Acrylic)."
+        }
+        (Lang::Ar, Key::GlassStatusNote) => {
+            "شفافية فورية + ضبابية النظام (Hyprland/KWin/Picom أو Windows 11 Acrylic)."
+        }
         (Lang::En, Key::UiDensityLabel) => "UI Density & Scale",
         (Lang::Ar, Key::UiDensityLabel) => "حجم وكثافة الواجهة",
         (Lang::En, Key::DensityCompact) => "Compact",
@@ -1126,6 +1155,47 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::ShortcutDescLock) => "قفل الخزنة فوراً",
         (Lang::En, Key::ShortcutDescEsc) => "Close dialog, editor, or clear search",
         (Lang::Ar, Key::ShortcutDescEsc) => "إغلاق النافذة أو المحرر أو مسح البحث",
+
+        (Lang::En, Key::FavoritesFilter) => "Favorites",
+        (Lang::Ar, Key::FavoritesFilter) => "المفضلة",
+        (Lang::En, Key::ImportCsvTitle) => "Import Passwords (CSV)",
+        (Lang::Ar, Key::ImportCsvTitle) => "استيراد كلمات المرور (CSV)",
+        (Lang::En, Key::ImportCsvDesc) => "Chrome, Edge, Brave, Firefox, Bitwarden",
+        (Lang::Ar, Key::ImportCsvDesc) => "Chrome وEdge وBrave وFirefox وBitwarden",
+        (Lang::En, Key::ImportTxtTitle) => "Import 2FA Recovery Codes (.txt)",
+        (Lang::Ar, Key::ImportTxtTitle) => "استيراد رموز استرداد 2FA (.txt)",
+        (Lang::En, Key::ImportTxtDesc) => "Google, GitHub, Discord & plain-text backup codes",
+        (Lang::Ar, Key::ImportTxtDesc) => "رموز استرداد Google وGitHub وDiscord النصية",
+        (Lang::En, Key::BulkQuickAddTitle) => "Bulk Quick-Add Accounts",
+        (Lang::Ar, Key::BulkQuickAddTitle) => "إضافة عدة حسابات دفعة واحدة",
+        (Lang::En, Key::BulkQuickAddDesc) => {
+            "Paste lines: service, email, password or service | email | password"
+        }
+        (Lang::Ar, Key::BulkQuickAddDesc) => {
+            "ألصق الأسطر: الخدمة، البريد، كلمة المرور أو مفصولة بـ |"
+        }
+        (Lang::En, Key::BulkQuickAddPlaceholder) => {
+            "GitHub | you@mail.com | Str0ng!Pass\nStripe, ops@mail.com, Another#Pass"
+        }
+        (Lang::Ar, Key::BulkQuickAddPlaceholder) => {
+            "GitHub | you@mail.com | Str0ng!Pass\nStripe, ops@mail.com, Another#Pass"
+        }
+        (Lang::En, Key::AddAccountsBtn) => "Add Accounts",
+        (Lang::Ar, Key::AddAccountsBtn) => "إضافة الحسابات",
+        (Lang::En, Key::SelectMode) => "Select",
+        (Lang::Ar, Key::SelectMode) => "تحديد",
+        (Lang::En, Key::SelectAll) => "Select All",
+        (Lang::Ar, Key::SelectAll) => "تحديد الكل",
+        (Lang::En, Key::SelectedCount) => "selected",
+        (Lang::Ar, Key::SelectedCount) => "محدد",
+        (Lang::En, Key::MoveToCategory) => "Move to...",
+        (Lang::Ar, Key::MoveToCategory) => "نقل إلى...",
+        (Lang::En, Key::StarSelected) => "Star",
+        (Lang::Ar, Key::StarSelected) => "تمييز",
+        (Lang::En, Key::UnstarSelected) => "Unstar",
+        (Lang::Ar, Key::UnstarSelected) => "إلغاء التمييز",
+        (Lang::En, Key::DeleteSelected) => "Delete",
+        (Lang::Ar, Key::DeleteSelected) => "حذف",
     }
 }
 

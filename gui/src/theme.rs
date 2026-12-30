@@ -30,9 +30,21 @@ const FONT_CAIRO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Cairo-SemiBol
 const FONT_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
 const FONT_NOTO_AR_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
 
-/// True frosted-glass alpha bounds (`15%–95%`, default `45%`).
-pub const GLASS_OPACITY_MIN: f32 = 0.15;
+/// True frosted-glass alpha bounds (`20%–95%`, default `42%`).
+pub const GLASS_OPACITY_MIN: f32 = 0.20;
 pub const GLASS_OPACITY_MAX: f32 = 0.95;
+
+/// Curated palette swatches for first-class Categories.
+pub const CATEGORY_COLOR_SWATCHES: [&str; 8] = [
+    "#8B7CFF", // Violet
+    "#38BDF8", // Sky
+    "#34D399", // Emerald
+    "#FBBF24", // Amber
+    "#FB7185", // Rose
+    "#F97316", // Orange
+    "#2DD4BF", // Teal
+    "#94A3B8", // Slate
+];
 
 /// Unified 4/8/12/16/24px spacing rhythm across all screens.
 #[allow(dead_code)]
@@ -384,46 +396,53 @@ impl AppTheme {
         let alpha = glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
         t.is_glassy = true;
 
-        // Avoid double-stacking opaque layers: root canvas stays low-alpha so wallpaper bleeds
-        // through cleanly; rail & list pane stay airy; cards are subtly frosted with specular edges.
+        // Genuine frosted glass: root canvas carries real translucency so wallpaper & OS blur
+        // shine straight through; rail and list column use airy light tints (never opaque-on-opaque
+        // mud); cards float as luminous frosted panes with crisp 1px specular borders.
         if backdrop_blur {
             t.bg = with_alpha(t.bg, alpha);
-            t.rail = with_alpha(t.rail, (alpha * 0.72).clamp(0.12, 0.86));
-            t.list_bg = with_alpha(t.list_bg, (alpha * 0.48).clamp(0.08, 0.78));
-            t.surface = with_alpha(
+            t.rail = with_alpha(
                 if t.is_light {
-                    lighten(t.surface, 0.04)
+                    lighten(t.rail, 0.04)
                 } else {
-                    lighten(t.surface, 0.05)
+                    lighten(t.rail, 0.03)
                 },
-                (alpha + 0.14).clamp(0.26, 0.90),
+                (alpha * 0.56).clamp(0.10, 0.72),
             );
-            t.surface_elevated = with_alpha(
-                if t.is_light {
-                    t.surface_elevated
-                } else {
-                    lighten(t.surface_elevated, 0.06)
-                },
-                (alpha + 0.22).clamp(0.38, 0.95),
-            );
+            t.list_bg = with_alpha(t.list_bg, (alpha * 0.28).clamp(0.05, 0.54));
+            t.surface = if t.is_light {
+                with_alpha(rgb(255, 255, 255), (alpha * 0.65 + 0.24).clamp(0.42, 0.90))
+            } else {
+                with_alpha(
+                    lighten(t.surface, 0.09),
+                    (alpha * 0.64 + 0.12).clamp(0.22, 0.82),
+                )
+            };
+            t.surface_elevated = if t.is_light {
+                with_alpha(rgb(255, 255, 255), (alpha * 0.72 + 0.26).clamp(0.52, 0.94))
+            } else {
+                with_alpha(
+                    lighten(t.surface_elevated, 0.10),
+                    (alpha * 0.72 + 0.18).clamp(0.32, 0.92),
+                )
+            };
         } else {
-            // Self-contained frosted sheen when OS compositor blur is disabled
-            t.bg = with_alpha(t.bg, (alpha + 0.42).clamp(0.76, 0.98));
-            t.rail = with_alpha(t.rail, (alpha + 0.44).clamp(0.80, 0.98));
-            t.list_bg = with_alpha(t.list_bg, (alpha + 0.40).clamp(0.76, 0.96));
-            t.surface = with_alpha(lighten(t.surface, 0.04), (alpha + 0.46).clamp(0.84, 0.98));
+            t.bg = with_alpha(t.bg, (alpha + 0.36).clamp(0.72, 0.98));
+            t.rail = with_alpha(t.rail, (alpha + 0.38).clamp(0.76, 0.98));
+            t.list_bg = with_alpha(t.list_bg, (alpha + 0.32).clamp(0.70, 0.95));
+            t.surface = with_alpha(lighten(t.surface, 0.06), (alpha + 0.42).clamp(0.80, 0.97));
             t.surface_elevated =
-                with_alpha(lighten(t.surface_elevated, 0.05), (alpha + 0.50).clamp(0.90, 0.99));
+                with_alpha(lighten(t.surface_elevated, 0.08), (alpha + 0.48).clamp(0.88, 0.99));
         }
 
         if t.is_light {
-            t.surface_hover = rgba(15, 23, 42, 0.08);
-            t.hairline = rgba(255, 255, 255, 0.65);
-            t.border = rgba(15, 23, 42, 0.18);
+            t.surface_hover = rgba(15, 23, 42, 0.07);
+            t.hairline = rgba(255, 255, 255, 0.78);
+            t.border = rgba(15, 23, 42, 0.16);
         } else {
             t.surface_hover = rgba(255, 255, 255, 0.12);
-            t.hairline = rgba(255, 255, 255, 0.14);
-            t.border = rgba(255, 255, 255, 0.24);
+            t.hairline = rgba(255, 255, 255, 0.18);
+            t.border = rgba(255, 255, 255, 0.28);
         }
         t
     }
@@ -541,7 +560,7 @@ pub struct CustomColors {
 }
 
 fn default_glass_opacity() -> f32 {
-    0.45
+    0.42
 }
 
 fn default_backdrop_blur() -> bool {
@@ -1192,9 +1211,16 @@ pub fn empty_state_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> contai
 pub fn detail_row_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_light {
-            with_alpha(tokens.bg, if tokens.is_glassy { 0.45 } else { 0.72 })
+            with_alpha(
+                if tokens.is_glassy {
+                    Color::WHITE
+                } else {
+                    tokens.bg
+                },
+                if tokens.is_glassy { 0.42 } else { 0.72 },
+            )
         } else {
-            with_alpha(Color::WHITE, if tokens.is_glassy { 0.05 } else { 0.03 })
+            with_alpha(Color::WHITE, if tokens.is_glassy { 0.065 } else { 0.03 })
         })),
         border: Border {
             color: tokens.hairline,
@@ -1204,6 +1230,72 @@ pub fn detail_row_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::St
         text_color: Some(tokens.text),
         ..Default::default()
     }
+}
+
+/// Floating bottom bulk-action bar with elevated frosted depth and smooth spring alpha.
+pub fn floating_bulk_bar_style(
+    tokens: ThemeTokens,
+    progress: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    let a = progress.clamp(0.05, 1.0);
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            tokens.surface_elevated,
+            (tokens.surface_elevated.a.max(0.92) * a).clamp(0.1, 0.98),
+        ))),
+        border: Border {
+            color: with_alpha(tokens.accent, 0.55 * a),
+            width: 1.2,
+            radius: radius::XL.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(Color::BLACK, (if tokens.is_light { 0.16 } else { 0.45 }) * a),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 24.0,
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Clean filter chip pill button for Categories bar (`All`, `★ Favorites`, pinned & named).
+pub fn category_chip_btn(tokens: ThemeTokens, chip_color: Color, active: bool) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border, txt_c) = if active {
+            (
+                with_alpha(chip_color, if tokens.is_light { 0.18 } else { 0.22 }),
+                with_alpha(chip_color, 0.65),
+                if tokens.is_light {
+                    tokens.text
+                } else {
+                    chip_color
+                },
+            )
+        } else if hovered {
+            (tokens.surface_hover, tokens.border, tokens.text)
+        } else {
+            (
+                if tokens.is_glassy {
+                    with_alpha(Color::WHITE, if tokens.is_light { 0.35 } else { 0.06 })
+                } else {
+                    tokens.surface
+                },
+                tokens.hairline,
+                tokens.text_muted,
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: txt_c,
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..Default::default()
+        }
+    })
 }
 
 /// Crisp green-tinted feedback button while an item shows "Copied ✓".
@@ -1706,7 +1798,7 @@ mod tests {
     fn twelve_crafted_themes_glass_layering_and_font_library() {
         assert_eq!(AppTheme::ALL.len(), 12);
         let default_custom = CustomColors::default();
-        assert!((default_custom.glass_opacity - 0.45).abs() < 0.001);
+        assert!((default_custom.glass_opacity - 0.42).abs() < 0.001);
 
         for theme in AppTheme::ALL {
             assert!(!theme.display_name().is_empty());
@@ -1714,8 +1806,9 @@ mod tests {
             assert!((solid.bg.a - 1.0).abs() < 0.001);
             let resolved = theme.tokens(&default_custom);
             if theme.is_glassy() {
-                assert!(resolved.bg.a < 0.60);
-                assert!(resolved.surface.a > resolved.bg.a);
+                assert!(resolved.bg.a < 0.55);
+                assert!(resolved.list_bg.a < resolved.bg.a);
+                assert!(resolved.surface.a < 0.70);
             }
         }
 

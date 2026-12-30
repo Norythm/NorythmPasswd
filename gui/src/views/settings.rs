@@ -71,7 +71,6 @@ pub struct ColorStudioViewData {
     pub sat: f32,
     pub val: f32,
     pub sw_glass_mode: f32,
-    pub sw_backdrop_blur: f32,
     pub sw_auto_harmonize: f32,
     pub sw_auto_updates: f32,
 }
@@ -96,9 +95,59 @@ pub fn settings_view<'a>(
     strength_fill: f32,
     active_copied_id: Option<&'a str>,
     slide_offset: f32,
+    is_wide: bool,
     updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let bottom_row: Element<'a, Message> = if is_wide {
+        row![
+            column![security_card(
+                lang,
+                auto_lock_secs,
+                pw_current,
+                pw_new,
+                pw_confirm,
+                pw_vis,
+                pw_change_busy,
+                pw_change_error,
+                passgen,
+                strength_fill,
+                active_copied_id,
+                tokens,
+            )]
+            .width(Length::Fill),
+            column![
+                license_card(lang, license, active_copied_id, tokens),
+                updates_card(lang, updates, studio.sw_auto_updates, tokens),
+            ]
+            .spacing(16)
+            .width(Length::Fill),
+        ]
+        .spacing(16)
+        .into()
+    } else {
+        column![
+            security_card(
+                lang,
+                auto_lock_secs,
+                pw_current,
+                pw_new,
+                pw_confirm,
+                pw_vis,
+                pw_change_busy,
+                pw_change_error,
+                passgen,
+                strength_fill,
+                active_copied_id,
+                tokens,
+            ),
+            license_card(lang, license, active_copied_id, tokens),
+            updates_card(lang, updates, studio.sw_auto_updates, tokens),
+        ]
+        .spacing(16)
+        .into()
+    };
+
     let content = column![
         appearance_card(
             lang,
@@ -108,28 +157,14 @@ pub fn settings_view<'a>(
             ui_density,
             &studio,
             active_copied_id,
+            is_wide,
             tokens,
         ),
-        security_card(
-            lang,
-            auto_lock_secs,
-            pw_current,
-            pw_new,
-            pw_confirm,
-            pw_vis,
-            pw_change_busy,
-            pw_change_error,
-            passgen,
-            strength_fill,
-            active_copied_id,
-            tokens,
-        ),
-        license_card(lang, license, active_copied_id, tokens),
-        updates_card(lang, updates, studio.sw_auto_updates, tokens),
+        bottom_row,
     ]
     .spacing(16);
 
-    scrollable(animated_detail_sheet(content, 900.0, slide_offset))
+    scrollable(animated_detail_sheet(content, 1120.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -144,6 +179,7 @@ fn appearance_card<'a>(
     ui_density: UiDensity,
     studio: &ColorStudioViewData,
     active_copied_id: Option<&'a str>,
+    is_wide: bool,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let bold = active_ui_font_semibold();
@@ -198,9 +234,10 @@ fn appearance_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 2. 12 Crafted Themes Gallery (4 columns × 3 rows of visual mini-preview cards)
+    // 2. 12 Crafted Themes Gallery (3 columns on wide split / 4 columns stacked)
+    let theme_cols = if is_wide { 3 } else { 4 };
     let mut theme_grid = column![].spacing(8);
-    for chunk in AppTheme::ALL.chunks(4) {
+    for chunk in AppTheme::ALL.chunks(theme_cols) {
         let mut r = row![].spacing(8).width(Length::Fill);
         for &theme in chunk {
             let selected = theme == current_theme;
@@ -318,16 +355,16 @@ fn appearance_card<'a>(
     ]
     .spacing(10);
 
-    // Real Frosted Glass Mode controls (works on Frosted Glass OR any theme!)
+    // ONE unified Window Glass & Blur toggle + Opacity slider + 1-line status note
     let mut glass_col = column![animated_toggle(
-        tr(lang, Key::GlassModeLabel),
+        tr(lang, Key::WindowGlassAndBlur),
         glass_active,
         if current_theme.is_glassy() {
             1.0
         } else {
             studio.sw_glass_mode
         },
-        Message::ToggleGlassMode(!custom.glass_mode),
+        Message::ToggleGlassMode(!glass_active),
         lang,
         tokens,
     )]
@@ -359,14 +396,11 @@ fn appearance_card<'a>(
                 ]
                 .spacing(6),
             )
-            .push(animated_toggle(
-                tr(lang, Key::BackdropBlur),
-                custom.backdrop_blur,
-                studio.sw_backdrop_blur,
-                Message::ToggleBackdropBlur(!custom.backdrop_blur),
-                lang,
-                tokens,
-            ));
+            .push(
+                t(lang, Key::GlassStatusNote)
+                    .size(sz(11.0))
+                    .color(tokens.text_muted),
+            );
     }
 
     theme_section = theme_section.push(
@@ -585,23 +619,46 @@ fn appearance_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let top_controls: Element<'a, Message> = if is_wide {
+        row![
+            container(lang_row).width(Length::Fill),
+            Space::new().width(16),
+            container(density_row).width(Length::Fill),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        column![lang_row, hairline(tokens), density_row]
+            .spacing(12)
+            .into()
+    };
+
+    let studio_body: Element<'a, Message> = if is_wide {
+        row![
+            column![theme_section].spacing(14).width(Length::Fill),
+            column![color_studio].spacing(14).width(Length::Fill),
+        ]
+        .spacing(20)
+        .into()
+    } else {
+        column![theme_section, hairline(tokens), color_studio]
+            .spacing(14)
+            .into()
+    };
+
     let card = column![
         header,
         hairline(tokens),
-        lang_row,
+        top_controls,
         hairline(tokens),
-        density_row,
-        hairline(tokens),
-        theme_section,
-        hairline(tokens),
-        color_studio,
+        studio_body,
         hairline(tokens),
         font_section,
     ]
     .spacing(14);
 
     container(card)
-        .padding(Padding::from([18, 20]))
+        .padding(Padding::from([18, 22]))
         .width(Length::Fill)
         .style(glass_card_style(tokens))
         .into()

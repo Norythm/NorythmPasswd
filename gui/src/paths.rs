@@ -12,8 +12,15 @@ fn default_true() -> bool {
 }
 
 fn default_sidebar_width() -> f32 {
-    64.0
+    200.0
 }
+
+fn default_list_pane_width() -> f32 {
+    340.0
+}
+
+pub const LIST_PANE_MIN_W: f32 = 240.0;
+pub const LIST_PANE_MAX_W: f32 = 520.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -31,6 +38,8 @@ pub struct AppConfig {
     pub ui_density: UiDensity,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    #[serde(default = "default_list_pane_width")]
+    pub list_pane_width: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
 }
@@ -45,6 +54,7 @@ impl Default for AppConfig {
             font_pref: FontPreference::default(),
             ui_density: UiDensity::default(),
             sidebar_width: default_sidebar_width(),
+            list_pane_width: default_list_pane_width(),
             auto_check_updates: true,
         }
     }
@@ -110,6 +120,9 @@ pub fn save_app_config(cfg: &AppConfig) {
     }
     if let Ok(v) = serde_json::to_value(cfg.sidebar_width.clamp(58.0, 230.0)) {
         obj.insert("sidebar_width".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W)) {
+        obj.insert("list_pane_width".to_string(), v);
     }
     obj.insert(
         "auto_check_updates".to_string(),
@@ -309,5 +322,28 @@ mod tests {
                 ref_path.display()
             );
         }
+    }
+
+    #[test]
+    fn resizable_layout_widths_serialize_and_default_cleanly() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.sidebar_width, 200.0);
+        assert_eq!(cfg.list_pane_width, 340.0);
+
+        // Old config.json without list_pane_width still deserializes cleanly with default
+        let legacy: AppConfig =
+            serde_json::from_str(r#"{"sidebar_width": 160.0}"#).expect("legacy config");
+        assert_eq!(legacy.sidebar_width, 160.0);
+        assert_eq!(legacy.list_pane_width, 340.0);
+
+        let custom = AppConfig {
+            sidebar_width: 185.0,
+            list_pane_width: 410.0,
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&custom).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.sidebar_width, 185.0);
+        assert_eq!(parsed.list_pane_width, 410.0);
     }
 }
