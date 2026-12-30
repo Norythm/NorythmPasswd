@@ -9,6 +9,7 @@ use masterpasswd_core::passgen::{evaluate_strength, StrengthTier};
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
+use crate::brand_icons::{brand_svg, resolve_brand_icon, search_brand_icons, service_avatar};
 use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar_sized, sv_picker_sized};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{
@@ -17,13 +18,12 @@ use crate::icons::{
 use crate::paths::ViewMode;
 use crate::theme::{
     accent_bar_style, account_card_btn, active_mono_font, active_ui_font_semibold,
-    avatar_color_for_tokens, avatar_style, category_dot_border, category_ink_color,
-    contrasting_ink, detail_row_style, docked_inspector_style, flat_row_btn, ghost_btn,
-    ghost_danger_btn, glass_card_style, hero_avatar_style, input_style, menu_style,
-    parse_hex_color, pick_list_style, pill_btn, pill_btn_adaptive, popover_card_style,
-    primary_btn, progress_style, resize_handle_style, resolved_category_color_with_preview,
-    secondary_btn, subtle_tile_style, sz, text_editor_style, totp_countdown_color, with_alpha,
-    ThemeTokens, CATEGORY_COLOR_SWATCHES,
+    avatar_color_for_tokens, category_dot_border, category_ink_color, contrasting_ink,
+    detail_row_style, docked_inspector_style, flat_row_btn, ghost_btn, ghost_danger_btn,
+    glass_card_style, input_style, menu_style, parse_hex_color, pick_list_style, pill_btn,
+    pill_btn_adaptive, popover_card_style, primary_btn, progress_style, resize_handle_style,
+    resolved_category_color_with_preview, secondary_btn, subtle_tile_style, sz, text_editor_style,
+    totp_countdown_color, with_alpha, ThemeTokens, CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
     badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
@@ -1006,18 +1006,7 @@ fn account_grid_card<'a>(
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
     let card_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
     let card_ink = category_ink_color(card_accent, tokens);
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string());
-
-    let avatar = container(txt(initial).size(sz(15.0)).font(bold).color(card_ink))
-        .width(Length::Fixed(38.0))
-        .height(Length::Fixed(38.0))
-        .center_x(Length::Fixed(38.0))
-        .center_y(Length::Fixed(38.0))
-        .style(avatar_style(card_ink));
+    let avatar = service_avatar(name, entry.icon.as_deref(), 38.0, card_ink, false, tokens);
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -1164,18 +1153,7 @@ fn account_list_row<'a>(
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
     let row_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
     let row_ink = category_ink_color(row_accent, tokens);
-    let initial = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string());
-
-    let avatar = container(txt(initial).size(sz(13.5)).font(bold).color(row_ink))
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .center_x(Length::Fixed(34.0))
-        .center_y(Length::Fixed(34.0))
-        .style(avatar_style(row_ink));
+    let avatar = service_avatar(name, entry.icon.as_deref(), 34.0, row_ink, false, tokens);
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -1672,17 +1650,7 @@ fn detail_inspector<'a>(
         entry_accent_color(service, entry, payload, cat_preview, tokens),
         tokens,
     );
-    let initial = service
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string());
-    let avatar = container(txt(initial).size(sz(22.0)).font(bold).color(av_color))
-        .width(Length::Fixed(52.0))
-        .height(Length::Fixed(52.0))
-        .center_x(Length::Fixed(52.0))
-        .center_y(Length::Fixed(52.0))
-        .style(hero_avatar_style(av_color));
+    let avatar = service_avatar(service, entry.icon.as_deref(), 52.0, av_color, true, tokens);
 
     let is_confirming_login_delete = matches!(
         pending_confirm,
@@ -2378,17 +2346,42 @@ fn editor_inspector<'a>(
         },
         tokens,
     );
-    let initial = preview_name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string());
-    let avatar = container(txt(initial).size(18).font(bold).color(av_color))
-        .width(Length::Fixed(42.0))
-        .height(Length::Fixed(42.0))
-        .center_x(Length::Fixed(42.0))
-        .center_y(Length::Fixed(42.0))
-        .style(avatar_style(av_color));
+    let preview_avatar = service_avatar(
+        preview_name,
+        ed.icon.as_deref(),
+        44.0,
+        av_color,
+        false,
+        tokens,
+    );
+    let picker_open = ed.icon_picker_open;
+    let avatar = button(preview_avatar)
+        .on_press(Message::ToggleEditorIconPicker)
+        .padding(Padding::from([2, 2]))
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if picker_open {
+                    with_alpha(tokens.accent, 0.16)
+                } else if hovered {
+                    with_alpha(tokens.text, 0.06)
+                } else {
+                    Color::TRANSPARENT
+                })),
+                border: Border {
+                    color: if picker_open {
+                        tokens.accent
+                    } else if hovered {
+                        with_alpha(tokens.accent, 0.55)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if picker_open || hovered { 1.25 } else { 0.0 },
+                    radius: 13.0.into(),
+                },
+                ..Default::default()
+            }
+        });
 
     let uncat_label = tr(lang, Key::Uncategorized).to_string();
     let mut cat_options: Vec<String> = Vec::new();
@@ -2426,72 +2419,251 @@ fn editor_inspector<'a>(
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
-    let service_section = column![
-        row![
+    let mut service_section = column![row![
+        column![
             avatar,
-            column![
-                t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
-                input("GitHub", &ed.service, lang)
-                    .on_input(Message::EditorServiceChanged)
-                    .padding(Padding::from([8, 10]))
-                    .size(14)
-                    .style(input_style(tokens)),
-            ]
-            .spacing(4)
-            .width(Length::Fill),
-            button(icon(
-                if ed.starred {
-                    Icon::StarFilled
-                } else {
-                    Icon::Star
-                },
-                17.0,
-                if ed.starred {
-                    tokens.warning
+            t(lang, Key::PickIcon)
+                .size(9.5)
+                .color(if ed.icon_picker_open {
+                    tokens.accent
                 } else {
                     tokens.text_muted
-                },
-            ))
-            .on_press(Message::EditorStarredChanged(!ed.starred))
-            .padding(Padding::from([8, 8]))
-            .style(ghost_btn(tokens)),
+                }),
         ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        row![
-            icon(Icon::Tag, 13.0, tokens.text_muted),
-            t(lang, Key::CategoryLabel).size(11).color(tokens.text_muted),
+        .spacing(2)
+        .align_x(Alignment::Center),
+        column![
+            t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
+            input("GitHub", &ed.service, lang)
+                .on_input(Message::EditorServiceChanged)
+                .padding(Padding::from([8, 10]))
+                .size(14)
+                .style(input_style(tokens)),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        cat_picker,
-        row![
-            input(
-                tr(lang, Key::NewCategoryPlaceholder),
-                &ed.new_category_input,
-                lang
-            )
-            .on_input(Message::EditorNewCategoryChanged)
-            .on_submit(Message::EditorAddNewCategory)
-            .padding(Padding::from([7, 10]))
-            .style(input_style(tokens))
-            .width(Length::Fill),
+        .spacing(4)
+        .width(Length::Fill),
+        button(icon(
+            if ed.starred {
+                Icon::StarFilled
+            } else {
+                Icon::Star
+            },
+            17.0,
+            if ed.starred {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            },
+        ))
+        .on_press(Message::EditorStarredChanged(!ed.starred))
+        .padding(Padding::from([8, 8]))
+        .style(ghost_btn(tokens)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)]
+    .spacing(8);
+
+    if ed.icon_picker_open {
+        let is_auto = ed.icon.is_none();
+        let auto_match = resolve_brand_icon(preview_name, None);
+        let auto_label = if let Some(b) = auto_match {
+            format!("{} ({})", tr(lang, Key::AutoIcon), b.label)
+        } else {
+            tr(lang, Key::AutoIcon).to_string()
+        };
+
+        let picker_header = row![
+            t(lang, Key::PickIcon).size(12).font(bold),
+            space::horizontal(),
             button(
                 row![
-                    icon(Icon::Plus, 12.0, tokens.text),
-                    t(lang, Key::AddCategory).size(11),
+                    icon(
+                        if is_auto {
+                            Icon::Check
+                        } else {
+                            Icon::Sparkles
+                        },
+                        11.0,
+                        if is_auto {
+                            tokens.accent
+                        } else {
+                            tokens.text_muted
+                        },
+                    ),
+                    txt(auto_label).size(11),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),
             )
-            .on_press(Message::EditorAddNewCategory)
-            .padding(Padding::from([7, 10]))
-            .style(secondary_btn(tokens)),
+            .on_press(Message::EditorIconSelected(None))
+            .padding(Padding::from([4, 9]))
+            .style(if is_auto {
+                pill_btn_adaptive(tokens.accent, tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+            button(icon(Icon::Close, 13.0, tokens.text_muted))
+                .on_press(Message::ToggleEditorIconPicker)
+                .padding(Padding::from([4, 6]))
+                .style(ghost_btn(tokens)),
         ]
         .spacing(6)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(8);
+        .align_y(Alignment::Center);
+
+        let search_row = row![
+            icon(Icon::Search, 12.0, tokens.text_muted),
+            input(
+                tr(lang, Key::SearchIconsPlaceholder),
+                &ed.icon_picker_query,
+                lang
+            )
+            .on_input(Message::EditorIconQueryChanged)
+            .padding(Padding::from([6, 8]))
+            .size(12)
+            .style(input_style(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let matches = search_brand_icons(&ed.icon_picker_query);
+        let mut grid_col = column![].spacing(6);
+        if matches.is_empty() {
+            grid_col = grid_col.push(
+                container(t(lang, Key::NoIconsMatch).size(11.5).color(tokens.text_muted))
+                    .padding(Padding::from([10, 4])),
+            );
+        } else {
+            for chunk in matches.chunks(4) {
+                let mut r = row![].spacing(6);
+                for &brand in chunk {
+                    let selected_this = ed
+                        .icon
+                        .as_deref()
+                        .map(|id| id.eq_ignore_ascii_case(brand.id))
+                        .unwrap_or(false);
+                    let ink = category_ink_color(brand.brand_color(tokens.accent), tokens);
+                    let tile = button(
+                        column![
+                            container(brand_svg(brand, 18.0, ink))
+                                .width(Length::Fixed(30.0))
+                                .height(Length::Fixed(30.0))
+                                .center_x(Length::Fixed(30.0))
+                                .center_y(Length::Fixed(30.0))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(with_alpha(
+                                        ink,
+                                        if tokens.is_light { 0.14 } else { 0.20 },
+                                    ))),
+                                    border: Border {
+                                        color: with_alpha(ink, 0.36),
+                                        width: 1.0,
+                                        radius: 8.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                            txt(brand.label)
+                                .size(9.5)
+                                .color(if selected_this {
+                                    tokens.text
+                                } else {
+                                    tokens.text_muted
+                                }),
+                        ]
+                        .spacing(3)
+                        .align_x(Alignment::Center),
+                    )
+                    .on_press(Message::EditorIconSelected(Some(brand.id.to_string())))
+                    .width(Length::Fill)
+                    .padding(Padding::from([6, 4]))
+                    .style(move |_, status| {
+                        let hovered =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if selected_this {
+                                with_alpha(tokens.accent, 0.18)
+                            } else if hovered {
+                                with_alpha(tokens.text, 0.06)
+                            } else {
+                                with_alpha(tokens.surface, 0.55)
+                            })),
+                            border: Border {
+                                color: if selected_this {
+                                    tokens.accent
+                                } else if hovered {
+                                    with_alpha(tokens.accent, 0.55)
+                                } else {
+                                    tokens.border
+                                },
+                                width: if selected_this { 1.4 } else { 1.0 },
+                                radius: 9.0.into(),
+                            },
+                            text_color: tokens.text,
+                            ..Default::default()
+                        }
+                    });
+                    r = r.push(tile);
+                }
+                for _ in chunk.len()..4 {
+                    r = r.push(Space::new().width(Length::Fill));
+                }
+                grid_col = grid_col.push(r);
+            }
+        }
+
+        let picker_box = container(
+            column![
+                picker_header,
+                search_row,
+                scrollable(grid_col)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(196.0)),
+            ]
+            .spacing(8),
+        )
+        .padding(Padding::from([10, 12]))
+        .width(Length::Fill)
+        .style(popover_card_style(tokens));
+
+        service_section = service_section.push(picker_box);
+    }
+
+    service_section = service_section
+        .push(
+            row![
+                icon(Icon::Tag, 13.0, tokens.text_muted),
+                t(lang, Key::CategoryLabel).size(11).color(tokens.text_muted),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .push(cat_picker)
+        .push(
+            row![
+                input(
+                    tr(lang, Key::NewCategoryPlaceholder),
+                    &ed.new_category_input,
+                    lang
+                )
+                .on_input(Message::EditorNewCategoryChanged)
+                .on_submit(Message::EditorAddNewCategory)
+                .padding(Padding::from([7, 10]))
+                .style(input_style(tokens))
+                .width(Length::Fill),
+                button(
+                    row![
+                        icon(Icon::Plus, 12.0, tokens.text),
+                        t(lang, Key::AddCategory).size(11),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::EditorAddNewCategory)
+                .padding(Padding::from([7, 10]))
+                .style(secondary_btn(tokens)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
 
     // Credentials
     let mut email_col = column![
@@ -3076,17 +3248,7 @@ fn totp_tile<'a>(
         entry_accent_color(service, entry, payload, cat_preview, tokens),
         tokens,
     );
-    let initial = service
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_string());
-    let avatar = container(txt(initial).size(13).font(bold).color(av_color))
-        .width(Length::Fixed(34.0))
-        .height(Length::Fixed(34.0))
-        .center_x(Length::Fixed(34.0))
-        .center_y(Length::Fixed(34.0))
-        .style(avatar_style(av_color));
+    let avatar = service_avatar(service, entry.icon.as_deref(), 34.0, av_color, false, tokens);
 
     match totp::generate_totp_at(&entry.totp_secret, now_unix) {
         Ok(code) => {

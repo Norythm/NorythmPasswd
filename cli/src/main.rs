@@ -2042,6 +2042,7 @@ async fn main() {
                 totp_secret,
                 backup_codes: Vec::new(),
                 starred,
+                icon: None,
                 last_modified: now,
             };
 

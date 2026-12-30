@@ -2,6 +2,7 @@
 
 mod anim;
 mod backdrop;
+mod brand_icons;
 mod clipboard;
 mod color_picker;
 mod i18n;
@@ -373,6 +374,9 @@ pub struct EditorState {
     pub phone_country_query: String,
     pub notes_content: text_editor::Content,
     pub starred: bool,
+    pub icon: Option<String>,
+    pub icon_picker_open: bool,
+    pub icon_picker_query: String,
 }
 
 impl EditorState {
@@ -392,6 +396,9 @@ impl EditorState {
             phone_country_query: String::new(),
             notes_content: text_editor::Content::new(),
             starred: false,
+            icon: None,
+            icon_picker_open: false,
+            icon_picker_query: String::new(),
         }
     }
 
@@ -412,6 +419,9 @@ impl EditorState {
             phone_country_query: String::new(),
             notes_content: text_editor::Content::with_text(&entry.notes),
             starred: entry.starred,
+            icon: entry.icon.clone(),
+            icon_picker_open: false,
+            icon_picker_query: String::new(),
         }
     }
 
@@ -641,6 +651,9 @@ pub enum Message {
     EditorPhoneDigitsChanged(String),
     EditorNotesAction(text_editor::Action),
     EditorStarredChanged(bool),
+    ToggleEditorIconPicker,
+    EditorIconQueryChanged(String),
+    EditorIconSelected(Option<String>),
     TogglePassgenPanel { for_master: bool },
     PassgenLengthChanged(u32),
     PassgenUppercaseToggled(bool),
@@ -2077,6 +2090,11 @@ impl App {
                     return Task::none();
                 }
                 if let Some(ed) = self.editor.as_mut() {
+                    if ed.icon_picker_open {
+                        ed.icon_picker_open = false;
+                        ed.icon_picker_query.clear();
+                        return Task::none();
+                    }
                     if ed.phone_picker_open {
                         ed.phone_picker_open = false;
                         return Task::none();
@@ -3470,6 +3488,29 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ToggleEditorIconPicker => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.icon_picker_open = !ed.icon_picker_open;
+                    if !ed.icon_picker_open {
+                        ed.icon_picker_query.clear();
+                    }
+                }
+                Task::none()
+            }
+            Message::EditorIconQueryChanged(q) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.icon_picker_query = q;
+                }
+                Task::none()
+            }
+            Message::EditorIconSelected(icon_id) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.icon = icon_id.filter(|s| !s.trim().is_empty());
+                    ed.icon_picker_open = false;
+                    ed.icon_picker_query.clear();
+                }
+                Task::none()
+            }
 
             Message::TogglePassgenPanel { for_master } => {
                 if for_master {
@@ -3691,6 +3732,7 @@ impl App {
                 entry.phone = phone_combined;
                 entry.notes = notes_text;
                 entry.starred = ed.starred;
+                entry.icon = ed.icon.clone().filter(|s| !s.trim().is_empty());
                 entry.last_modified = audit::Utc::now().to_rfc3339();
 
                 next_payload.vault.insert(service_name.clone(), entry);
@@ -5574,6 +5616,7 @@ impl App {
             }
             NavTab::Audit => views::audit::audit_view(
                 self.audit_report.as_ref(),
+                self.vault_snapshot.as_ref(),
                 self.is_pro_enabled(ProFeature::HibpScanner),
                 self.hibp_running,
                 self.hibp_results.as_deref(),

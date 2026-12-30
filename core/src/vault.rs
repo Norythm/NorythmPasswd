@@ -36,6 +36,8 @@ pub struct VaultEntry {
     pub backup_codes: Vec<String>,
     #[serde(default)]
     pub starred: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(rename = "lastModified", default)]
     pub last_modified: String,
 }
@@ -2479,5 +2481,43 @@ mod tests {
             payload.all_categories(),
             vec!["2FA", "10Cloud", "Chess", "Alpha", "beta", "Item 2", "Item 10"]
         );
+    }
+
+    #[tokio::test]
+    async fn vault_entry_icon_roundtrips_and_legacy_json_defaults_to_none() {
+        let mut payload = VaultPayload::default();
+        let mut custom = VaultEntry::default();
+        custom.email = "player@example.com".to_string();
+        custom.password = "SuperSecret#99".to_string();
+        custom.icon = Some("chess".to_string());
+        payload.vault.insert("FullMeta".to_string(), custom);
+
+        let mut auto = VaultEntry::default();
+        auto.email = "dev@example.com".to_string();
+        payload.vault.insert("GitHub".to_string(), auto);
+
+        let dir = std::env::temp_dir().join(format!("mp_icon_rt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("vault.dat");
+
+        let salt = crypto::generate_salt();
+        let params = Argon2Params::default();
+        let key = crypto::derive_key_argon2id_with_params(b"MasterPass#2026!", &salt, params)
+            .expect("derive");
+        save_vault(&path, key.as_ref(), salt, params, &payload)
+            .await
+            .expect("save");
+        let loaded = load_vault(&path, key.as_ref()).await.expect("load");
+        assert_eq!(loaded.vault["FullMeta"].icon.as_deref(), Some("chess"));
+        assert_eq!(loaded.vault["GitHub"].icon, None);
+
+        // Legacy entry JSON without `icon` deserializes cleanly to None
+        let legacy: VaultEntry =
+            serde_json::from_str(r#"{"email":"old@example.com","password":"pw"}"#)
+                .expect("legacy entry");
+        assert_eq!(legacy.icon, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

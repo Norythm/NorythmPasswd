@@ -1,20 +1,37 @@
 use iced::widget::{button, column, container, progress_bar, row, scrollable, space, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::audit::{AuditReport, BreachedEntry};
+use masterpasswd_core::vault::VaultPayload;
 
+use crate::brand_icons::service_avatar;
 use crate::i18n::{t, tr, txt, txt_block, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    active_ui_font_semibold, banner_style, flat_row_btn, ghost_btn, glass_card_style, primary_btn,
-    progress_style, secondary_btn, subtle_tile_style, sz, ThemeTokens,
+    active_ui_font_semibold, avatar_color_for_tokens, banner_style, flat_row_btn, ghost_btn,
+    glass_card_style, primary_btn, progress_style, secondary_btn, subtle_tile_style, sz,
+    ThemeTokens,
 };
 use crate::views::logins::strength_tier_label;
 use crate::views::{badge, empty_state_card, full_width_sheet, hairline, pro_badge_btn};
 use crate::Message;
 
+fn audit_platform_avatar<'a>(
+    platform: &str,
+    payload: Option<&'a VaultPayload>,
+    size: f32,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let custom_icon = payload
+        .and_then(|p| p.vault.get(platform))
+        .and_then(|e| e.icon.as_deref());
+    let fallback = avatar_color_for_tokens(platform, tokens);
+    service_avatar(platform, custom_icon, size, fallback, false, tokens)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn audit_view<'a>(
     report: Option<&'a AuditReport>,
+    payload: Option<&'a VaultPayload>,
     hibp_enabled: bool,
     hibp_running: bool,
     hibp_results: Option<&'a [BreachedEntry]>,
@@ -183,6 +200,7 @@ pub fn audit_view<'a>(
             weak_col = weak_col.push(
                 button(
                     row![
+                        audit_platform_avatar(&w.platform, payload, 22.0, tokens),
                         txt_lang(&w.platform, lang).size(13),
                         space::horizontal(),
                         txt(format!(
@@ -194,7 +212,7 @@ pub fn audit_view<'a>(
                         .color(tokens.danger),
                         icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                     ]
-                    .spacing(6)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::OpenLoginFromAudit(w.platform.clone()))
@@ -219,10 +237,17 @@ pub fn audit_view<'a>(
             let mut group_row = row![].spacing(6).align_y(Alignment::Center);
             for platform in &group.platforms {
                 group_row = group_row.push(
-                    button(txt_lang(platform, lang).size(12).color(tokens.warning))
-                        .on_press(Message::OpenLoginFromAudit(platform.clone()))
-                        .padding(Padding::from([4, 9]))
-                        .style(ghost_btn(tokens)),
+                    button(
+                        row![
+                            audit_platform_avatar(platform, payload, 18.0, tokens),
+                            txt_lang(platform, lang).size(12).color(tokens.warning),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::OpenLoginFromAudit(platform.clone()))
+                    .padding(Padding::from([4, 9]))
+                    .style(ghost_btn(tokens)),
                 );
             }
             reused_col = reused_col.push(group_row);
@@ -243,6 +268,7 @@ pub fn audit_view<'a>(
             stale_col = stale_col.push(
                 button(
                     row![
+                        audit_platform_avatar(&s.platform, payload, 22.0, tokens),
                         txt_lang(&s.platform, lang).size(13),
                         space::horizontal(),
                         txt(format!("{}d", s.age_days))
@@ -250,7 +276,7 @@ pub fn audit_view<'a>(
                             .color(tokens.warning),
                         icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                     ]
-                    .spacing(6)
+                    .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::OpenLoginFromAudit(s.platform.clone()))
@@ -275,10 +301,17 @@ pub fn audit_view<'a>(
             let mut chip_row = row![].spacing(6).align_y(Alignment::Center);
             for platform in chunk {
                 chip_row = chip_row.push(
-                    button(txt_lang(platform, lang).size(12).color(tokens.text_muted))
-                        .on_press(Message::OpenLoginFromAudit(platform.clone()))
-                        .padding(Padding::from([4, 9]))
-                        .style(ghost_btn(tokens)),
+                    button(
+                        row![
+                            audit_platform_avatar(platform, payload, 18.0, tokens),
+                            txt_lang(platform, lang).size(12).color(tokens.text_muted),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::OpenLoginFromAudit(platform.clone()))
+                    .padding(Padding::from([4, 9]))
+                    .style(ghost_btn(tokens)),
                 );
             }
             totp_col = totp_col.push(chip_row);
@@ -358,6 +391,7 @@ pub fn audit_view<'a>(
                 hibp_col = hibp_col.push(
                     button(
                         row![
+                            audit_platform_avatar(&b.platform, payload, 22.0, tokens),
                             txt_lang(&b.platform, lang).size(13),
                             space::horizontal(),
                             txt(format!("{}x", b.breach_count))
@@ -365,7 +399,7 @@ pub fn audit_view<'a>(
                                 .color(tokens.danger),
                             icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                         ]
-                        .spacing(6)
+                        .spacing(8)
                         .align_y(Alignment::Center),
                     )
                     .on_press(Message::OpenLoginFromAudit(b.platform.clone()))

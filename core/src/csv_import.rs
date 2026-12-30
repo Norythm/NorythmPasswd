@@ -244,6 +244,7 @@ pub fn parse_logins_csv(content: &str) -> Result<Vec<(String, VaultEntry)>, Stri
             totp_secret,
             backup_codes: Vec::new(),
             starred,
+            icon: None,
             last_modified: now.clone(),
         };
         results.push((final_name, entry));

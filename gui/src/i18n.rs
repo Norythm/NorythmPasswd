@@ -335,6 +335,10 @@ pub enum Key {
     OtherAccounts,
     CustomColorBtn,
     AutoColorReset,
+    PickIcon,
+    AutoIcon,
+    SearchIconsPlaceholder,
+    NoIconsMatch,
 }
 
 impl Key {
@@ -623,6 +627,10 @@ impl Key {
         Key::OtherAccounts,
         Key::CustomColorBtn,
         Key::AutoColorReset,
+        Key::PickIcon,
+        Key::AutoIcon,
+        Key::SearchIconsPlaceholder,
+        Key::NoIconsMatch,
     ];
 }
 
@@ -1250,6 +1258,14 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::CustomColorBtn) => "لون مخصص",
         (Lang::En, Key::AutoColorReset) => "Auto Color",
         (Lang::Ar, Key::AutoColorReset) => "لون تلقائي",
+        (Lang::En, Key::PickIcon) => "Pick Icon",
+        (Lang::Ar, Key::PickIcon) => "اختيار أيقونة",
+        (Lang::En, Key::AutoIcon) => "Auto",
+        (Lang::Ar, Key::AutoIcon) => "تلقائي",
+        (Lang::En, Key::SearchIconsPlaceholder) => "Search icons...",
+        (Lang::Ar, Key::SearchIconsPlaceholder) => "ابحث عن أيقونة...",
+        (Lang::En, Key::NoIconsMatch) => "No matching icons",
+        (Lang::Ar, Key::NoIconsMatch) => "لا توجد أيقونات مطابقة",
     }
 }
 
