@@ -13,5 +13,5 @@ compatibility_date = "2025-01-01"
 [[d1_databases]]
 binding = "LICENSES_DB"
 database_name = "norythmpasswd-licenses"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "f017b026-9147-4b64-98ae-ed8308fe0d20"
 migrations_dir = "migrations"
