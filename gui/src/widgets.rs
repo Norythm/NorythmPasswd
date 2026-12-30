@@ -1,11 +1,21 @@
-//! Custom GPU-rendered animated widgets (sliding pill toggle switch + sliding sidebar bar).
+//! Custom GPU-rendered animated widgets (sliding pill toggle switch + sliding sidebar bar)
+//! and pixel-accurate single-line ellipsis text widget.
 
+use iced::advanced::layout;
+use iced::advanced::renderer;
+use iced::advanced::text::{self as adv_text, Paragraph as _};
+use iced::advanced::widget::{tree, Operation, Tree, Widget};
+use iced::advanced::Layout;
+use iced::alignment;
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{button, row};
-use iced::{mouse, Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme};
+use iced::{
+    mouse, Alignment, Color, Element, Font, Length, Padding, Pixels, Point, Rectangle, Renderer,
+    Size, Theme,
+};
 
 use crate::i18n::{txt, Lang};
-use crate::theme::{color_lerp, ghost_btn, sz, with_alpha, ThemeTokens};
+use crate::theme::{active_ui_font, color_lerp, ghost_btn, sz, with_alpha, ThemeTokens};
 
 /// Smoothly animated custom pill toggle switch replacing flat OS checkboxes.
 ///
@@ -173,5 +183,335 @@ impl<Message> canvas::Program<Message> for NavIndicatorProgram {
         );
         frame.fill(&pill, self.accent);
         vec![frame.into_geometry()]
+    }
+}
+
+/// Single-line text widget that measures its exact pixel budget at layout time and truncates
+/// overflowing text with trailing `...`, strictly clipped to its own layout bounds.
+pub fn ellipsis_text<Message>(content: impl AsRef<str>) -> EllipsisText<Message> {
+    EllipsisText {
+        content: content.as_ref().to_owned(),
+        size: None,
+        font: Some(active_ui_font()),
+        color: None,
+        width: Length::Fill,
+        align_x: adv_text::Alignment::Default,
+        _msg: std::marker::PhantomData,
+    }
+}
+
+pub struct EllipsisText<Message> {
+    content: String,
+    size: Option<Pixels>,
+    font: Option<Font>,
+    color: Option<Color>,
+    width: Length,
+    align_x: adv_text::Alignment,
+    _msg: std::marker::PhantomData<Message>,
+}
+
+impl<Message> EllipsisText<Message> {
+    pub fn size(mut self, size: impl Into<Pixels>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    pub fn font(mut self, font: Font) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn width(mut self, width: impl Into<Length>) -> Self {
+        self.width = width.into();
+        self
+    }
+}
+
+struct EllipsisState<P: adv_text::Paragraph> {
+    raw_content: String,
+    last_avail_w: f32,
+    last_size: Pixels,
+    last_font: Font,
+    last_align_x: adv_text::Alignment,
+    paragraph: adv_text::paragraph::Plain<P>,
+}
+
+impl<P: adv_text::Paragraph<Font = Font>> Default for EllipsisState<P> {
+    fn default() -> Self {
+        Self {
+            raw_content: String::new(),
+            last_avail_w: f32::NAN,
+            last_size: Pixels(0.0),
+            last_font: Font::DEFAULT,
+            last_align_x: adv_text::Alignment::Default,
+            paragraph: adv_text::paragraph::Plain::default(),
+        }
+    }
+}
+
+fn normalize_single_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_ws = false;
+    for ch in raw.trim().chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+/// Binary-searches the longest character prefix of `single_line` that fits with `"..."` appended.
+fn truncate_prefix_with_ellipsis(single_line: &str, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(single_line) {
+        return single_line.to_owned();
+    }
+
+    let char_ends: Vec<usize> = single_line
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .collect();
+
+    let mut lo = 1usize;
+    let mut hi = char_ends.len();
+    let mut best = 0usize;
+    let mut candidate = String::with_capacity(single_line.len() + 3);
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        candidate.clear();
+        candidate.push_str(single_line[..char_ends[mid - 1]].trim_end());
+        candidate.push_str("...");
+        if fits(&candidate) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if best == 0 {
+        if fits("...") {
+            "...".to_owned()
+        } else {
+            String::new()
+        }
+    } else {
+        let mut out = String::with_capacity(char_ends[best - 1] + 3);
+        out.push_str(single_line[..char_ends[best - 1]].trim_end());
+        out.push_str("...");
+        out
+    }
+}
+
+impl<Message, R> Widget<Message, Theme, R> for EllipsisText<Message>
+where
+    R: adv_text::Renderer<Font = Font>,
+{
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<EllipsisState<R::Paragraph>>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(EllipsisState::<R::Paragraph>::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size {
+            width: self.width,
+            height: Length::Shrink,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &R,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let state = tree.state.downcast_mut::<EllipsisState<R::Paragraph>>();
+        let avail_w = limits.max().width;
+        let size = self.size.unwrap_or_else(|| renderer.default_size());
+        let font = self.font.unwrap_or_else(|| renderer.default_font());
+
+        let width_same = (avail_w.is_finite()
+            && state.last_avail_w.is_finite()
+            && (avail_w - state.last_avail_w).abs() < 0.5)
+            || (!avail_w.is_finite() && !state.last_avail_w.is_finite() && !state.last_avail_w.is_nan());
+
+        let needs_rebuild = !width_same
+            || state.raw_content != self.content
+            || state.last_size != size
+            || state.last_font != font
+            || state.last_align_x != self.align_x;
+
+        if needs_rebuild {
+            let normalized = normalize_single_line(&self.content);
+            let measure_bounds = Size::new(100_000.0, 100_000.0);
+
+            let fitted = if !avail_w.is_finite() {
+                normalized
+            } else if avail_w <= 0.0 {
+                String::new()
+            } else {
+                truncate_prefix_with_ellipsis(&normalized, |candidate| {
+                    let p = R::Paragraph::with_text(adv_text::Text {
+                        content: candidate,
+                        bounds: measure_bounds,
+                        size,
+                        line_height: adv_text::LineHeight::default(),
+                        font,
+                        align_x: adv_text::Alignment::Default,
+                        align_y: alignment::Vertical::Top,
+                        shaping: adv_text::Shaping::Advanced,
+                        wrapping: adv_text::Wrapping::None,
+                    });
+                    p.min_width() <= avail_w
+                })
+            };
+
+            let final_bounds = Size::new(
+                if avail_w.is_finite() {
+                    avail_w.max(1.0)
+                } else {
+                    100_000.0
+                },
+                100_000.0,
+            );
+            let _ = state.paragraph.update(adv_text::Text {
+                content: fitted.as_str(),
+                bounds: final_bounds,
+                size,
+                line_height: adv_text::LineHeight::default(),
+                font,
+                align_x: self.align_x,
+                align_y: alignment::Vertical::Top,
+                shaping: adv_text::Shaping::Advanced,
+                wrapping: adv_text::Wrapping::None,
+            });
+
+            state.raw_content.clone_from(&self.content);
+            state.last_avail_w = avail_w;
+            state.last_size = size;
+            state.last_font = font;
+            state.last_align_x = self.align_x;
+        }
+
+        let min_bounds = state.paragraph.min_bounds();
+        let clamped_w = if avail_w.is_finite() {
+            min_bounds.width.min(avail_w)
+        } else {
+            min_bounds.width
+        };
+
+        layout::sized(limits, self.width, Length::Shrink, |_| {
+            Size::new(clamped_w, min_bounds.height)
+        })
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut R,
+        _theme: &Theme,
+        defaults: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+
+        let state = tree.state.downcast_ref::<EllipsisState<R::Paragraph>>();
+        let paragraph = state.paragraph.raw();
+        let anchor = bounds.anchor(
+            paragraph.min_bounds(),
+            paragraph.align_x(),
+            paragraph.align_y(),
+        );
+
+        renderer.fill_paragraph(
+            paragraph,
+            anchor,
+            self.color.unwrap_or(defaults.text_color),
+            clip,
+        );
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut Tree,
+        layout: Layout<'_>,
+        _renderer: &R,
+        operation: &mut dyn Operation,
+    ) {
+        operation.text(None, layout.bounds(), &self.content);
+    }
+}
+
+impl<'a, Message: 'a> From<EllipsisText<Message>> for Element<'a, Message, Theme, Renderer> {
+    fn from(widget: EllipsisText<Message>) -> Self {
+        Element::new(widget)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_collapses_newlines_and_trims() {
+        assert_eq!(normalize_single_line("  hello\n\r\nworld\t!  "), "hello world !");
+        assert_eq!(normalize_single_line("sample_id123"), "sample_id123");
+    }
+
+    #[test]
+    fn truncate_keeps_short_text_without_ellipsis() {
+        let res = truncate_prefix_with_ellipsis("short@mail.com", |s| s.chars().count() <= 20);
+        assert_eq!(res, "short@mail.com");
+    }
+
+    #[test]
+    fn truncate_adds_three_dots_on_overflow() {
+        let sample = "sample_entry_label_0123456789abcdefghijk";
+        let res = truncate_prefix_with_ellipsis(sample, |s| s.chars().count() <= 15);
+        assert_eq!(res, "sample_entry...");
+        assert!(res.ends_with("..."));
+        assert!(res.chars().count() <= 15);
+    }
+
+    #[test]
+    fn truncate_trims_trailing_space_before_dots() {
+        let res = truncate_prefix_with_ellipsis("hello world again", |s| s.chars().count() <= 9);
+        assert_eq!(res, "hello...");
+    }
+
+    #[test]
+    fn truncate_handles_utf8_and_tiny_budget() {
+        let ar = "حساب البريد الإلكتروني الشخصي";
+        let res = truncate_prefix_with_ellipsis(ar, |s| s.chars().count() <= 10);
+        assert!(res.ends_with("..."));
+        assert!(res.chars().count() <= 10);
+
+        assert_eq!(
+            truncate_prefix_with_ellipsis("abcdef", |s| s.chars().count() <= 3),
+            "..."
+        );
+        assert_eq!(
+            truncate_prefix_with_ellipsis("abcdef", |s| s.chars().count() <= 2),
+            ""
+        );
     }
 }

@@ -1,8 +1,5 @@
-use iced::widget::{container, svg};
-use iced::{Color, Element, Length, Padding};
-
-use crate::i18n::txt;
-use crate::theme::{avatar_color_for, pill_style};
+use iced::widget::svg;
+use iced::{Color, Element, Length};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -178,6 +175,7 @@ pub struct CountryDial {
     pub code: &'static str,
     pub dial: &'static str,
     pub label: &'static str,
+    pub flag_svg: &'static [u8],
 }
 
 impl std::fmt::Display for CountryDial {
@@ -187,214 +185,215 @@ impl std::fmt::Display for CountryDial {
 }
 
 macro_rules! c {
-    ($code:literal, $dial:literal, $label:literal) => {
+    ($code:literal, $iso:literal, $dial:literal, $label:literal) => {
         CountryDial {
             code: $code,
             dial: $dial,
             label: $label,
+            flag_svg: include_bytes!(concat!("../assets/flags/", $iso, ".svg")),
         }
     };
 }
 
 pub const COUNTRIES: &[CountryDial] = &[
-    c!("AF", "+93", "Afghanistan"),
-    c!("AL", "+355", "Albania"),
-    c!("DZ", "+213", "Algeria"),
-    c!("AD", "+376", "Andorra"),
-    c!("AO", "+244", "Angola"),
-    c!("AG", "+1268", "Antigua and Barbuda"),
-    c!("AR", "+54", "Argentina"),
-    c!("AM", "+374", "Armenia"),
-    c!("AU", "+61", "Australia"),
-    c!("AT", "+43", "Austria"),
-    c!("AZ", "+994", "Azerbaijan"),
-    c!("BS", "+1242", "Bahamas"),
-    c!("BH", "+973", "Bahrain"),
-    c!("BD", "+880", "Bangladesh"),
-    c!("BB", "+1246", "Barbados"),
-    c!("BY", "+375", "Belarus"),
-    c!("BE", "+32", "Belgium"),
-    c!("BZ", "+501", "Belize"),
-    c!("BJ", "+229", "Benin"),
-    c!("BT", "+975", "Bhutan"),
-    c!("BO", "+591", "Bolivia"),
-    c!("BA", "+387", "Bosnia and Herzegovina"),
-    c!("BW", "+267", "Botswana"),
-    c!("BR", "+55", "Brazil"),
-    c!("BN", "+673", "Brunei"),
-    c!("BG", "+359", "Bulgaria"),
-    c!("BF", "+226", "Burkina Faso"),
-    c!("BI", "+257", "Burundi"),
-    c!("CV", "+238", "Cabo Verde"),
-    c!("KH", "+855", "Cambodia"),
-    c!("CM", "+237", "Cameroon"),
-    c!("CA", "+1", "Canada"),
-    c!("CF", "+236", "Central African Republic"),
-    c!("TD", "+235", "Chad"),
-    c!("CL", "+56", "Chile"),
-    c!("CN", "+86", "China"),
-    c!("CO", "+57", "Colombia"),
-    c!("KM", "+269", "Comoros"),
-    c!("CG", "+242", "Congo"),
-    c!("CD", "+243", "Congo (DRC)"),
-    c!("CR", "+506", "Costa Rica"),
-    c!("CI", "+225", "Cote d'Ivoire"),
-    c!("HR", "+385", "Croatia"),
-    c!("CU", "+53", "Cuba"),
-    c!("CY", "+357", "Cyprus"),
-    c!("CZ", "+420", "Czechia"),
-    c!("DK", "+45", "Denmark"),
-    c!("DJ", "+253", "Djibouti"),
-    c!("DM", "+1767", "Dominica"),
-    c!("DO", "+1809", "Dominican Republic"),
-    c!("EC", "+593", "Ecuador"),
-    c!("EG", "+20", "Egypt"),
-    c!("SV", "+503", "El Salvador"),
-    c!("GQ", "+240", "Equatorial Guinea"),
-    c!("ER", "+291", "Eritrea"),
-    c!("EE", "+372", "Estonia"),
-    c!("SZ", "+268", "Eswatini"),
-    c!("ET", "+251", "Ethiopia"),
-    c!("FJ", "+679", "Fiji"),
-    c!("FI", "+358", "Finland"),
-    c!("FR", "+33", "France"),
-    c!("GA", "+241", "Gabon"),
-    c!("GM", "+220", "Gambia"),
-    c!("GE", "+995", "Georgia"),
-    c!("DE", "+49", "Germany"),
-    c!("GH", "+233", "Ghana"),
-    c!("GR", "+30", "Greece"),
-    c!("GD", "+1473", "Grenada"),
-    c!("GT", "+502", "Guatemala"),
-    c!("GN", "+224", "Guinea"),
-    c!("GW", "+245", "Guinea-Bissau"),
-    c!("GY", "+592", "Guyana"),
-    c!("HT", "+509", "Haiti"),
-    c!("HN", "+504", "Honduras"),
-    c!("HK", "+852", "Hong Kong"),
-    c!("HU", "+36", "Hungary"),
-    c!("IS", "+354", "Iceland"),
-    c!("IN", "+91", "India"),
-    c!("ID", "+62", "Indonesia"),
-    c!("IR", "+98", "Iran"),
-    c!("IQ", "+964", "Iraq"),
-    c!("IE", "+353", "Ireland"),
-    c!("IL", "+972", "Israel"),
-    c!("IT", "+39", "Italy"),
-    c!("JM", "+1876", "Jamaica"),
-    c!("JP", "+81", "Japan"),
-    c!("JO", "+962", "Jordan"),
-    c!("KZ", "+7", "Kazakhstan"),
-    c!("KE", "+254", "Kenya"),
-    c!("KI", "+686", "Kiribati"),
-    c!("KP", "+850", "North Korea"),
-    c!("KR", "+82", "South Korea"),
-    c!("KW", "+965", "Kuwait"),
-    c!("KG", "+996", "Kyrgyzstan"),
-    c!("LA", "+856", "Laos"),
-    c!("LV", "+371", "Latvia"),
-    c!("LB", "+961", "Lebanon"),
-    c!("LS", "+266", "Lesotho"),
-    c!("LR", "+231", "Liberia"),
-    c!("LY", "+218", "Libya"),
-    c!("LI", "+423", "Liechtenstein"),
-    c!("LT", "+370", "Lithuania"),
-    c!("LU", "+352", "Luxembourg"),
-    c!("MO", "+853", "Macau"),
-    c!("MG", "+261", "Madagascar"),
-    c!("MW", "+265", "Malawi"),
-    c!("MY", "+60", "Malaysia"),
-    c!("MV", "+960", "Maldives"),
-    c!("ML", "+223", "Mali"),
-    c!("MT", "+356", "Malta"),
-    c!("MH", "+692", "Marshall Islands"),
-    c!("MR", "+222", "Mauritania"),
-    c!("MU", "+230", "Mauritius"),
-    c!("MX", "+52", "Mexico"),
-    c!("FM", "+691", "Micronesia"),
-    c!("MD", "+373", "Moldova"),
-    c!("MC", "+377", "Monaco"),
-    c!("MN", "+976", "Mongolia"),
-    c!("ME", "+382", "Montenegro"),
-    c!("MA", "+212", "Morocco"),
-    c!("MZ", "+258", "Mozambique"),
-    c!("MM", "+95", "Myanmar"),
-    c!("NA", "+264", "Namibia"),
-    c!("NR", "+674", "Nauru"),
-    c!("NP", "+977", "Nepal"),
-    c!("NL", "+31", "Netherlands"),
-    c!("NZ", "+64", "New Zealand"),
-    c!("NI", "+505", "Nicaragua"),
-    c!("NE", "+227", "Niger"),
-    c!("NG", "+234", "Nigeria"),
-    c!("MK", "+389", "North Macedonia"),
-    c!("NO", "+47", "Norway"),
-    c!("OM", "+968", "Oman"),
-    c!("PK", "+92", "Pakistan"),
-    c!("PW", "+680", "Palau"),
-    c!("PS", "+970", "Palestine"),
-    c!("PA", "+507", "Panama"),
-    c!("PG", "+675", "Papua New Guinea"),
-    c!("PY", "+595", "Paraguay"),
-    c!("PE", "+51", "Peru"),
-    c!("PH", "+63", "Philippines"),
-    c!("PL", "+48", "Poland"),
-    c!("PT", "+351", "Portugal"),
-    c!("QA", "+974", "Qatar"),
-    c!("RO", "+40", "Romania"),
-    c!("RU", "+7", "Russia"),
-    c!("RW", "+250", "Rwanda"),
-    c!("KN", "+1869", "Saint Kitts and Nevis"),
-    c!("LC", "+1758", "Saint Lucia"),
-    c!("VC", "+1784", "Saint Vincent"),
-    c!("WS", "+685", "Samoa"),
-    c!("SM", "+378", "San Marino"),
-    c!("ST", "+239", "Sao Tome and Principe"),
-    c!("SA", "+966", "Saudi Arabia"),
-    c!("SN", "+221", "Senegal"),
-    c!("RS", "+381", "Serbia"),
-    c!("SC", "+248", "Seychelles"),
-    c!("SL", "+232", "Sierra Leone"),
-    c!("SG", "+65", "Singapore"),
-    c!("SK", "+421", "Slovakia"),
-    c!("SI", "+386", "Slovenia"),
-    c!("SB", "+677", "Solomon Islands"),
-    c!("SO", "+252", "Somalia"),
-    c!("ZA", "+27", "South Africa"),
-    c!("SS", "+211", "South Sudan"),
-    c!("ES", "+34", "Spain"),
-    c!("LK", "+94", "Sri Lanka"),
-    c!("SD", "+249", "Sudan"),
-    c!("SR", "+597", "Suriname"),
-    c!("SE", "+46", "Sweden"),
-    c!("CH", "+41", "Switzerland"),
-    c!("SY", "+963", "Syria"),
-    c!("TW", "+886", "Taiwan"),
-    c!("TJ", "+992", "Tajikistan"),
-    c!("TZ", "+255", "Tanzania"),
-    c!("TH", "+66", "Thailand"),
-    c!("TL", "+670", "Timor-Leste"),
-    c!("TG", "+228", "Togo"),
-    c!("TO", "+676", "Tonga"),
-    c!("TT", "+1868", "Trinidad and Tobago"),
-    c!("TN", "+216", "Tunisia"),
-    c!("TR", "+90", "Turkey"),
-    c!("TM", "+993", "Turkmenistan"),
-    c!("TV", "+688", "Tuvalu"),
-    c!("UG", "+256", "Uganda"),
-    c!("UA", "+380", "Ukraine"),
-    c!("AE", "+971", "United Arab Emirates"),
-    c!("GB", "+44", "United Kingdom"),
-    c!("US", "+1", "United States"),
-    c!("UY", "+598", "Uruguay"),
-    c!("UZ", "+998", "Uzbekistan"),
-    c!("VU", "+678", "Vanuatu"),
-    c!("VA", "+379", "Vatican City"),
-    c!("VE", "+58", "Venezuela"),
-    c!("VN", "+84", "Vietnam"),
-    c!("YE", "+967", "Yemen"),
-    c!("ZM", "+260", "Zambia"),
-    c!("ZW", "+263", "Zimbabwe"),
+    c!("AF", "af", "+93", "Afghanistan"),
+    c!("AL", "al", "+355", "Albania"),
+    c!("DZ", "dz", "+213", "Algeria"),
+    c!("AD", "ad", "+376", "Andorra"),
+    c!("AO", "ao", "+244", "Angola"),
+    c!("AG", "ag", "+1268", "Antigua and Barbuda"),
+    c!("AR", "ar", "+54", "Argentina"),
+    c!("AM", "am", "+374", "Armenia"),
+    c!("AU", "au", "+61", "Australia"),
+    c!("AT", "at", "+43", "Austria"),
+    c!("AZ", "az", "+994", "Azerbaijan"),
+    c!("BS", "bs", "+1242", "Bahamas"),
+    c!("BH", "bh", "+973", "Bahrain"),
+    c!("BD", "bd", "+880", "Bangladesh"),
+    c!("BB", "bb", "+1246", "Barbados"),
+    c!("BY", "by", "+375", "Belarus"),
+    c!("BE", "be", "+32", "Belgium"),
+    c!("BZ", "bz", "+501", "Belize"),
+    c!("BJ", "bj", "+229", "Benin"),
+    c!("BT", "bt", "+975", "Bhutan"),
+    c!("BO", "bo", "+591", "Bolivia"),
+    c!("BA", "ba", "+387", "Bosnia and Herzegovina"),
+    c!("BW", "bw", "+267", "Botswana"),
+    c!("BR", "br", "+55", "Brazil"),
+    c!("BN", "bn", "+673", "Brunei"),
+    c!("BG", "bg", "+359", "Bulgaria"),
+    c!("BF", "bf", "+226", "Burkina Faso"),
+    c!("BI", "bi", "+257", "Burundi"),
+    c!("CV", "cv", "+238", "Cabo Verde"),
+    c!("KH", "kh", "+855", "Cambodia"),
+    c!("CM", "cm", "+237", "Cameroon"),
+    c!("CA", "ca", "+1", "Canada"),
+    c!("CF", "cf", "+236", "Central African Republic"),
+    c!("TD", "td", "+235", "Chad"),
+    c!("CL", "cl", "+56", "Chile"),
+    c!("CN", "cn", "+86", "China"),
+    c!("CO", "co", "+57", "Colombia"),
+    c!("KM", "km", "+269", "Comoros"),
+    c!("CG", "cg", "+242", "Congo"),
+    c!("CD", "cd", "+243", "Congo (DRC)"),
+    c!("CR", "cr", "+506", "Costa Rica"),
+    c!("CI", "ci", "+225", "Cote d'Ivoire"),
+    c!("HR", "hr", "+385", "Croatia"),
+    c!("CU", "cu", "+53", "Cuba"),
+    c!("CY", "cy", "+357", "Cyprus"),
+    c!("CZ", "cz", "+420", "Czechia"),
+    c!("DK", "dk", "+45", "Denmark"),
+    c!("DJ", "dj", "+253", "Djibouti"),
+    c!("DM", "dm", "+1767", "Dominica"),
+    c!("DO", "do", "+1809", "Dominican Republic"),
+    c!("EC", "ec", "+593", "Ecuador"),
+    c!("EG", "eg", "+20", "Egypt"),
+    c!("SV", "sv", "+503", "El Salvador"),
+    c!("GQ", "gq", "+240", "Equatorial Guinea"),
+    c!("ER", "er", "+291", "Eritrea"),
+    c!("EE", "ee", "+372", "Estonia"),
+    c!("SZ", "sz", "+268", "Eswatini"),
+    c!("ET", "et", "+251", "Ethiopia"),
+    c!("FJ", "fj", "+679", "Fiji"),
+    c!("FI", "fi", "+358", "Finland"),
+    c!("FR", "fr", "+33", "France"),
+    c!("GA", "ga", "+241", "Gabon"),
+    c!("GM", "gm", "+220", "Gambia"),
+    c!("GE", "ge", "+995", "Georgia"),
+    c!("DE", "de", "+49", "Germany"),
+    c!("GH", "gh", "+233", "Ghana"),
+    c!("GR", "gr", "+30", "Greece"),
+    c!("GD", "gd", "+1473", "Grenada"),
+    c!("GT", "gt", "+502", "Guatemala"),
+    c!("GN", "gn", "+224", "Guinea"),
+    c!("GW", "gw", "+245", "Guinea-Bissau"),
+    c!("GY", "gy", "+592", "Guyana"),
+    c!("HT", "ht", "+509", "Haiti"),
+    c!("HN", "hn", "+504", "Honduras"),
+    c!("HK", "hk", "+852", "Hong Kong"),
+    c!("HU", "hu", "+36", "Hungary"),
+    c!("IS", "is", "+354", "Iceland"),
+    c!("IN", "in", "+91", "India"),
+    c!("ID", "id", "+62", "Indonesia"),
+    c!("IR", "ir", "+98", "Iran"),
+    c!("IQ", "iq", "+964", "Iraq"),
+    c!("IE", "ie", "+353", "Ireland"),
+    c!("IL", "il", "+972", "Israel"),
+    c!("IT", "it", "+39", "Italy"),
+    c!("JM", "jm", "+1876", "Jamaica"),
+    c!("JP", "jp", "+81", "Japan"),
+    c!("JO", "jo", "+962", "Jordan"),
+    c!("KZ", "kz", "+7", "Kazakhstan"),
+    c!("KE", "ke", "+254", "Kenya"),
+    c!("KI", "ki", "+686", "Kiribati"),
+    c!("KP", "kp", "+850", "North Korea"),
+    c!("KR", "kr", "+82", "South Korea"),
+    c!("KW", "kw", "+965", "Kuwait"),
+    c!("KG", "kg", "+996", "Kyrgyzstan"),
+    c!("LA", "la", "+856", "Laos"),
+    c!("LV", "lv", "+371", "Latvia"),
+    c!("LB", "lb", "+961", "Lebanon"),
+    c!("LS", "ls", "+266", "Lesotho"),
+    c!("LR", "lr", "+231", "Liberia"),
+    c!("LY", "ly", "+218", "Libya"),
+    c!("LI", "li", "+423", "Liechtenstein"),
+    c!("LT", "lt", "+370", "Lithuania"),
+    c!("LU", "lu", "+352", "Luxembourg"),
+    c!("MO", "mo", "+853", "Macau"),
+    c!("MG", "mg", "+261", "Madagascar"),
+    c!("MW", "mw", "+265", "Malawi"),
+    c!("MY", "my", "+60", "Malaysia"),
+    c!("MV", "mv", "+960", "Maldives"),
+    c!("ML", "ml", "+223", "Mali"),
+    c!("MT", "mt", "+356", "Malta"),
+    c!("MH", "mh", "+692", "Marshall Islands"),
+    c!("MR", "mr", "+222", "Mauritania"),
+    c!("MU", "mu", "+230", "Mauritius"),
+    c!("MX", "mx", "+52", "Mexico"),
+    c!("FM", "fm", "+691", "Micronesia"),
+    c!("MD", "md", "+373", "Moldova"),
+    c!("MC", "mc", "+377", "Monaco"),
+    c!("MN", "mn", "+976", "Mongolia"),
+    c!("ME", "me", "+382", "Montenegro"),
+    c!("MA", "ma", "+212", "Morocco"),
+    c!("MZ", "mz", "+258", "Mozambique"),
+    c!("MM", "mm", "+95", "Myanmar"),
+    c!("NA", "na", "+264", "Namibia"),
+    c!("NR", "nr", "+674", "Nauru"),
+    c!("NP", "np", "+977", "Nepal"),
+    c!("NL", "nl", "+31", "Netherlands"),
+    c!("NZ", "nz", "+64", "New Zealand"),
+    c!("NI", "ni", "+505", "Nicaragua"),
+    c!("NE", "ne", "+227", "Niger"),
+    c!("NG", "ng", "+234", "Nigeria"),
+    c!("MK", "mk", "+389", "North Macedonia"),
+    c!("NO", "no", "+47", "Norway"),
+    c!("OM", "om", "+968", "Oman"),
+    c!("PK", "pk", "+92", "Pakistan"),
+    c!("PW", "pw", "+680", "Palau"),
+    c!("PS", "ps", "+970", "Palestine"),
+    c!("PA", "pa", "+507", "Panama"),
+    c!("PG", "pg", "+675", "Papua New Guinea"),
+    c!("PY", "py", "+595", "Paraguay"),
+    c!("PE", "pe", "+51", "Peru"),
+    c!("PH", "ph", "+63", "Philippines"),
+    c!("PL", "pl", "+48", "Poland"),
+    c!("PT", "pt", "+351", "Portugal"),
+    c!("QA", "qa", "+974", "Qatar"),
+    c!("RO", "ro", "+40", "Romania"),
+    c!("RU", "ru", "+7", "Russia"),
+    c!("RW", "rw", "+250", "Rwanda"),
+    c!("KN", "kn", "+1869", "Saint Kitts and Nevis"),
+    c!("LC", "lc", "+1758", "Saint Lucia"),
+    c!("VC", "vc", "+1784", "Saint Vincent"),
+    c!("WS", "ws", "+685", "Samoa"),
+    c!("SM", "sm", "+378", "San Marino"),
+    c!("ST", "st", "+239", "Sao Tome and Principe"),
+    c!("SA", "sa", "+966", "Saudi Arabia"),
+    c!("SN", "sn", "+221", "Senegal"),
+    c!("RS", "rs", "+381", "Serbia"),
+    c!("SC", "sc", "+248", "Seychelles"),
+    c!("SL", "sl", "+232", "Sierra Leone"),
+    c!("SG", "sg", "+65", "Singapore"),
+    c!("SK", "sk", "+421", "Slovakia"),
+    c!("SI", "si", "+386", "Slovenia"),
+    c!("SB", "sb", "+677", "Solomon Islands"),
+    c!("SO", "so", "+252", "Somalia"),
+    c!("ZA", "za", "+27", "South Africa"),
+    c!("SS", "ss", "+211", "South Sudan"),
+    c!("ES", "es", "+34", "Spain"),
+    c!("LK", "lk", "+94", "Sri Lanka"),
+    c!("SD", "sd", "+249", "Sudan"),
+    c!("SR", "sr", "+597", "Suriname"),
+    c!("SE", "se", "+46", "Sweden"),
+    c!("CH", "ch", "+41", "Switzerland"),
+    c!("SY", "sy", "+963", "Syria"),
+    c!("TW", "tw", "+886", "Taiwan"),
+    c!("TJ", "tj", "+992", "Tajikistan"),
+    c!("TZ", "tz", "+255", "Tanzania"),
+    c!("TH", "th", "+66", "Thailand"),
+    c!("TL", "tl", "+670", "Timor-Leste"),
+    c!("TG", "tg", "+228", "Togo"),
+    c!("TO", "to", "+676", "Tonga"),
+    c!("TT", "tt", "+1868", "Trinidad and Tobago"),
+    c!("TN", "tn", "+216", "Tunisia"),
+    c!("TR", "tr", "+90", "Turkey"),
+    c!("TM", "tm", "+993", "Turkmenistan"),
+    c!("TV", "tv", "+688", "Tuvalu"),
+    c!("UG", "ug", "+256", "Uganda"),
+    c!("UA", "ua", "+380", "Ukraine"),
+    c!("AE", "ae", "+971", "United Arab Emirates"),
+    c!("GB", "gb", "+44", "United Kingdom"),
+    c!("US", "us", "+1", "United States"),
+    c!("UY", "uy", "+598", "Uruguay"),
+    c!("UZ", "uz", "+998", "Uzbekistan"),
+    c!("VU", "vu", "+678", "Vanuatu"),
+    c!("VA", "va", "+379", "Vatican City"),
+    c!("VE", "ve", "+58", "Venezuela"),
+    c!("VN", "vn", "+84", "Vietnam"),
+    c!("YE", "ye", "+967", "Yemen"),
+    c!("ZM", "zm", "+260", "Zambia"),
+    c!("ZW", "zw", "+263", "Zimbabwe"),
 ];
 
 pub fn country_by_code(code: &str) -> &'static CountryDial {
@@ -535,98 +534,26 @@ pub fn combine_phone_dial(country_code: &str, digits: &str) -> String {
     }
 }
 
-// Custom full-color SVG flags for top/regional countries
-const FLAG_EG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#CE1126"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#111111"/><circle cx="10.5" cy="7.5" r="1.4" fill="#C09300"/></svg>"##;
-const FLAG_US: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FFFFFF"/><rect y="0" width="21" height="2.2" fill="#B22234"/><rect y="4.3" width="21" height="2.2" fill="#B22234"/><rect y="8.6" width="21" height="2.2" fill="#B22234"/><rect y="12.8" width="21" height="2.2" fill="#B22234"/><rect width="9" height="8.6" fill="#3C3B6E"/></svg>"##;
-const FLAG_GB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#012169"/><path d="M0 0 L21 15 M21 0 L0 15" stroke="#FFFFFF" stroke-width="2.6"/><path d="M0 0 L21 15 M21 0 L0 15" stroke="#C8102E" stroke-width="1.2"/><rect x="8.5" width="4" height="15" fill="#FFFFFF"/><rect y="5.5" width="21" height="4" fill="#FFFFFF"/><rect x="9.3" width="2.4" height="15" fill="#C8102E"/><rect y="6.3" width="21" height="2.4" fill="#C8102E"/></svg>"##;
-const FLAG_DE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#111111"/><rect y="5" width="21" height="5" fill="#DD0000"/><rect y="10" width="21" height="5" fill="#FFCE00"/></svg>"##;
-const FLAG_SA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#006C35"/><rect x="4" y="5.5" width="13" height="1.8" rx="0.9" fill="#FFFFFF"/><rect x="5" y="9.2" width="11" height="1.2" rx="0.6" fill="#FFFFFF"/></svg>"##;
-const FLAG_AE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect x="5.5" width="15.5" height="5" fill="#00732F"/><rect x="5.5" y="5" width="15.5" height="5" fill="#FFFFFF"/><rect x="5.5" y="10" width="15.5" height="5" fill="#111111"/><rect width="5.5" height="15" fill="#FF0000"/></svg>"##;
-const FLAG_MA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#C1272D"/><polygon points="10.5,4 12.6,10.5 7,6.6 14,6.6 8.4,10.5" fill="none" stroke="#006233" stroke-width="1.1"/></svg>"##;
-const FLAG_JO: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#111111"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#007A3D"/><polygon points="0,0 10,7.5 0,15" fill="#CE1126"/><circle cx="3.2" cy="7.5" r="1.1" fill="#FFFFFF"/></svg>"##;
-const FLAG_KW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#007A3D"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#CE1126"/><polygon points="0,0 6,5 6,10 0,15" fill="#111111"/></svg>"##;
-const FLAG_QA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#8D1B3D"/><polygon points="0,0 7,0 5.5,2.5 7,5 5.5,7.5 7,10 5.5,12.5 7,15 0,15" fill="#FFFFFF"/></svg>"##;
-const FLAG_LB: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="3.8" fill="#ED1C24"/><rect y="3.8" width="21" height="7.4" fill="#FFFFFF"/><rect y="11.2" width="21" height="3.8" fill="#ED1C24"/><polygon points="10.5,4.5 13.5,10.2 7.5,10.2" fill="#00A651"/></svg>"##;
-const FLAG_IQ: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#CE1126"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#111111"/><rect x="6.5" y="6.8" width="8" height="1.4" rx="0.6" fill="#007A3D"/></svg>"##;
-const FLAG_DZ: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="10.5" height="15" fill="#006233"/><rect x="10.5" width="10.5" height="15" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="3.4" fill="#D21034"/><circle cx="11.6" cy="7.5" r="2.7" fill="#FFFFFF"/><circle cx="12.2" cy="7.5" r="1.1" fill="#D21034"/></svg>"##;
-const FLAG_TN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#E70013"/><circle cx="10.5" cy="7.5" r="4" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="2.6" fill="#E70013"/><circle cx="11.4" cy="7.5" r="2" fill="#FFFFFF"/><circle cx="11.8" cy="7.5" r="0.9" fill="#E70013"/></svg>"##;
-const FLAG_PS: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#111111"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#007A3D"/><polygon points="0,0 9.5,7.5 0,15" fill="#CE1126"/></svg>"##;
-const FLAG_FR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="7" height="15" fill="#002395"/><rect x="7" width="7" height="15" fill="#FFFFFF"/><rect x="14" width="7" height="15" fill="#ED2939"/></svg>"##;
-const FLAG_TR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#E30A17"/><circle cx="9" cy="7.5" r="3.6" fill="#FFFFFF"/><circle cx="10.1" cy="7.5" r="2.8" fill="#E30A17"/><circle cx="13.5" cy="7.5" r="1.2" fill="#FFFFFF"/></svg>"##;
-const FLAG_CA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="5.5" height="15" fill="#FF0000"/><rect x="5.5" width="10" height="15" fill="#FFFFFF"/><rect x="15.5" width="5.5" height="15" fill="#FF0000"/><polygon points="10.5,4 12.2,7.5 10.5,11 8.8,7.5" fill="#FF0000"/></svg>"##;
-const FLAG_AU: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#00008B"/><rect width="9" height="7" fill="#012169"/><rect x="3.8" width="1.4" height="7" fill="#FFFFFF"/><rect y="2.8" width="9" height="1.4" fill="#FFFFFF"/><rect x="4.1" width="0.8" height="7" fill="#C8102E"/><rect y="3.1" width="9" height="0.8" fill="#C8102E"/><circle cx="15.5" cy="5" r="1.1" fill="#FFFFFF"/><circle cx="16.5" cy="10.5" r="1.3" fill="#FFFFFF"/><circle cx="13" cy="8.5" r="0.9" fill="#FFFFFF"/></svg>"##;
-const FLAG_NL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#AE1C28"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#21468B"/></svg>"##;
-const FLAG_ES: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="3.8" fill="#AA151B"/><rect y="3.8" width="21" height="7.4" fill="#F1BF00"/><rect y="11.2" width="21" height="3.8" fill="#AA151B"/></svg>"##;
-const FLAG_IT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="7" height="15" fill="#009246"/><rect x="7" width="7" height="15" fill="#FFFFFF"/><rect x="14" width="7" height="15" fill="#CE2B37"/></svg>"##;
-const FLAG_PL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="7.5" fill="#FFFFFF"/><rect y="7.5" width="21" height="7.5" fill="#DC143C"/></svg>"##;
-const FLAG_SE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#006AA7"/><rect x="6" width="3" height="15" fill="#FECC00"/><rect y="6" width="21" height="3" fill="#FECC00"/></svg>"##;
-const FLAG_CH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FF0000"/><rect x="9" y="3.5" width="3" height="8" fill="#FFFFFF"/><rect x="6.5" y="6" width="8" height="3" fill="#FFFFFF"/></svg>"##;
-const FLAG_UA: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="7.5" fill="#0057B7"/><rect y="7.5" width="21" height="7.5" fill="#FFD700"/></svg>"##;
-const FLAG_RU: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#FFFFFF"/><rect y="5" width="21" height="5" fill="#0039A6"/><rect y="10" width="21" height="5" fill="#D52B1E"/></svg>"##;
-const FLAG_IN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="5" fill="#FF9933"/><rect y="5" width="21" height="5" fill="#FFFFFF"/><rect y="10" width="21" height="5" fill="#138808"/><circle cx="10.5" cy="7.5" r="1.6" fill="none" stroke="#000080" stroke-width="0.9"/></svg>"##;
-const FLAG_JP: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="4" fill="#BC002D"/></svg>"##;
-const FLAG_KR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#FFFFFF"/><circle cx="10.5" cy="7.5" r="3.6" fill="#C60C30"/><path d="M6.9 7.5 A3.6 3.6 0 0 0 14.1 7.5 Z" fill="#003478"/></svg>"##;
-const FLAG_CN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#DE2910"/><circle cx="5" cy="4.5" r="2.1" fill="#FFDE00"/><circle cx="8.8" cy="2.6" r="0.6" fill="#FFDE00"/><circle cx="9.6" cy="4.4" r="0.6" fill="#FFDE00"/><circle cx="8.8" cy="6.4" r="0.6" fill="#FFDE00"/></svg>"##;
-const FLAG_BR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 15"><rect width="21" height="15" fill="#009B3A"/><polygon points="10.5,2 19,7.5 10.5,13 2,7.5" fill="#FFDF00"/><circle cx="10.5" cy="7.5" r="2.7" fill="#002776"/></svg>"##;
-
-fn custom_flag_bytes(code: &str) -> Option<&'static [u8]> {
-    match code {
-        "EG" => Some(FLAG_EG),
-        "US" => Some(FLAG_US),
-        "GB" => Some(FLAG_GB),
-        "DE" => Some(FLAG_DE),
-        "SA" => Some(FLAG_SA),
-        "AE" => Some(FLAG_AE),
-        "MA" => Some(FLAG_MA),
-        "JO" => Some(FLAG_JO),
-        "KW" => Some(FLAG_KW),
-        "QA" => Some(FLAG_QA),
-        "LB" => Some(FLAG_LB),
-        "IQ" => Some(FLAG_IQ),
-        "DZ" => Some(FLAG_DZ),
-        "TN" => Some(FLAG_TN),
-        "PS" => Some(FLAG_PS),
-        "FR" => Some(FLAG_FR),
-        "TR" => Some(FLAG_TR),
-        "CA" => Some(FLAG_CA),
-        "AU" => Some(FLAG_AU),
-        "NL" => Some(FLAG_NL),
-        "ES" => Some(FLAG_ES),
-        "IT" => Some(FLAG_IT),
-        "PL" => Some(FLAG_PL),
-        "SE" => Some(FLAG_SE),
-        "CH" => Some(FLAG_CH),
-        "UA" => Some(FLAG_UA),
-        "RU" => Some(FLAG_RU),
-        "IN" => Some(FLAG_IN),
-        "JP" => Some(FLAG_JP),
-        "KR" => Some(FLAG_KR),
-        "CN" => Some(FLAG_CN),
-        "BR" => Some(FLAG_BR),
-        _ => None,
-    }
+/// Return the embedded official 4x3 SVG flag bytes for any ISO-3166 country in `COUNTRIES`.
+pub fn flag_bytes(code: &str) -> Option<&'static [u8]> {
+    COUNTRIES
+        .iter()
+        .find(|c| c.code.eq_ignore_ascii_case(code))
+        .map(|c| c.flag_svg)
 }
 
-/// Render a full-color inline SVG flag for top/regional countries, or a crisp geometric ISO badge
-/// fallback for all remaining world countries (zero Unicode emojis).
+/// Render the official full-color 4x3 SVG flag for any country in `COUNTRIES` (zero letter-circle
+/// fallbacks, zero network calls).
 pub fn flag_icon<'a, Message: 'a>(country_code: &str, width: f32) -> Element<'a, Message> {
-    let height = (width * 15.0 / 21.0).round();
-    if let Some(bytes) = custom_flag_bytes(country_code) {
+    let height = (width * 3.0 / 4.0).round();
+    if let Some(bytes) = flag_bytes(country_code) {
         svg(svg::Handle::from_memory(bytes))
             .width(Length::Fixed(width))
             .height(Length::Fixed(height))
             .style(|_theme, _status| svg::Style { color: None })
             .into()
     } else {
-        let color = avatar_color_for(country_code);
-        container(txt(country_code.to_string()).size(9).color(color))
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .center_x(Length::Fixed(width))
-            .center_y(Length::Fixed(height))
-            .padding(Padding::from([0, 2]))
-            .style(pill_style(color))
-            .into()
+        icon(Icon::Globe, height, Color::from_rgb(0.6, 0.65, 0.72))
     }
 }
 
@@ -669,5 +596,19 @@ mod tests {
         assert!(legacy_cc.is_none());
         assert_eq!(legacy_digits, "01012345678");
         assert_eq!(combine_phone_dial("", &legacy_digits), "01012345678");
+
+        // Every single country must have a valid embedded 4x3 SVG flag (e.g. GH, GR, GD, EG, US)
+        for country in COUNTRIES {
+            let bytes = flag_bytes(country.code).expect("every country must have an SVG flag");
+            let svg_str = std::str::from_utf8(bytes).expect("valid utf8 flag svg");
+            assert!(
+                svg_str.starts_with("<svg") && svg_str.ends_with("</svg>"),
+                "malformed flag svg for {}",
+                country.code
+            );
+        }
+        assert!(flag_bytes("GH").is_some());
+        assert!(flag_bytes("GR").is_some());
+        assert!(flag_bytes("GD").is_some());
     }
 }

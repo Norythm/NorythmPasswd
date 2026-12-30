@@ -19,6 +19,7 @@ use crate::views::logins::grid_columns_for_width;
 use crate::views::{
     badge, copy_btn_ghost, empty_state_card, full_width_sheet, hairline, pro_badge_btn,
 };
+use crate::widgets::ellipsis_text;
 use crate::{Message, PendingConfirm, WalletEditorState};
 
 const WALLET_TYPES: [(&str, Key); 3] = [
@@ -311,7 +312,7 @@ fn wallet_grid_card<'a>(
         row![
             avatar,
             column![
-                txt_lang(&w.name, lang).size(sz(14.0)).font(bold),
+                ellipsis_text(&w.name).size(sz(14.0)).font(bold),
                 txt(format!("{} {}", w.fields.len(), tr(lang, Key::FieldsCount)))
                     .size(sz(11.5))
                     .color(tokens.text_muted),
@@ -370,7 +371,7 @@ fn wallet_list_row<'a>(
         strip,
         avatar,
         column![
-            txt_lang(&w.name, lang).size(sz(13.5)).font(bold),
+            ellipsis_text(&w.name).size(sz(13.5)).font(bold),
             txt(format!("{} {}", w.fields.len(), tr(lang, Key::FieldsCount)))
                 .size(sz(11.5))
                 .color(tokens.text_muted),

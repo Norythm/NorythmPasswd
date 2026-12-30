@@ -27,9 +27,10 @@ use crate::theme::{
 };
 use crate::views::{
     badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
-    format_timestamp_pretty, format_totp_code, full_width_sheet, hairline, kbd_hint, totp_badge,
+    format_timestamp_pretty, format_totp_code, full_width_sheet, hairline, kbd_hint,
     totp_subsec_remaining,
 };
+use crate::widgets::ellipsis_text;
 use crate::{
     EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
     SectionFilter, TotpSubTab,
@@ -393,7 +394,9 @@ pub fn logins_view<'a>(
         ));
     } else if *selected_section == SectionFilter::All {
         let (favorites, others) = split_favorite_entries(entries);
+        let mut has_prior_section = false;
         if !favorites.is_empty() {
+            has_prior_section = true;
             let fav_header = button(
                 row![
                     icon(Icon::StarFilled, 14.0, tokens.warning),
@@ -437,23 +440,99 @@ pub fn logins_view<'a>(
                     tokens,
                 ));
             }
+        }
 
-            if !others.is_empty() {
-                browse_col = browse_col
-                    .push(hairline(tokens))
-                    .push(
+        // Group remaining accounts cleanly under their category section headers
+        // (matching Sidebar order: pinned categories first, then alphabetical, then Uncategorized).
+        if !others.is_empty() {
+            let mut groups: Vec<(Option<String>, Vec<_>)> = Vec::new();
+            for cat in payload.all_categories() {
+                let group: Vec<(&String, &VaultEntry)> = others
+                    .iter()
+                    .copied()
+                    .filter(|(_, e)| e.section.trim().eq_ignore_ascii_case(&cat))
+                    .collect();
+                if !group.is_empty() {
+                    groups.push((Some(cat), group));
+                }
+            }
+            let uncat_group: Vec<(&String, &VaultEntry)> = others
+                .iter()
+                .copied()
+                .filter(|(_, e)| e.section.trim().is_empty())
+                .collect();
+            if !uncat_group.is_empty() {
+                groups.push((None, uncat_group));
+            }
+
+            for (cat_opt, group) in groups {
+                if has_prior_section {
+                    browse_col = browse_col.push(hairline(tokens));
+                }
+                has_prior_section = true;
+
+                let section_header: Element<'a, Message> = match cat_opt {
+                    Some(cat) => {
+                        let cat_color = resolved_category_color_with_preview(
+                            &cat,
+                            payload.category_color(&cat),
+                            cat_preview,
+                            tokens.accent,
+                        );
+                        let cat_ink = category_ink_color(cat_color, tokens);
+                        let dot_border = category_dot_border(cat_color, tokens);
+                        let dot = container(Space::new())
+                            .width(Length::Fixed(8.0))
+                            .height(Length::Fixed(8.0))
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(cat_color)),
+                                border: Border {
+                                    color: dot_border,
+                                    width: 1.0,
+                                    radius: 999.0.into(),
+                                },
+                                ..Default::default()
+                            });
+                        let mut hdr = row![
+                            dot,
+                            txt_lang(cat.clone(), lang)
+                                .size(sz(13.0))
+                                .font(bold)
+                                .color(tokens.text),
+                            badge(group.len().to_string(), cat_ink),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center);
+                        if payload.is_category_pinned(&cat) {
+                            hdr = hdr.push(icon(Icon::StarFilled, 11.0, tokens.warning));
+                        }
+                        button(hdr)
+                            .on_press(Message::SelectSection(SectionFilter::Named(cat)))
+                            .padding(Padding::from([4, 6]))
+                            .style(ghost_btn(tokens))
+                            .into()
+                    }
+                    None => button(
                         row![
-                            t(lang, Key::OtherAccounts)
+                            icon(Icon::Folder, 13.5, tokens.text_muted),
+                            t(lang, Key::Uncategorized)
                                 .size(sz(13.0))
                                 .font(bold)
                                 .color(tokens.text_muted),
-                            badge(others.len().to_string(), tokens.text_muted),
+                            badge(group.len().to_string(), tokens.text_muted),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .push(render_entries_collection(
-                        &others,
+                    .on_press(Message::SelectSection(SectionFilter::Uncategorized))
+                    .padding(Padding::from([4, 6]))
+                    .style(ghost_btn(tokens))
+                    .into(),
+                };
+
+                browse_col = browse_col.push(section_header).push(
+                    render_entries_collection(
+                        &group,
                         view_mode,
                         browse_avail_w,
                         payload,
@@ -464,22 +543,9 @@ pub fn logins_view<'a>(
                         active_copied_id,
                         lang,
                         tokens,
-                    ));
+                    ),
+                );
             }
-        } else {
-            browse_col = browse_col.push(render_entries_collection(
-                &others,
-                view_mode,
-                browse_avail_w,
-                payload,
-                selected_service,
-                editor.is_some(),
-                &bulk,
-                cat_preview,
-                active_copied_id,
-                lang,
-                tokens,
-            ));
         }
     } else {
         browse_col = browse_col.push(render_entries_collection(
@@ -1016,9 +1082,40 @@ fn account_grid_card<'a>(
         "—"
     };
 
-    let mut header_row = row![].spacing(10).align_y(Alignment::Center);
+    let copy_key = format!("card:{name}");
+    let star_btn = button(icon(
+        if entry.starred {
+            Icon::StarFilled
+        } else {
+            Icon::Star
+        },
+        14.0,
+        if entry.starred {
+            tokens.warning
+        } else {
+            tokens.text_muted
+        },
+    ))
+    .on_press(Message::ToggleEntryStarred(name.clone()))
+    .padding(Padding::from([6, 6]))
+    .style(ghost_btn(tokens));
+
+    let quick_copy_btn = copy_btn_ghost(
+        &copy_key,
+        active_copied_id,
+        false,
+        Message::CopySecret {
+            label: format!("{name} {}", tr(lang, Key::Password)),
+            value: entry.password.clone(),
+            copy_id: Some(copy_key.clone()),
+        },
+        lang,
+        tokens,
+    );
+
+    let mut card_row = row![].spacing(10).align_y(Alignment::Center);
     if bulk.active {
-        header_row = header_row.push(icon(
+        card_row = card_row.push(icon(
             if is_checked {
                 Icon::CheckSquare
             } else {
@@ -1032,12 +1129,12 @@ fn account_grid_card<'a>(
             },
         ));
     }
-    header_row = header_row
+    card_row = card_row
         .push(avatar)
         .push(
             column![
-                txt_lang(name.as_str(), lang).size(sz(14.0)).font(bold),
-                txt_lang(subtitle, lang)
+                ellipsis_text(name.as_str()).size(sz(14.0)).font(bold),
+                ellipsis_text(subtitle)
                     .size(sz(11.5))
                     .color(tokens.text_muted),
             ]
@@ -1045,63 +1142,10 @@ fn account_grid_card<'a>(
             .width(Length::Fill),
         )
         .push(
-            button(icon(
-                if entry.starred {
-                    Icon::StarFilled
-                } else {
-                    Icon::Star
-                },
-                14.0,
-                if entry.starred {
-                    tokens.warning
-                } else {
-                    tokens.text_muted
-                },
-            ))
-            .on_press(Message::ToggleEntryStarred(name.clone()))
-            .padding(Padding::from([5, 5]))
-            .style(ghost_btn(tokens)),
+            row![star_btn, quick_copy_btn]
+                .spacing(2)
+                .align_y(Alignment::Center),
         );
-
-    let sec = entry.section.trim();
-    let has_totp = !entry.totp_secret.trim().is_empty();
-    let mut footer_row = row![].spacing(6).align_y(Alignment::Center);
-    if !sec.is_empty() {
-        let cat_c = resolved_category_color_with_preview(
-            sec,
-            payload.category_color(sec),
-            cat_preview,
-            tokens.accent,
-        );
-        let cat_pinned = payload.is_category_pinned(sec);
-        footer_row = footer_row.push(category_pill(sec.to_string(), cat_c, cat_pinned, tokens));
-    } else {
-        footer_row = footer_row.push(
-            txt(tr(lang, Key::Uncategorized))
-                .size(sz(10.5))
-                .color(tokens.text_muted),
-        );
-    }
-    if has_totp {
-        footer_row = footer_row.push(totp_badge(tokens));
-    }
-    footer_row = footer_row.push(space::horizontal());
-
-    let copy_key = format!("card:{name}");
-    footer_row = footer_row.push(copy_btn_ghost(
-        &copy_key,
-        active_copied_id,
-        false,
-        Message::CopySecret {
-            label: format!("{name} {}", tr(lang, Key::Password)),
-            value: entry.password.clone(),
-            copy_id: Some(copy_key.clone()),
-        },
-        lang,
-        tokens,
-    ));
-
-    let card_inner = column![header_row, footer_row].spacing(10);
 
     let on_click = if bulk.active {
         Message::BulkToggleSelect(name.clone())
@@ -1109,10 +1153,10 @@ fn account_grid_card<'a>(
         Message::ClickLoginRow(name.clone())
     };
 
-    button(card_inner)
+    button(card_row)
         .on_press(on_click)
         .width(Length::Fill)
-        .padding(Padding::from([12, 14]))
+        .padding(Padding::from([11, 13]))
         .style(account_card_btn(tokens, card_accent, is_selected))
         .into()
 }
@@ -1165,29 +1209,14 @@ fn account_list_row<'a>(
         .push(avatar)
         .push(
             column![
-                txt_lang(name.as_str(), lang).size(sz(13.5)).font(bold),
-                txt_lang(subtitle, lang)
+                ellipsis_text(name.as_str()).size(sz(13.5)).font(bold),
+                ellipsis_text(subtitle)
                     .size(sz(11.5))
                     .color(tokens.text_muted),
             ]
             .spacing(1)
             .width(Length::Fill),
         );
-
-    let sec = entry.section.trim();
-    if !sec.is_empty() {
-        let cat_c = resolved_category_color_with_preview(
-            sec,
-            payload.category_color(sec),
-            cat_preview,
-            tokens.accent,
-        );
-        let cat_pinned = payload.is_category_pinned(sec);
-        inner = inner.push(category_pill(sec.to_string(), cat_c, cat_pinned, tokens));
-    }
-    if !entry.totp_secret.trim().is_empty() {
-        inner = inner.push(totp_badge(tokens));
-    }
 
     inner = inner.push(
         button(icon(
@@ -1266,6 +1295,7 @@ fn build_inspector_content<'a>(
             cat_preview,
             now_unix,
             strength_fill,
+            active_copied_id,
             saving,
             lang,
             tokens,
@@ -2273,6 +2303,7 @@ fn editor_inspector<'a>(
     cat_preview: Option<(&'a str, &'a str)>,
     now_unix: u64,
     strength_fill: f32,
+    active_copied_id: Option<&'a str>,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
@@ -2408,7 +2439,7 @@ fn editor_inspector<'a>(
         .align_x(Alignment::Center),
         column![
             t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
-            input("GitHub", &ed.service, lang)
+            input("GitHub, AWS, Discord...", &ed.service, lang)
                 .on_input(Message::EditorServiceChanged)
                 .padding(Padding::from([8, 10]))
                 .size(14)
@@ -2782,7 +2813,18 @@ fn editor_inspector<'a>(
                 } else {
                     tokens.success
                 };
-                totp_section = totp_section.push(
+                let copy_id = "editor:totp".to_string();
+                let copy_label = if ed.service.trim().is_empty() {
+                    "2FA".to_string()
+                } else {
+                    format!("{} 2FA", ed.service.trim())
+                };
+                let copy_msg = Message::CopySecret {
+                    label: copy_label,
+                    value: code.code.clone(),
+                    copy_id: Some(copy_id.clone()),
+                };
+                let live_preview_btn = button(
                     row![
                         icon(Icon::Check, 13.0, tokens.success),
                         t(lang, Key::LivePreview).size(11).color(tokens.text_muted),
@@ -2794,6 +2836,19 @@ fn editor_inspector<'a>(
                             format!("{}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)),
                             bar_color
                         ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(copy_msg.clone())
+                .padding(Padding::from([5, 8]))
+                .style(ghost_btn(tokens));
+
+                totp_section = totp_section.push(
+                    row![
+                        live_preview_btn,
+                        space::horizontal(),
+                        copy_btn_ghost(&copy_id, active_copied_id, true, copy_msg, lang, tokens),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -3300,8 +3355,8 @@ fn totp_tile<'a>(
                 row![
                     avatar,
                     column![
-                        txt_lang(service, lang).size(sz(14.0)).font(bold),
-                        txt_lang(email, lang)
+                        ellipsis_text(service).size(sz(14.0)).font(bold),
+                        ellipsis_text(email)
                             .size(sz(11.0))
                             .color(tokens.text_muted),
                     ]
@@ -3349,7 +3404,7 @@ fn totp_tile<'a>(
             column![
                 row![
                     avatar,
-                    txt_lang(service, lang).size(14).font(bold).width(Length::Fill),
+                    ellipsis_text(service).size(14.0).font(bold).width(Length::Fill),
                     t(lang, Key::InvalidSecret).size(11).color(tokens.danger),
                 ]
                 .spacing(10)

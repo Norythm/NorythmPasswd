@@ -12,9 +12,8 @@ use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 use crate::i18n::{t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    category_dot_border, color_lerp, copied_btn, empty_state_badge_style, ghost_btn,
-    hairline_rule, kbd_badge_style, muted_totp_badge_style, neutral_pill_style, pill_btn,
-    pill_style, secondary_btn, ThemeTokens,
+    category_dot_border, copied_btn, empty_state_badge_style, ghost_btn, hairline_rule,
+    kbd_badge_style, neutral_pill_style, pill_btn, pill_style, secondary_btn, ThemeTokens,
 };
 use crate::Message;
 
@@ -62,19 +61,6 @@ pub fn category_pill<'a>(
     container(inner)
         .padding(Padding::from([3, 8]))
         .style(neutral_pill_style(tokens))
-        .into()
-}
-
-/// Sleek, understated muted 2FA indicator badge (no neon border).
-pub fn totp_badge<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
-    let fg = color_lerp(
-        tokens.text_muted,
-        tokens.success,
-        if tokens.is_light { 0.25 } else { 0.30 },
-    );
-    container(txt("2FA").size(10.5).color(fg))
-        .padding(Padding::from([2, 7]))
-        .style(muted_totp_badge_style(tokens))
         .into()
 }
 

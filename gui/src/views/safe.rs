@@ -2,13 +2,14 @@ use iced::widget::{button, column, container, row, scrollable, space, Space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::vault::VaultPayload;
 
-use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
+use crate::i18n::{input, t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
     active_mono_font, active_ui_font_semibold, ghost_btn, ghost_danger_btn, glass_card_style,
     input_style, primary_btn, secondary_btn, sz, ThemeTokens,
 };
 use crate::views::{badge, empty_state_card, format_bytes, full_width_sheet, pro_badge_btn};
+use crate::widgets::ellipsis_text;
 use crate::Message;
 
 #[allow(clippy::too_many_arguments)]
@@ -128,7 +129,7 @@ pub fn safe_view<'a>(
                 };
 
                 let mut meta_col = column![
-                    txt_lang(&sf.original_name, lang).size(sz(14.0)).font(bold),
+                    ellipsis_text(&sf.original_name).size(sz(14.0)).font(bold),
                     row![
                         badge(format_bytes(sf.size_bytes), tokens.accent),
                         txt(format!("{}: {short_sha}…", tr(lang, Key::Sha256Label)))
@@ -144,8 +145,8 @@ pub fn safe_view<'a>(
 
                 if !sf.notes.is_empty() {
                     meta_col = meta_col.push(
-                        txt_lang(&sf.notes, lang)
-                            .size(12)
+                        ellipsis_text(&sf.notes)
+                            .size(12.0)
                             .color(tokens.text_muted),
                     );
                 }

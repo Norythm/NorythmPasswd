@@ -1946,37 +1946,6 @@ pub fn neutral_pill_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::
     }
 }
 
-/// Understated muted 2FA badge (soft neutral-tinted fill, hairline border, muted text).
-pub fn muted_totp_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
-    let bg = color_lerp(
-        tokens.surface_elevated,
-        tokens.success,
-        if tokens.is_light { 0.05 } else { 0.07 },
-    );
-    let fg = color_lerp(
-        tokens.text_muted,
-        tokens.success,
-        if tokens.is_light { 0.25 } else { 0.30 },
-    );
-    move |_| container::Style {
-        background: Some(Background::Color(with_alpha(
-            bg,
-            if tokens.is_light { 0.86 } else { 0.72 },
-        ))),
-        border: Border {
-            color: if tokens.is_glassy {
-                with_alpha(tokens.border, 0.70)
-            } else {
-                tokens.hairline
-            },
-            width: 1.0,
-            radius: 999.0.into(),
-        },
-        text_color: Some(fg),
-        ..Default::default()
-    }
-}
-
 pub fn pill_btn_adaptive(raw: Color, tokens: ThemeTokens) -> ButtonStyleFn {
     let ink = category_ink_color(raw, tokens);
     Box::new(move |_, status| {
