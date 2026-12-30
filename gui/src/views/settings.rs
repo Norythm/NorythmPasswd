@@ -1,22 +1,26 @@
 use iced::widget::{
-    button, checkbox, column, container, progress_bar, row, scrollable, slider, space, text, Space,
+    button, column, container, progress_bar, row, scrollable, slider, space, Space,
 };
-use iced::{Alignment, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use masterpasswd_core::license::{ActiveDeviceSlot, LicensePlan, LicenseStatus};
 use masterpasswd_core::passgen::evaluate_strength;
 use masterpasswd_core::updater::UpdateInfo;
 
+use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar, sv_picker, ColorStudioTarget};
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    banner_style, ghost_btn, ghost_danger_btn, glass_card_style, input_style, parse_hex_color,
-    primary_btn, progress_style, secondary_btn, AppTheme, CustomColors, FontPreference,
-    ThemeTokens, ACCENT_SWATCHES, GLASS_OPACITY_MAX, GLASS_OPACITY_MIN,
+    active_mono_font, active_ui_font_semibold, banner_style, detail_row_style, font_card_btn,
+    ghost_btn, ghost_danger_btn, glass_card_style, input_style, primary_btn, progress_style,
+    secondary_btn, sz, theme_card_btn, with_alpha, AppTheme, CustomColors, FontPreference,
+    ThemeTokens, UiDensity, GLASS_OPACITY_MAX, GLASS_OPACITY_MIN,
 };
 use crate::views::logins::{password_generator_panel, strength_tier_label, strength_visual};
 use crate::views::{
-    badge, centered_sheet, copy_btn_ghost, copy_btn_secondary, format_timestamp_pretty, hairline,
+    animated_detail_sheet, badge, copy_btn_ghost, copy_btn_secondary, format_timestamp_pretty,
+    hairline,
 };
+use crate::widgets::animated_toggle;
 use crate::{
     mask_license_key, Message, PasswordField, PasswordGenConfig, PasswordVisibility, PendingConfirm,
 };
@@ -61,12 +65,25 @@ const AUTO_LOCK_PRESETS: [(u64, &str, &str); 6] = [
     (0, "Never", "أبداً"),
 ];
 
+pub struct ColorStudioViewData {
+    pub target: ColorStudioTarget,
+    pub hue: f32,
+    pub sat: f32,
+    pub val: f32,
+    pub sw_glass_mode: f32,
+    pub sw_backdrop_blur: f32,
+    pub sw_auto_harmonize: f32,
+    pub sw_auto_updates: f32,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view<'a>(
     lang: Lang,
     current_theme: AppTheme,
     custom_colors: &'a CustomColors,
     font_pref: FontPreference,
+    ui_density: UiDensity,
+    studio: ColorStudioViewData,
     auto_lock_secs: u64,
     license: LicenseViewData<'a>,
     pw_current: &'a str,
@@ -78,11 +95,21 @@ pub fn settings_view<'a>(
     passgen: &'a PasswordGenConfig,
     strength_fill: f32,
     active_copied_id: Option<&'a str>,
+    slide_offset: f32,
     updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let content = column![
-        appearance_card(lang, current_theme, custom_colors, font_pref, tokens),
+        appearance_card(
+            lang,
+            current_theme,
+            custom_colors,
+            font_pref,
+            ui_density,
+            &studio,
+            active_copied_id,
+            tokens,
+        ),
         security_card(
             lang,
             auto_lock_secs,
@@ -98,39 +125,45 @@ pub fn settings_view<'a>(
             tokens,
         ),
         license_card(lang, license, active_copied_id, tokens),
-        updates_card(lang, updates, tokens),
+        updates_card(lang, updates, studio.sw_auto_updates, tokens),
     ]
     .spacing(16);
 
-    scrollable(centered_sheet(content, 720.0))
+    scrollable(animated_detail_sheet(content, 900.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn appearance_card<'a>(
     lang: Lang,
     current_theme: AppTheme,
     custom: &'a CustomColors,
     font_pref: FontPreference,
+    ui_density: UiDensity,
+    studio: &ColorStudioViewData,
+    active_copied_id: Option<&'a str>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    // 1. Language
+    let bold = active_ui_font_semibold();
+
+    // 1. Language + UI Density row
     let lang_row = row![
         icon(Icon::Globe, 15.0, tokens.text_muted),
-        t(lang, Key::Language).size(14),
+        t(lang, Key::Language).size(sz(14.0)),
         space::horizontal(),
-        button(txt("EN").size(12))
+        button(txt("EN").size(sz(12.0)))
             .on_press(Message::SetLang(Lang::En))
-            .padding(Padding::from([6, 12]))
+            .padding(Padding::from([6, 13]))
             .style(if lang == Lang::En {
                 primary_btn(tokens)
             } else {
                 secondary_btn(tokens)
             }),
-        button(txt("عربي").size(12))
+        button(txt("عربي").size(sz(12.0)))
             .on_press(Message::SetLang(Lang::Ar))
-            .padding(Padding::from([6, 12]))
+            .padding(Padding::from([6, 13]))
             .style(if lang == Lang::Ar {
                 primary_btn(tokens)
             } else {
@@ -140,217 +173,414 @@ fn appearance_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 2. Font selector
-    let mut font_buttons = row![].spacing(6);
-    for (pref, key) in [
-        (FontPreference::System, Key::FontSystem),
-        (FontPreference::Sans, Key::FontSans),
-        (FontPreference::Mono, Key::FontMono),
+    let mut density_btns = row![].spacing(6);
+    for (dens, key) in [
+        (UiDensity::Compact, Key::DensityCompact),
+        (UiDensity::Normal, Key::DensityNormal),
+        (UiDensity::Large, Key::DensityLarge),
     ] {
-        font_buttons = font_buttons.push(
-            button(t(lang, key).size(12))
-                .on_press(Message::SetFont(pref))
+        density_btns = density_btns.push(
+            button(t(lang, key).size(sz(12.0)))
+                .on_press(Message::SetUiDensity(dens))
                 .padding(Padding::from([6, 12]))
-                .style(if font_pref == pref {
+                .style(if ui_density == dens {
                     primary_btn(tokens)
                 } else {
                     secondary_btn(tokens)
                 }),
         );
     }
-    let font_row = row![
-        t(lang, Key::FontLabel).size(14),
+    let density_row = row![
+        t(lang, Key::UiDensityLabel).size(sz(14.0)),
         space::horizontal(),
-        font_buttons,
+        density_btns,
     ]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 3. 4 Free Themes
-    let mut theme_row = row![].spacing(8);
-    for theme in AppTheme::ALL {
-        let selected = theme == current_theme;
-        let preview = theme.base_tokens(custom.glass_opacity);
-        let dot_ring = if selected {
-            tokens.accent_text
-        } else {
-            preview.accent
-        };
-        let tile = row![
-            container(Space::new())
-                .width(Length::Fixed(12.0))
-                .height(Length::Fixed(12.0))
-                .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(preview.bg)),
-                    border: iced::Border {
-                        color: dot_ring,
-                        width: 2.0,
-                        radius: 999.0.into(),
-                    },
-                    ..Default::default()
-                }),
-            txt(theme.display_name()).size(12),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center);
+    // 2. 12 Crafted Themes Gallery (4 columns × 3 rows of visual mini-preview cards)
+    let mut theme_grid = column![].spacing(8);
+    for chunk in AppTheme::ALL.chunks(4) {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        for &theme in chunk {
+            let selected = theme == current_theme;
+            let preview = theme.solid_tokens();
 
-        theme_row = theme_row.push(
-            button(tile)
-                .on_press(Message::SetTheme(theme))
-                .width(Length::Fill)
-                .padding(Padding::from([9, 10]))
-                .style(if selected {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-        );
+            // Miniature visual preview showing rail, surface card, accent dot, and text bar
+            let mini_preview = container(
+                row![
+                    container(Space::new())
+                        .width(Length::Fixed(10.0))
+                        .height(Length::Fixed(28.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(preview.rail)),
+                            border: Border {
+                                color: preview.hairline,
+                                width: 0.5,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    container(
+                        column![
+                            row![
+                                container(Space::new())
+                                    .width(Length::Fixed(18.0))
+                                    .height(Length::Fixed(4.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(preview.text)),
+                                        border: Border {
+                                            color: Color::TRANSPARENT,
+                                            width: 0.0,
+                                            radius: 999.0.into(),
+                                        },
+                                        ..Default::default()
+                                    }),
+                                space::horizontal(),
+                                container(Space::new())
+                                    .width(Length::Fixed(8.0))
+                                    .height(Length::Fixed(8.0))
+                                    .style(move |_| container::Style {
+                                        background: Some(Background::Color(preview.accent)),
+                                        border: Border {
+                                            color: Color::TRANSPARENT,
+                                            width: 0.0,
+                                            radius: 999.0.into(),
+                                        },
+                                        ..Default::default()
+                                    }),
+                            ]
+                            .align_y(Alignment::Center),
+                            container(Space::new())
+                                .width(Length::Fixed(28.0))
+                                .height(Length::Fixed(3.0))
+                                .style(move |_| container::Style {
+                                    background: Some(Background::Color(with_alpha(
+                                        preview.text_muted,
+                                        0.75,
+                                    ))),
+                                    border: Border {
+                                        color: Color::TRANSPARENT,
+                                        width: 0.0,
+                                        radius: 999.0.into(),
+                                    },
+                                    ..Default::default()
+                                }),
+                        ]
+                        .spacing(5),
+                    )
+                    .padding(Padding::from([5, 6]))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(28.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(preview.surface)),
+                        border: Border {
+                            color: preview.hairline,
+                            width: 0.5,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fill);
+
+            let mut name_row = row![txt(theme.display_name()).size(sz(11.5)).color(preview.text)]
+                .spacing(4)
+                .align_y(Alignment::Center);
+            if selected {
+                name_row = name_row
+                    .push(space::horizontal())
+                    .push(icon(Icon::Check, 12.0, preview.accent));
+            }
+
+            r = r.push(
+                button(column![mini_preview, name_row].spacing(6))
+                    .on_press(Message::SetTheme(theme))
+                    .width(Length::Fill)
+                    .padding(Padding::from([8, 9]))
+                    .style(theme_card_btn(preview, tokens, selected)),
+            );
+        }
+        theme_grid = theme_grid.push(r);
     }
 
+    let glass_active = current_theme.is_glassy() || custom.glass_mode;
     let mut theme_section = column![
         row![
-            t(lang, Key::Theme).size(14),
+            t(lang, Key::Theme).size(sz(14.0)).font(bold),
             space::horizontal(),
-            t(lang, Key::ProThemesComingSoon)
-                .size(11)
-                .color(tokens.text_muted),
+            badge(current_theme.display_name(), tokens.accent),
         ]
         .align_y(Alignment::Center),
-        theme_row,
+        theme_grid,
     ]
+    .spacing(10);
+
+    // Real Frosted Glass Mode controls (works on Frosted Glass OR any theme!)
+    let mut glass_col = column![animated_toggle(
+        tr(lang, Key::GlassModeLabel),
+        glass_active,
+        if current_theme.is_glassy() {
+            1.0
+        } else {
+            studio.sw_glass_mode
+        },
+        Message::ToggleGlassMode(!custom.glass_mode),
+        lang,
+        tokens,
+    )]
     .spacing(8);
 
-    if current_theme.is_glassy() {
-        theme_section = theme_section
+    if glass_active {
+        let clamped = custom
+            .glass_opacity
+            .clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
+        let opacity_pct = (clamped * 100.0).round() as u32;
+        glass_col = glass_col
             .push(
-                checkbox(custom.backdrop_blur)
-                    .label(tr(lang, Key::BackdropBlur))
-                    .text_shaping(text::Shaping::Advanced)
-                    .on_toggle(Message::ToggleBackdropBlur),
-            )
-            .push(
-                t(lang, Key::BackdropBlurRestartHint)
-                    .size(11)
-                    .color(tokens.text_muted),
-            );
-
-        if custom.backdrop_blur {
-            let clamped = custom
-                .glass_opacity
-                .clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
-            let opacity_pct = (clamped * 100.0).round() as u32;
-            theme_section = theme_section.push(
                 column![
                     row![
                         t(lang, Key::GlassOpacity)
-                            .size(12)
+                            .size(sz(12.0))
                             .color(tokens.text_muted),
                         space::horizontal(),
-                        txt(format!("{opacity_pct}%"))
-                            .size(12)
-                            .color(tokens.text_muted),
-                    ],
+                        badge(format!("{opacity_pct}%"), tokens.accent),
+                    ]
+                    .align_y(Alignment::Center),
                     slider(
                         GLASS_OPACITY_MIN..=GLASS_OPACITY_MAX,
                         clamped,
                         Message::GlassOpacityChanged,
                     )
+                    .on_release(Message::FlushConfigSave)
                     .step(0.01_f32),
                 ]
                 .spacing(6),
-            );
-        }
+            )
+            .push(animated_toggle(
+                tr(lang, Key::BackdropBlur),
+                custom.backdrop_blur,
+                studio.sw_backdrop_blur,
+                Message::ToggleBackdropBlur(!custom.backdrop_blur),
+                lang,
+                tokens,
+            ));
     }
 
-    // 4. Free Custom Colors studio
-    let mut swatches = row![].spacing(6).align_y(Alignment::Center);
-    for (label, hex_val) in ACCENT_SWATCHES {
-        let swatch_color = parse_hex_color(hex_val).unwrap_or(tokens.accent);
-        swatches = swatches.push(
+    theme_section = theme_section.push(
+        container(glass_col)
+            .padding(Padding::from([10, 12]))
+            .width(Length::Fill)
+            .style(detail_row_style(tokens)),
+    );
+
+    // 3. Real Interactive GPU-Rendered Canvas Color Studio
+    let mut target_tabs = row![].spacing(6).width(Length::Fill);
+    for target in ColorStudioTarget::ALL {
+        let active = studio.target == target;
+        let (lbl_key, swatch_c) = match target {
+            ColorStudioTarget::Accent => (Key::ColorAccent, tokens.accent),
+            ColorStudioTarget::Background => (Key::ColorBg, tokens.bg),
+            ColorStudioTarget::Surface => (Key::ColorSurface, tokens.surface),
+            ColorStudioTarget::Text => (Key::ColorText, tokens.text),
+        };
+        target_tabs = target_tabs.push(
             button(
                 row![
                     container(Space::new())
-                        .width(Length::Fixed(10.0))
-                        .height(Length::Fixed(10.0))
+                        .width(Length::Fixed(11.0))
+                        .height(Length::Fixed(11.0))
                         .style(move |_| container::Style {
-                            background: Some(iced::Background::Color(swatch_color)),
-                            border: iced::Border {
-                                color: iced::Color::TRANSPARENT,
-                                width: 0.0,
+                            background: Some(Background::Color(with_alpha(swatch_c, 1.0))),
+                            border: Border {
+                                color: tokens.border,
+                                width: 1.0,
                                 radius: 999.0.into(),
                             },
                             ..Default::default()
                         }),
-                    txt(label).size(11),
+                    t(lang, lbl_key).size(sz(12.0)),
                 ]
-                .spacing(5)
+                .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .on_press(Message::CustomAccentChanged(hex_val.to_string()))
-            .padding(Padding::from([5, 8]))
-            .style(secondary_btn(tokens)),
+            .on_press(Message::SelectColorTarget(target))
+            .width(Length::Fill)
+            .padding(Padding::from([7, 10]))
+            .style(if active {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
         );
     }
 
-    let custom_section = column![
+    let current_picked_color = hsv_to_rgb(studio.hue, studio.sat, studio.val);
+    let current_hex = color_to_hex(current_picked_color);
+    let sat_pct = (studio.sat * 100.0).round() as u32;
+    let val_pct = (studio.val * 100.0).round() as u32;
+
+    let color_studio = column![
         row![
-            t(lang, Key::CustomColors).size(14),
+            icon(Icon::Sparkles, 15.0, tokens.accent),
+            t(lang, Key::ColorStudioTitle).size(sz(14.0)).font(bold),
             space::horizontal(),
-            button(t(lang, Key::ResetColors).size(11))
+            button(t(lang, Key::ResetColors).size(sz(11.0)))
                 .on_press(Message::ResetCustomColors)
-                .padding(Padding::from([5, 10]))
+                .padding(Padding::from([5, 11]))
                 .style(secondary_btn(tokens)),
         ]
+        .spacing(6)
         .align_y(Alignment::Center),
-        swatches,
+        target_tabs,
+        sv_picker(
+            studio.hue,
+            studio.sat,
+            studio.val,
+            tokens,
+            Message::ColorStudioSvChanged,
+            Message::FlushConfigSave,
+        ),
+        hue_bar(
+            studio.hue,
+            tokens,
+            Message::ColorStudioHueChanged,
+            Message::FlushConfigSave,
+        ),
         row![
-            hex_color_field(
-                Key::ColorAccent,
-                "#5EA2FF",
-                &custom.accent_hex,
-                tokens.accent,
-                Message::CustomAccentChanged,
-                lang,
-                tokens,
-            ),
-            hex_color_field(
-                Key::ColorBg,
-                "#090B10",
-                &custom.bg_hex,
-                tokens.bg,
-                Message::CustomBgChanged,
-                lang,
-                tokens,
-            ),
+            column![
+                row![
+                    t(lang, Key::SaturationLabel)
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                    space::horizontal(),
+                    txt(format!("{sat_pct}%"))
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                ],
+                slider(0.0..=1.0, studio.sat, Message::ColorStudioSatChanged)
+                    .on_release(Message::FlushConfigSave)
+                    .step(0.01_f32),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            column![
+                row![
+                    t(lang, Key::BrightnessLabel)
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                    space::horizontal(),
+                    txt(format!("{val_pct}%"))
+                        .size(sz(11.0))
+                        .color(tokens.text_muted),
+                ],
+                slider(0.0..=1.0, studio.val, Message::ColorStudioValChanged)
+                    .on_release(Message::FlushConfigSave)
+                    .step(0.01_f32),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
         ]
-        .spacing(10),
+        .spacing(14),
         row![
-            hex_color_field(
-                Key::ColorSurface,
-                "#151921",
-                &custom.surface_hex,
-                tokens.surface,
-                Message::CustomSurfaceChanged,
+            animated_toggle(
+                tr(lang, Key::AutoHarmonize),
+                custom.auto_harmonize,
+                studio.sw_auto_harmonize,
+                Message::ToggleAutoHarmonize(!custom.auto_harmonize),
                 lang,
                 tokens,
             ),
-            hex_color_field(
-                Key::ColorText,
-                "#ECF0F7",
-                &custom.text_hex,
-                tokens.text,
-                Message::CustomTextChanged,
-                lang,
-                tokens,
-            ),
+            space::horizontal(),
+            container(
+                row![
+                    container(Space::new())
+                        .width(Length::Fixed(14.0))
+                        .height(Length::Fixed(14.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(current_picked_color)),
+                            border: Border {
+                                color: tokens.border,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                    txt(current_hex.clone())
+                        .size(sz(12.0))
+                        .font(active_mono_font())
+                        .color(tokens.text_muted),
+                    copy_btn_ghost(
+                        "settings:hex",
+                        active_copied_id,
+                        false,
+                        Message::CopySecret {
+                            label: "Color".to_string(),
+                            value: current_hex,
+                            copy_id: Some("settings:hex".to_string()),
+                        },
+                        lang,
+                        tokens,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([3, 8]))
+            .style(detail_row_style(tokens)),
         ]
-        .spacing(10),
+        .spacing(8)
+        .align_y(Alignment::Center),
+    ]
+    .spacing(10);
+
+    // 4. Curated Font Library (3×3 preview cards rendered IN each font)
+    let mut font_grid = column![].spacing(8);
+    for chunk in FontPreference::ALL.chunks(3) {
+        let mut r = row![].spacing(8).width(Length::Fill);
+        for &pref in chunk {
+            let selected = pref == font_pref;
+            let preview_f = pref.preview_font();
+            let mut hdr = row![txt(pref.display_name()).size(sz(12.0)).font(bold)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if selected {
+                hdr = hdr
+                    .push(space::horizontal())
+                    .push(icon(Icon::Check, 12.0, tokens.accent));
+            }
+            let sample = txt(pref.sample_text(lang))
+                .size(sz(12.5))
+                .font(preview_f)
+                .color(tokens.text_muted);
+
+            r = r.push(
+                button(column![hdr, sample].spacing(4))
+                    .on_press(Message::SetFont(pref))
+                    .width(Length::Fill)
+                    .padding(Padding::from([9, 11]))
+                    .style(font_card_btn(tokens, selected)),
+            );
+        }
+        font_grid = font_grid.push(r);
+    }
+
+    let font_section = column![
+        row![
+            t(lang, Key::FontLabel).size(sz(14.0)).font(bold),
+            space::horizontal(),
+            badge(font_pref.display_name(), tokens.accent),
+        ]
+        .align_y(Alignment::Center),
+        font_grid,
     ]
     .spacing(10);
 
     let header = row![
-        icon(Icon::Sliders, 15.0, tokens.accent),
-        t(lang, Key::TabAppearance).size(15),
+        icon(Icon::Sliders, 16.0, tokens.accent),
+        t(lang, Key::TabAppearance).size(sz(16.0)).font(bold),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -360,68 +590,21 @@ fn appearance_card<'a>(
         hairline(tokens),
         lang_row,
         hairline(tokens),
-        font_row,
+        density_row,
         hairline(tokens),
         theme_section,
         hairline(tokens),
-        custom_section,
+        color_studio,
+        hairline(tokens),
+        font_section,
     ]
-    .spacing(12);
+    .spacing(14);
 
     container(card)
-        .padding(Padding::from([16, 18]))
+        .padding(Padding::from([18, 20]))
         .width(Length::Fill)
         .style(glass_card_style(tokens))
         .into()
-}
-
-fn hex_color_field<'a>(
-    label_key: Key,
-    placeholder: &str,
-    value: &'a str,
-    fallback_color: iced::Color,
-    on_input: fn(String) -> Message,
-    lang: Lang,
-    tokens: ThemeTokens,
-) -> Element<'a, Message> {
-    let trimmed = value.trim();
-    let parsed = parse_hex_color(trimmed);
-    let invalid = !trimmed.is_empty() && parsed.is_none();
-    let dot_color = parsed.unwrap_or(fallback_color);
-
-    let mut col = column![
-        t(lang, label_key).size(11).color(tokens.text_muted),
-        row![
-            container(Space::new())
-                .width(Length::Fixed(16.0))
-                .height(Length::Fixed(16.0))
-                .style(move |_| container::Style {
-                    background: Some(iced::Background::Color(dot_color)),
-                    border: iced::Border {
-                        color: tokens.border,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                }),
-            input(placeholder, value, lang)
-                .on_input(on_input)
-                .padding(7)
-                .style(input_style(tokens))
-                .width(Length::Fill),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(4)
-    .align_x(lang.col_align())
-    .width(Length::Fill);
-
-    if invalid {
-        col = col.push(t(lang, Key::InvalidHexColor).size(10).color(tokens.danger));
-    }
-
-    col.into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1036,6 +1219,7 @@ fn license_card<'a>(
 fn updates_card<'a>(
     lang: Lang,
     u: UpdatesViewData<'a>,
+    sw_auto_updates: f32,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let check_btn = if u.checking || u.installing {
@@ -1082,10 +1266,14 @@ fn updates_card<'a>(
     }
 
     let controls_row = row![
-        checkbox(u.auto_check)
-            .label(tr(lang, Key::AutoCheckUpdates))
-            .text_shaping(text::Shaping::Advanced)
-            .on_toggle(Message::ToggleAutoCheckUpdates),
+        animated_toggle(
+            tr(lang, Key::AutoCheckUpdates),
+            u.auto_check,
+            sw_auto_updates,
+            Message::ToggleAutoCheckUpdates(!u.auto_check),
+            lang,
+            tokens,
+        ),
         space::horizontal(),
         check_btn,
     ]

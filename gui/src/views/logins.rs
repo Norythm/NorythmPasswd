@@ -14,15 +14,16 @@ use crate::icons::{
     country_by_code, filter_countries, flag_icon, icon, split_phone_dial_opt, Icon,
 };
 use crate::theme::{
-    accent_bar_style, active_mono_font, avatar_color_for_tokens, avatar_style, detail_row_style,
-    flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style, input_style, list_pane_style,
-    menu_style, pick_list_style, primary_btn, progress_style, secondary_btn, subtle_tile_style,
-    text_editor_style, totp_countdown_color, ThemeTokens,
+    accent_bar_style, active_mono_font, active_ui_font_semibold, avatar_color_for_tokens,
+    avatar_style, detail_row_style, flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style,
+    hero_avatar_style, input_style, list_pane_style, menu_style, pick_list_style, primary_btn,
+    progress_style, secondary_btn, subtle_tile_style, sz, text_editor_style, totp_countdown_color,
+    ThemeTokens,
 };
 use crate::views::{
-    badge, centered_sheet, copy_btn_ghost, copy_btn_secondary, empty_state_card,
-    format_timestamp_pretty, format_totp_code, hairline, kbd_hint, totp_subsec_remaining,
-    v_hairline,
+    animated_detail_sheet, badge, centered_sheet, copy_btn_ghost, copy_btn_secondary,
+    empty_state_card, format_timestamp_pretty, format_totp_code, hairline, kbd_hint,
+    totp_subsec_remaining, v_hairline,
 };
 use crate::{
     EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
@@ -54,7 +55,9 @@ pub fn logins_view<'a>(
     now_subsec: f64,
     strength_fill: f32,
     active_copied_id: Option<&'a str>,
+    slide_offset: f32,
     is_split_pane: bool,
+    is_wide_detail: bool,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
@@ -62,7 +65,7 @@ pub fn logins_view<'a>(
     // Narrow single-pane fallback: full-width Editor or Detail with Back button
     if !is_split_pane {
         if let Some(ed) = editor {
-            return scrollable(centered_sheet(
+            return scrollable(animated_detail_sheet(
                 editor_panel(
                     ed,
                     payload,
@@ -74,7 +77,8 @@ pub fn logins_view<'a>(
                     lang,
                     tokens,
                 ),
-                740.0,
+                860.0,
+                slide_offset,
             ))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -85,7 +89,7 @@ pub fn logins_view<'a>(
             if let Some(entry) = payload.vault.get(svc) {
                 let resolved_codes = payload.get_backup_codes_for(svc);
                 let canonical_codes_key = payload.resolve_backup_codes_key(svc);
-                return scrollable(centered_sheet(
+                return scrollable(animated_detail_sheet(
                     detail_panel(
                         svc,
                         entry,
@@ -100,10 +104,12 @@ pub fn logins_view<'a>(
                         now_subsec,
                         active_copied_id,
                         true,
+                        false,
                         lang,
                         tokens,
                     ),
-                    740.0,
+                    860.0,
+                    slide_offset,
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -499,7 +505,7 @@ pub fn logins_view<'a>(
         .style(list_pane_style(tokens));
 
         let right_content: Element<'a, Message> = if let Some(ed) = editor {
-            centered_sheet(
+            animated_detail_sheet(
                 editor_panel(
                     ed,
                     payload,
@@ -511,13 +517,14 @@ pub fn logins_view<'a>(
                     lang,
                     tokens,
                 ),
-                740.0,
+                980.0,
+                slide_offset,
             )
         } else if let Some(svc) = selected_service {
             if let Some(entry) = payload.vault.get(svc) {
                 let resolved_codes = payload.get_backup_codes_for(svc);
                 let canonical_codes_key = payload.resolve_backup_codes_key(svc);
-                centered_sheet(
+                animated_detail_sheet(
                     detail_panel(
                         svc,
                         entry,
@@ -532,10 +539,12 @@ pub fn logins_view<'a>(
                         now_subsec,
                         active_copied_id,
                         false,
+                        is_wide_detail,
                         lang,
                         tokens,
                     ),
-                    740.0,
+                    980.0,
+                    slide_offset,
                 )
             } else {
                 empty_state_card(
@@ -586,9 +595,16 @@ pub fn logins_view<'a>(
             .width(Length::Fill)
             .height(Length::Fill);
 
-        return row![left_pane, v_hairline(tokens), right_pane]
-            .height(Length::Fill)
-            .into();
+        // True mirrored Arabic RTL: Detail (Left) | List (Center) | Sidebar (Right)
+        return if lang.is_rtl() {
+            row![right_pane, v_hairline(tokens), left_pane]
+                .height(Length::Fill)
+                .into()
+        } else {
+            row![left_pane, v_hairline(tokens), right_pane]
+                .height(Length::Fill)
+                .into()
+        };
     }
 
     // Narrow single-pane list view
@@ -901,10 +917,12 @@ fn detail_panel<'a>(
     now_subsec: f64,
     active_copied_id: Option<&'a str>,
     show_back_btn: bool,
+    is_wide_detail: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let mono = active_mono_font();
+    let bold = active_ui_font_semibold();
     let section = if entry.section.trim().is_empty() {
         tr(lang, Key::Uncategorized)
     } else {
@@ -917,12 +935,12 @@ fn detail_panel<'a>(
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_string());
-    let avatar = container(txt(initial).size(20).color(av_color))
-        .width(Length::Fixed(48.0))
-        .height(Length::Fixed(48.0))
-        .center_x(Length::Fixed(48.0))
-        .center_y(Length::Fixed(48.0))
-        .style(avatar_style(av_color));
+    let avatar = container(txt(initial).size(sz(24.0)).font(bold).color(av_color))
+        .width(Length::Fixed(56.0))
+        .height(Length::Fixed(56.0))
+        .center_x(Length::Fixed(56.0))
+        .center_y(Length::Fixed(56.0))
+        .style(hero_avatar_style(av_color));
 
     let is_confirming_login_delete = matches!(
         pending_confirm,
@@ -933,13 +951,13 @@ fn detail_panel<'a>(
         button(
             row![
                 icon(Icon::Edit, 13.0, tokens.text_muted),
-                t(lang, Key::Edit).size(12),
+                t(lang, Key::Edit).size(sz(12.0)),
             ]
-            .spacing(5)
+            .spacing(6)
             .align_y(Alignment::Center),
         )
         .on_press(Message::StartEditEntry(service.to_string()))
-        .padding(Padding::from([6, 12]))
+        .padding(Padding::from([7, 13]))
         .style(secondary_btn(tokens)),
     ]
     .spacing(6)
@@ -948,15 +966,15 @@ fn detail_panel<'a>(
     if is_confirming_login_delete {
         actions = actions
             .push(
-                button(t(lang, Key::ConfirmDelete).size(12))
+                button(t(lang, Key::ConfirmDelete).size(sz(12.0)))
                     .on_press(Message::DeleteEntry(service.to_string()))
-                    .padding(Padding::from([6, 10]))
+                    .padding(Padding::from([7, 11]))
                     .style(ghost_danger_btn(tokens)),
             )
             .push(
-                button(t(lang, Key::Cancel).size(12))
+                button(t(lang, Key::Cancel).size(sz(12.0)))
                     .on_press(Message::CancelConfirm)
-                    .padding(Padding::from([6, 10]))
+                    .padding(Padding::from([7, 11]))
                     .style(ghost_btn(tokens)),
             );
     } else {
@@ -965,29 +983,44 @@ fn detail_panel<'a>(
                 .on_press(Message::RequestConfirm(PendingConfirm::DeleteLogin(
                     service.to_string(),
                 )))
-                .padding(Padding::from([6, 8]))
+                .padding(Padding::from([7, 9]))
                 .style(ghost_danger_btn(tokens)),
         );
     }
 
-    // 1. Hero Header Card
-    let mut hero_title_row = row![txt_lang(service, lang).size(22)]
-        .spacing(8)
-        .align_y(Alignment::Center);
-    if entry.starred {
-        hero_title_row = hero_title_row.push(icon(Icon::StarFilled, 16.0, tokens.warning));
-    }
+    // 1. Bold Hero Header Card with glow avatar + interactive Star toggle
+    let hero_title_row = row![
+        txt_lang(service, lang).size(sz(24.0)).font(bold),
+        button(icon(
+            if entry.starred {
+                Icon::StarFilled
+            } else {
+                Icon::Star
+            },
+            16.0,
+            if entry.starred {
+                tokens.warning
+            } else {
+                tokens.text_muted
+            },
+        ))
+        .on_press(Message::ToggleEntryStarred(service.to_string()))
+        .padding(Padding::from([4, 6]))
+        .style(ghost_btn(tokens)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
 
     let mut hero_meta = row![
         container(
             row![
                 icon(Icon::Tag, 11.0, tokens.accent),
-                txt_lang(section, lang).size(11).color(tokens.accent),
+                txt_lang(section, lang).size(sz(11.0)).color(tokens.accent),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
         )
-        .padding(Padding::from([2, 8]))
+        .padding(Padding::from([3, 9]))
         .style(crate::theme::pill_style(tokens.accent)),
     ]
     .spacing(8)
@@ -997,7 +1030,7 @@ fn detail_panel<'a>(
     if !pretty_updated.is_empty() {
         hero_meta = hero_meta.push(
             txt(format!("{}: {pretty_updated}", tr(lang, Key::LastModified)))
-                .size(11)
+                .size(sz(11.0))
                 .color(tokens.text_muted),
         );
     }
@@ -1010,10 +1043,10 @@ fn detail_panel<'a>(
                 .width(Length::Fill),
             actions,
         ]
-        .spacing(14)
+        .spacing(16)
         .align_y(Alignment::Center),
     )
-    .padding(Padding::from([16, 18]))
+    .padding(Padding::from([18, 22]))
     .width(Length::Fill)
     .style(glass_card_style(tokens));
 
@@ -1333,15 +1366,15 @@ fn detail_panel<'a>(
     if let Some(imp) = pending_import {
         body = body.push(import_preview_bar(imp, payload, lang, tokens));
     }
-    body = body.push(hero_card).push(creds_card).push(sec_card);
+    body = body.push(hero_card).push(creds_card);
 
-    // 4. Contact & Notes Card (shown if phone or notes present)
+    // 4. Contact & Notes Card (shown if phone or notes present); laid out beside 2FA on wide screens
     if !entry.phone.is_empty() || !entry.notes.is_empty() {
         let mut contact_col = column![
             row![
                 icon(Icon::Notes, 13.0, tokens.accent),
                 t(lang, Key::ContactNotesSection)
-                    .size(12)
+                    .size(sz(12.0))
                     .color(tokens.text_muted),
             ]
             .spacing(6)
@@ -1368,8 +1401,8 @@ fn detail_panel<'a>(
                     row![
                         leading_icon,
                         column![
-                            t(lang, Key::Phone).size(11).color(tokens.text_muted),
-                            txt(display_phone).size(14).font(mono),
+                            t(lang, Key::Phone).size(sz(11.0)).color(tokens.text_muted),
+                            txt(display_phone).size(sz(14.0)).font(mono),
                         ]
                         .spacing(2)
                         .width(Length::Fill),
@@ -1399,8 +1432,8 @@ fn detail_panel<'a>(
             contact_col = contact_col.push(
                 container(
                     column![
-                        t(lang, Key::Notes).size(11).color(tokens.text_muted),
-                        txt_lang(entry.notes.as_str(), lang).size(13),
+                        t(lang, Key::Notes).size(sz(11.0)).color(tokens.text_muted),
+                        txt_lang(entry.notes.as_str(), lang).size(sz(13.0)),
                     ]
                     .spacing(4),
                 )
@@ -1410,12 +1443,18 @@ fn detail_panel<'a>(
             );
         }
 
-        body = body.push(
-            container(contact_col)
-                .padding(Padding::from([14, 18]))
-                .width(Length::Fill)
-                .style(glass_card_style(tokens)),
-        );
+        let contact_card = container(contact_col)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens));
+
+        if is_wide_detail {
+            body = body.push(row![sec_card, contact_card].spacing(14).width(Length::Fill));
+        } else {
+            body = body.push(sec_card).push(contact_card);
+        }
+    } else {
+        body = body.push(sec_card);
     }
 
     body.into()
@@ -2083,6 +2122,7 @@ pub fn totp_view<'a>(
     now_unix: u64,
     now_subsec: f64,
     active_copied_id: Option<&'a str>,
+    slide_offset: f32,
     backup_codes_service: &'a str,
     backup_codes_input: &'a str,
     attach_targets: &'a HashMap<String, String>,
@@ -2372,7 +2412,7 @@ pub fn totp_view<'a>(
         }
     }
 
-    scrollable(centered_sheet(content, 860.0))
+    scrollable(animated_detail_sheet(content, 960.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

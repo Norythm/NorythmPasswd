@@ -5,7 +5,7 @@ use masterpasswd_core::vault;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Lang;
-use crate::theme::{AppTheme, CustomColors, FontPreference};
+use crate::theme::{AppTheme, CustomColors, FontPreference, UiDensity};
 
 fn default_true() -> bool {
     true
@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub custom_colors: CustomColors,
     #[serde(default)]
     pub font_pref: FontPreference,
+    #[serde(default)]
+    pub ui_density: UiDensity,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
     #[serde(default = "default_true")]
@@ -41,6 +43,7 @@ impl Default for AppConfig {
             theme: AppTheme::default(),
             custom_colors: CustomColors::default(),
             font_pref: FontPreference::default(),
+            ui_density: UiDensity::default(),
             sidebar_width: default_sidebar_width(),
             auto_check_updates: true,
         }
@@ -101,6 +104,9 @@ pub fn save_app_config(cfg: &AppConfig) {
     }
     if let Ok(v) = serde_json::to_value(cfg.font_pref) {
         obj.insert("font_pref".to_string(), v);
+    }
+    if let Ok(v) = serde_json::to_value(cfg.ui_density) {
+        obj.insert("ui_density".to_string(), v);
     }
     if let Ok(v) = serde_json::to_value(cfg.sidebar_width.clamp(58.0, 230.0)) {
         obj.insert("sidebar_width".to_string(), v);

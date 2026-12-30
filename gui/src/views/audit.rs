@@ -9,7 +9,7 @@ use crate::theme::{
     secondary_btn, subtle_tile_style, ThemeTokens,
 };
 use crate::views::logins::strength_tier_label;
-use crate::views::{badge, centered_sheet, empty_state_card, hairline, pro_badge_btn};
+use crate::views::{animated_detail_sheet, badge, empty_state_card, hairline, pro_badge_btn};
 use crate::{Message, NavTab};
 
 #[allow(clippy::too_many_arguments)]
@@ -19,6 +19,7 @@ pub fn audit_view<'a>(
     hibp_running: bool,
     hibp_results: Option<&'a [BreachedEntry]>,
     hibp_error: Option<&'a str>,
+    slide_offset: f32,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -364,7 +365,7 @@ pub fn audit_view<'a>(
         );
     }
 
-    scrollable(centered_sheet(content, 760.0))
+    scrollable(animated_detail_sheet(content, 920.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text};
+use iced::widget::{button, column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::email_sync::EmailBackupInfo;
 
@@ -10,8 +10,15 @@ use crate::theme::{
     banner_style, detail_row_style, ghost_btn, glass_card_style, input_style, primary_btn,
     secondary_btn, ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, format_bytes, hairline, pro_badge_btn};
+use crate::views::{animated_detail_sheet, badge, format_bytes, hairline, pro_badge_btn};
+use crate::widgets::animated_toggle;
 use crate::{Message, NavTab, PasswordField, PasswordVisibility};
+
+pub struct BackupsSwitchProgress {
+    pub restore_overwrite: f32,
+    pub email_save_in_vault: f32,
+    pub email_restore_overwrite: f32,
+}
 
 pub struct EmailSyncViewData<'a> {
     pub host: &'a str,
@@ -40,6 +47,7 @@ pub fn backups_sections<'a>(
     restore_busy: bool,
     restore_summary: Option<&'a str>,
     email_sync: EmailSyncViewData<'a>,
+    switches: &BackupsSwitchProgress,
     pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
@@ -216,10 +224,14 @@ pub fn backups_sections<'a>(
         ]
         .spacing(6)
         .align_y(Alignment::Center),
-        checkbox(restore_overwrite)
-            .label(tr(lang, Key::OverwriteConflicts))
-            .text_shaping(text::Shaping::Advanced)
-            .on_toggle(Message::RestoreOverwriteToggled),
+        animated_toggle(
+            tr(lang, Key::OverwriteConflicts),
+            restore_overwrite,
+            switches.restore_overwrite,
+            Message::RestoreOverwriteToggled(!restore_overwrite),
+            lang,
+            tokens,
+        ),
         restore_btn,
     ]
     .spacing(9);
@@ -233,7 +245,7 @@ pub fn backups_sections<'a>(
         );
     }
 
-    let email_section = email_sync_section(email_sync, pw_vis, lang, tokens);
+    let email_section = email_sync_section(email_sync, switches, pw_vis, lang, tokens);
 
     column![
         container(export_section)
@@ -255,6 +267,7 @@ pub fn backups_sections<'a>(
 
 fn email_sync_section<'a>(
     es: EmailSyncViewData<'a>,
+    switches: &BackupsSwitchProgress,
     pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
@@ -368,10 +381,14 @@ fn email_sync_section<'a>(
             .width(Length::Fill),
         ]
         .spacing(8),
-        checkbox(es.save_in_vault)
-            .label(tr(lang, Key::SaveInVault))
-            .text_shaping(text::Shaping::Advanced)
-            .on_toggle(Message::EmailSaveInVaultToggled),
+        animated_toggle(
+            tr(lang, Key::SaveInVault),
+            es.save_in_vault,
+            switches.email_save_in_vault,
+            Message::EmailSaveInVaultToggled(!es.save_in_vault),
+            lang,
+            tokens,
+        ),
         t(lang, Key::ExportBackupPassword)
             .size(11)
             .color(tokens.text_muted),
@@ -400,10 +417,14 @@ fn email_sync_section<'a>(
         row![push_btn, refresh_btn]
             .spacing(8)
             .align_y(Alignment::Center),
-        checkbox(es.restore_overwrite)
-            .label(tr(lang, Key::OverwriteConflicts))
-            .text_shaping(text::Shaping::Advanced)
-            .on_toggle(Message::EmailRestoreOverwriteToggled),
+        animated_toggle(
+            tr(lang, Key::OverwriteConflicts),
+            es.restore_overwrite,
+            switches.email_restore_overwrite,
+            Message::EmailRestoreOverwriteToggled(!es.restore_overwrite),
+            lang,
+            tokens,
+        ),
     ]
     .spacing(9);
 
@@ -490,6 +511,8 @@ pub fn backups_view<'a>(
     restore_busy: bool,
     restore_summary: Option<&'a str>,
     email_sync: EmailSyncViewData<'a>,
+    switches: BackupsSwitchProgress,
+    slide_offset: f32,
     pw_vis: &'a PasswordVisibility,
     lang: Lang,
     tokens: ThemeTokens,
@@ -506,12 +529,13 @@ pub fn backups_view<'a>(
         restore_busy,
         restore_summary,
         email_sync,
+        &switches,
         pw_vis,
         lang,
         tokens,
     );
 
-    scrollable(centered_sheet(body, 720.0))
+    scrollable(animated_detail_sheet(body, 900.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

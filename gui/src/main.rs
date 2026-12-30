@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anim;
+mod backdrop;
 mod clipboard;
+mod color_picker;
 mod i18n;
 mod icons;
 mod paths;
 mod theme;
 mod views;
+mod widgets;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -38,18 +41,23 @@ use masterpasswd_core::vault::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::color_picker::{
+    color_to_hex, harmonize_palette_from_accent, hsv_to_rgb, rgb_to_hsv, ColorStudioTarget,
+};
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{
     brand_emblem, combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon,
 };
 use crate::paths::AppConfig;
 use crate::theme::{
-    accent_bar_style, banner_style, empty_state_badge_style, floating_toast_style, ghost_btn,
-    ghost_danger_btn, hero_card_style, input_style, nav_rail_btn, primary_btn, progress_style,
-    rail_style, resize_handle_style, secondary_btn, tooltip_style, topbar_style,
-    workspace_bg_style, AppTheme, CustomColors, FontPreference,
+    accent_bar_style, active_ui_font_semibold, banner_style, detail_row_style,
+    empty_state_badge_style, floating_toast_style, ghost_btn, ghost_danger_btn, hero_card_style,
+    input_style, modal_backdrop_style, nav_rail_btn, primary_btn, progress_style, rail_style,
+    resize_handle_style, secondary_btn, sz, tooltip_style, topbar_style, workspace_bg_style,
+    AppTheme, CustomColors, FontPreference, UiDensity,
 };
 use crate::views::{hairline, kbd_hint};
+use crate::widgets::sidebar_sliding_indicator;
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
@@ -118,16 +126,19 @@ fn main() -> iced::Result {
     let cfg = paths::load_app_config();
     let mut loaded_fonts = theme::load_system_fonts();
     let font_files = std::mem::take(&mut loaded_fonts.files);
-    let initial_font = cfg.font_pref.resolve(&loaded_fonts);
+    let initial_font = cfg.font_pref.resolve(cfg.lang);
     theme::init_loaded_fonts(loaded_fonts);
     theme::set_active_font_pref(cfg.font_pref);
+    theme::set_active_lang(cfg.lang);
+    theme::set_active_density(cfg.ui_density);
 
-    let glassy_blur = cfg.theme.is_glassy() && cfg.custom_colors.backdrop_blur;
+    // Always enable transparent surface so toggling Frosted Glass Mode works live without restart
+    // (opaque themes paint alpha = 1.0 pixels so they look 100% solid).
     let mut window_settings = iced::window::Settings {
-        size: Size::new(1180.0, 760.0),
+        size: Size::new(1240.0, 780.0),
         icon: load_app_icon(),
-        transparent: glassy_blur,
-        blur: glassy_blur,
+        transparent: true,
+        blur: cfg.custom_colors.backdrop_blur,
         ..Default::default()
     };
     #[cfg(target_os = "linux")]
@@ -509,6 +520,9 @@ pub enum Message {
     Tick,
     AnimTick,
     WindowResized(f32),
+    FlushConfigSave,
+    BackdropApplied,
+    ToggleShortcutsModal,
     UserActivity,
     FileDropped(PathBuf),
     BackupCodesFileLoaded {
@@ -519,12 +533,16 @@ pub enum Message {
     SetLang(Lang),
     SetTheme(AppTheme),
     SetFont(FontPreference),
-    CustomAccentChanged(String),
-    CustomBgChanged(String),
-    CustomSurfaceChanged(String),
-    CustomTextChanged(String),
+    SetUiDensity(UiDensity),
+    ToggleGlassMode(bool),
     GlassOpacityChanged(f32),
     ToggleBackdropBlur(bool),
+    ToggleAutoHarmonize(bool),
+    SelectColorTarget(ColorStudioTarget),
+    ColorStudioSvChanged(f32, f32),
+    ColorStudioHueChanged(f32),
+    ColorStudioSatChanged(f32),
+    ColorStudioValChanged(f32),
     ResetCustomColors,
     SetAutoLock(u64),
 
@@ -541,6 +559,7 @@ pub enum Message {
     },
     SelectSection(SectionFilter),
     SelectService(String),
+    ToggleEntryStarred(String),
     OpenLoginFromAudit(String),
     BackToLoginsList,
     ToggleRevealPassword,
@@ -733,6 +752,8 @@ impl Message {
             Message::Tick
                 | Message::AnimTick
                 | Message::WindowResized(_)
+                | Message::FlushConfigSave
+                | Message::BackdropApplied
                 | Message::VaultUnlocked(_)
                 | Message::VaultSaved { .. }
                 | Message::HibpCompleted { .. }
@@ -877,6 +898,12 @@ struct App {
     current_theme: AppTheme,
     custom_colors: CustomColors,
     font_pref: FontPreference,
+    ui_density: UiDensity,
+    color_target: ColorStudioTarget,
+    studio_h: f32,
+    studio_s: f32,
+    studio_v: f32,
+    shortcuts_modal_open: bool,
     sidebar_width: f32,
     resizing_sidebar: bool,
     device_hash: String,
@@ -1021,12 +1048,21 @@ impl App {
             None => LicenseStatus::Unlicensed,
         };
 
+        let initial_tokens = cfg.theme.tokens(&cfg.custom_colors);
+        let (studio_h, studio_s, studio_v) = rgb_to_hsv(initial_tokens.accent);
+
         let app = Self {
             app_state: AppState::new(),
             lang: cfg.lang,
             current_theme: cfg.theme,
             custom_colors: cfg.custom_colors,
             font_pref: cfg.font_pref,
+            ui_density: cfg.ui_density,
+            color_target: ColorStudioTarget::Accent,
+            studio_h,
+            studio_s,
+            studio_v,
+            shortcuts_modal_open: false,
             sidebar_width: cfg.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             resizing_sidebar: false,
             device_hash,
@@ -1127,7 +1163,7 @@ impl App {
             update_installed_version: None,
             update_error: None,
 
-            window_width: 1180.0,
+            window_width: 1240.0,
             anim: anim::AnimationState::new(),
             now_unix: current_unix_secs(),
             now_subsec: current_unix_secs_f64(),
@@ -1135,7 +1171,8 @@ impl App {
             last_activity_unix: current_unix_secs(),
         };
 
-        let init_task = if cfg.auto_check_updates {
+        let backdrop_task = app.sync_window_backdrop_task();
+        let update_task = if cfg.auto_check_updates {
             Task::perform(
                 async {
                     updater::check_for_update(
@@ -1154,7 +1191,59 @@ impl App {
             Task::none()
         };
 
-        (app, init_task)
+        (app, Task::batch([backdrop_task, update_task]))
+    }
+
+    fn resolved_tokens(&self) -> theme::ThemeTokens {
+        let target = self.current_theme.tokens(&self.custom_colors);
+        self.anim.resolve_theme_tokens(target, Instant::now())
+    }
+
+    fn sync_studio_hsv_from_target(&mut self) {
+        let t = self.current_theme.tokens(&self.custom_colors);
+        let c = match self.color_target {
+            ColorStudioTarget::Accent => t.accent,
+            ColorStudioTarget::Background => t.bg,
+            ColorStudioTarget::Surface => t.surface,
+            ColorStudioTarget::Text => t.text,
+        };
+        let (h, s, v) = rgb_to_hsv(c);
+        self.studio_h = h;
+        self.studio_s = s;
+        self.studio_v = v;
+    }
+
+    fn apply_studio_color(&mut self) {
+        let picked = hsv_to_rgb(self.studio_h, self.studio_s, self.studio_v);
+        let hex = color_to_hex(picked);
+        match self.color_target {
+            ColorStudioTarget::Accent => {
+                self.custom_colors.accent_hex = hex;
+                if self.custom_colors.auto_harmonize {
+                    let is_light = self.current_theme.is_light_base();
+                    let (bg, surf, txt_hex) = harmonize_palette_from_accent(picked, is_light);
+                    self.custom_colors.bg_hex = bg;
+                    self.custom_colors.surface_hex = surf;
+                    self.custom_colors.text_hex = txt_hex;
+                }
+            }
+            ColorStudioTarget::Background => self.custom_colors.bg_hex = hex,
+            ColorStudioTarget::Surface => self.custom_colors.surface_hex = hex,
+            ColorStudioTarget::Text => self.custom_colors.text_hex = hex,
+        }
+    }
+
+    fn sync_window_backdrop_task(&self) -> Task<Message> {
+        let glass_active = self.current_theme.is_glassy() || self.custom_colors.glass_mode;
+        let enable_blur = glass_active && self.custom_colors.backdrop_blur;
+        let dark_mode = !self.current_theme.tokens(&self.custom_colors).is_light;
+        iced::window::oldest().then(move |id_opt| match id_opt {
+            Some(id) => iced::window::raw_id::<Message>(id).map(move |raw| {
+                backdrop::apply_window_backdrop(raw, enable_blur, dark_mode);
+                Message::BackdropApplied
+            }),
+            None => Task::none(),
+        })
     }
 
     fn is_pro_enabled(&self, feature: ProFeature) -> bool {
@@ -1171,6 +1260,7 @@ impl App {
             theme: self.current_theme,
             custom_colors: self.custom_colors.clone(),
             font_pref: self.font_pref,
+            ui_density: self.ui_density,
             sidebar_width: self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W),
             auto_check_updates: self.auto_check_updates,
         };
@@ -1287,7 +1377,8 @@ impl App {
     }
 
     fn theme(&self) -> Theme {
-        self.current_theme.iced_theme(&self.custom_colors)
+        self.current_theme
+            .iced_theme_from_tokens(self.resolved_tokens())
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1465,6 +1556,7 @@ impl App {
         self.safe_busy = false;
         self.restore_summary = None;
         self.toast = None;
+        self.shortcuts_modal_open = false;
         self.anim.reset();
         self.unlock_error = reason;
         self.active_tab = NavTab::Logins;
@@ -1575,6 +1667,9 @@ impl App {
                 self.now_subsec = current_unix_secs_f64();
                 let now = Instant::now();
                 self.anim.step(now);
+                if self.anim.take_due_config_save(now) {
+                    self.save_preferences();
+                }
                 if let Some((_, _, has_undo, shown_at)) = self.toast {
                     let ttl = if has_undo { 10 } else { TOAST_TTL_SECS };
                     if shown_at.elapsed() >= Duration::from_secs(ttl) {
@@ -1603,12 +1698,29 @@ impl App {
             Message::AnimTick => {
                 self.now_subsec = current_unix_secs_f64();
                 self.now_unix = self.now_subsec as u64;
-                self.anim.step(Instant::now());
+                let now = Instant::now();
+                self.anim.step(now);
+                if self.anim.take_due_config_save(now) {
+                    self.save_preferences();
+                }
                 Task::none()
             }
 
             Message::WindowResized(width) => {
                 self.window_width = width;
+                Task::none()
+            }
+
+            Message::FlushConfigSave => {
+                self.anim.clear_pending_config_save();
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::BackdropApplied => Task::none(),
+
+            Message::ToggleShortcutsModal => {
+                self.shortcuts_modal_open = !self.shortcuts_modal_open;
                 Task::none()
             }
 
@@ -1787,6 +1899,10 @@ impl App {
             }
 
             Message::ShortcutEscape => {
+                if self.shortcuts_modal_open {
+                    self.shortcuts_modal_open = false;
+                    return Task::none();
+                }
                 if let Some(ed) = self.editor.as_mut() {
                     if ed.phone_picker_open {
                         ed.phone_picker_open = false;
@@ -1922,7 +2038,12 @@ impl App {
 
             Message::SidebarResizeMove(x) => {
                 if self.resizing_sidebar {
-                    self.sidebar_width = x.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
+                    let raw_w = if self.lang.is_rtl() {
+                        self.window_width - x
+                    } else {
+                        x
+                    };
+                    self.sidebar_width = raw_w.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
                 }
                 Task::none()
             }
@@ -1937,14 +2058,32 @@ impl App {
 
             Message::SetLang(lang) => {
                 self.lang = lang;
+                theme::set_active_lang(lang);
                 self.save_preferences();
                 Task::none()
             }
 
             Message::SetTheme(theme) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
                 self.current_theme = theme;
+                if theme.is_glassy() {
+                    self.custom_colors.glass_mode = true;
+                }
+                if self.custom_colors.auto_harmonize {
+                    if let Some(acc) = theme::parse_hex_color(&self.custom_colors.accent_hex) {
+                        let (bg, surf, txt_hex) =
+                            harmonize_palette_from_accent(acc, theme.is_light_base());
+                        self.custom_colors.bg_hex = bg;
+                        self.custom_colors.surface_hex = surf;
+                        self.custom_colors.text_hex = txt_hex;
+                    }
+                }
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
                 self.save_preferences();
-                Task::none()
+                self.sync_window_backdrop_task()
             }
 
             Message::SetFont(pref) => {
@@ -1954,47 +2093,113 @@ impl App {
                 Task::none()
             }
 
-            Message::CustomAccentChanged(v) => {
-                self.custom_colors.accent_hex = v;
+            Message::SetUiDensity(density) => {
+                self.ui_density = density;
+                theme::set_active_density(density);
                 self.save_preferences();
                 Task::none()
             }
 
-            Message::CustomBgChanged(v) => {
-                self.custom_colors.bg_hex = v;
+            Message::ToggleGlassMode(enabled) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.custom_colors.glass_mode = enabled;
+                if !enabled && self.current_theme.is_glassy() {
+                    self.current_theme = AppTheme::Obsidian;
+                }
+                self.anim.toggle_switch("glass_mode", enabled, now);
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
                 self.save_preferences();
-                Task::none()
-            }
-
-            Message::CustomSurfaceChanged(v) => {
-                self.custom_colors.surface_hex = v;
-                self.save_preferences();
-                Task::none()
-            }
-
-            Message::CustomTextChanged(v) => {
-                self.custom_colors.text_hex = v;
-                self.save_preferences();
-                Task::none()
+                self.sync_window_backdrop_task()
             }
 
             Message::GlassOpacityChanged(v) => {
                 self.custom_colors.glass_opacity =
                     v.clamp(theme::GLASS_OPACITY_MIN, theme::GLASS_OPACITY_MAX);
-                self.save_preferences();
+                self.anim.schedule_config_save(Instant::now());
                 Task::none()
             }
 
             Message::ToggleBackdropBlur(enabled) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
                 self.custom_colors.backdrop_blur = enabled;
+                self.anim.toggle_switch("backdrop_blur", enabled, now);
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.save_preferences();
+                self.sync_window_backdrop_task()
+            }
+
+            Message::ToggleAutoHarmonize(enabled) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.custom_colors.auto_harmonize = enabled;
+                self.anim.toggle_switch("auto_harmonize", enabled, now);
+                if enabled {
+                    let accent = self.current_theme.tokens(&self.custom_colors).accent;
+                    self.custom_colors.accent_hex = color_to_hex(accent);
+                    let (bg, surf, txt_hex) =
+                        harmonize_palette_from_accent(accent, self.current_theme.is_light_base());
+                    self.custom_colors.bg_hex = bg;
+                    self.custom_colors.surface_hex = surf;
+                    self.custom_colors.text_hex = txt_hex;
+                }
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
                 self.save_preferences();
                 Task::none()
             }
 
-            Message::ResetCustomColors => {
-                self.custom_colors = CustomColors::default();
-                self.save_preferences();
+            Message::SelectColorTarget(target) => {
+                self.color_target = target;
+                self.sync_studio_hsv_from_target();
                 Task::none()
+            }
+
+            Message::ColorStudioSvChanged(s, v) => {
+                self.studio_s = s.clamp(0.0, 1.0);
+                self.studio_v = v.clamp(0.0, 1.0);
+                self.apply_studio_color();
+                self.anim.schedule_config_save(Instant::now());
+                Task::none()
+            }
+
+            Message::ColorStudioHueChanged(h) => {
+                self.studio_h = h.rem_euclid(360.0);
+                self.apply_studio_color();
+                self.anim.schedule_config_save(Instant::now());
+                Task::none()
+            }
+
+            Message::ColorStudioSatChanged(s) => {
+                self.studio_s = s.clamp(0.0, 1.0);
+                self.apply_studio_color();
+                self.anim.schedule_config_save(Instant::now());
+                Task::none()
+            }
+
+            Message::ColorStudioValChanged(v) => {
+                self.studio_v = v.clamp(0.0, 1.0);
+                self.apply_studio_color();
+                self.anim.schedule_config_save(Instant::now());
+                Task::none()
+            }
+
+            Message::ResetCustomColors => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.custom_colors = CustomColors {
+                    glass_mode: self.current_theme.is_glassy(),
+                    ..CustomColors::default()
+                };
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
+                self.save_preferences();
+                self.sync_window_backdrop_task()
             }
 
             Message::SetAutoLock(secs) => {
@@ -2236,9 +2441,13 @@ impl App {
             }
 
             Message::SelectTab(tab) => {
+                let now = Instant::now();
                 self.active_tab = tab;
                 self.pending_confirm = None;
-                self.anim.trigger_view_transition(Instant::now());
+                self.anim.trigger_view_transition(now);
+                if let Some(slot) = primary_nav_slot(tab) {
+                    self.anim.slide_nav_to(slot, now);
+                }
                 if tab == NavTab::Audit {
                     self.refresh_audit();
                 }
@@ -2358,10 +2567,28 @@ impl App {
                 if let Some(mut ed) = self.editor.take() {
                     ed.zeroize_secrets();
                 }
+                if self.selected_service.as_deref() != Some(name.as_str()) {
+                    self.anim.trigger_view_transition(Instant::now());
+                }
                 self.selected_service = Some(name);
                 self.reveal_password = false;
                 self.pending_confirm = None;
                 self.backup_codes_input.zeroize();
+                Task::none()
+            }
+
+            Message::ToggleEntryStarred(service) => {
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if let Some(entry) = next_payload.vault.get_mut(&service) {
+                    entry.starred = !entry.starred;
+                    entry.last_modified = audit::Utc::now().to_rfc3339();
+                    return self.persist_payload(next_payload);
+                }
                 Task::none()
             }
 
@@ -3123,6 +3350,8 @@ impl App {
 
             Message::RestoreOverwriteToggled(v) => {
                 self.restore_overwrite = v;
+                self.anim
+                    .toggle_switch("restore_overwrite", v, Instant::now());
                 Task::none()
             }
 
@@ -3252,6 +3481,8 @@ impl App {
 
             Message::EmailSaveInVaultToggled(v) => {
                 self.email_save_in_vault = v;
+                self.anim
+                    .toggle_switch("email_save_in_vault", v, Instant::now());
                 if !v && !self.vault_write_busy() {
                     if let Some(mut next_payload) = self.vault_snapshot.clone() {
                         if next_payload.email_sync.is_some() {
@@ -3270,6 +3501,8 @@ impl App {
 
             Message::EmailRestoreOverwriteToggled(v) => {
                 self.email_restore_overwrite = v;
+                self.anim
+                    .toggle_switch("email_restore_overwrite", v, Instant::now());
                 Task::none()
             }
 
@@ -4235,6 +4468,8 @@ impl App {
 
             Message::ToggleAutoCheckUpdates(enabled) => {
                 self.auto_check_updates = enabled;
+                self.anim
+                    .toggle_switch("auto_updates", enabled, Instant::now());
                 self.save_preferences();
                 Task::none()
             }
@@ -4520,7 +4755,7 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let tokens = self.current_theme.tokens(&self.custom_colors);
+        let tokens = self.resolved_tokens();
         if !self.app_state.is_unlocked() {
             return self.unlock_view(tokens);
         }
@@ -4529,7 +4764,9 @@ impl App {
         let topbar = self.topbar_view(tokens);
         let now = Instant::now();
         let active_copied = self.anim.copied_id(now);
+        let slide_offset = self.anim.view_slide_offset(now);
         let split_pane = is_split_pane_width(self.window_width);
+        let wide_detail = self.window_width >= 1220.0;
 
         let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Logins => {
@@ -4556,7 +4793,9 @@ impl App {
                         self.now_subsec,
                         self.anim.strength_displayed(),
                         active_copied,
+                        slide_offset,
                         split_pane,
+                        wide_detail,
                         self.saving,
                         self.lang,
                         tokens,
@@ -4574,6 +4813,7 @@ impl App {
                         self.now_unix,
                         self.now_subsec,
                         active_copied,
+                        slide_offset,
                         &self.totp_codes_service,
                         &self.backup_codes_input,
                         &self.attach_targets,
@@ -4592,6 +4832,7 @@ impl App {
                 self.hibp_running,
                 self.hibp_results.as_deref(),
                 self.hibp_error.as_deref(),
+                slide_offset,
                 self.lang,
                 tokens,
             ),
@@ -4607,6 +4848,24 @@ impl App {
                 self.restore_busy,
                 self.restore_summary.as_deref(),
                 self.email_sync_view_data(),
+                views::backups::BackupsSwitchProgress {
+                    restore_overwrite: self.anim.switch_progress(
+                        "restore_overwrite",
+                        self.restore_overwrite,
+                        now,
+                    ),
+                    email_save_in_vault: self.anim.switch_progress(
+                        "email_save_in_vault",
+                        self.email_save_in_vault,
+                        now,
+                    ),
+                    email_restore_overwrite: self.anim.switch_progress(
+                        "email_restore_overwrite",
+                        self.email_restore_overwrite,
+                        now,
+                    ),
+                },
+                slide_offset,
                 &self.pw_vis,
                 self.lang,
                 tokens,
@@ -4622,6 +4881,7 @@ impl App {
                         self.wallet_editor.as_ref(),
                         self.pending_confirm.as_ref(),
                         active_copied,
+                        slide_offset,
                         split_pane,
                         self.is_pro_enabled(ProFeature::Wallets),
                         self.saving,
@@ -4641,6 +4901,7 @@ impl App {
                         self.pending_safe_delete_id.as_deref(),
                         self.is_pro_enabled(ProFeature::DigitalSafe),
                         self.safe_busy,
+                        slide_offset,
                         self.lang,
                         tokens,
                     )
@@ -4653,6 +4914,33 @@ impl App {
                 self.current_theme,
                 &self.custom_colors,
                 self.font_pref,
+                self.ui_density,
+                views::settings::ColorStudioViewData {
+                    target: self.color_target,
+                    hue: self.studio_h,
+                    sat: self.studio_s,
+                    val: self.studio_v,
+                    sw_glass_mode: self.anim.switch_progress(
+                        "glass_mode",
+                        self.custom_colors.glass_mode,
+                        now,
+                    ),
+                    sw_backdrop_blur: self.anim.switch_progress(
+                        "backdrop_blur",
+                        self.custom_colors.backdrop_blur,
+                        now,
+                    ),
+                    sw_auto_harmonize: self.anim.switch_progress(
+                        "auto_harmonize",
+                        self.custom_colors.auto_harmonize,
+                        now,
+                    ),
+                    sw_auto_updates: self.anim.switch_progress(
+                        "auto_updates",
+                        self.auto_check_updates,
+                        now,
+                    ),
+                },
                 self.auto_lock_secs(),
                 views::settings::LicenseViewData {
                     status: &self.license_status,
@@ -4681,6 +4969,7 @@ impl App {
                 &self.passgen,
                 self.anim.strength_displayed(),
                 active_copied,
+                slide_offset,
                 views::settings::UpdatesViewData {
                     current_version: env!("CARGO_PKG_VERSION"),
                     auto_check: self.auto_check_updates,
@@ -4712,27 +5001,119 @@ impl App {
         .on_press(Message::StartSidebarResize)
         .interaction(mouse::Interaction::ResizingHorizontally);
 
-        let base_shell: Element<'_, Message> = container(
+        // True mirrored Arabic RTL: Sidebar on Right, List in Center, Detail on Left!
+        let shell_row = if self.lang.is_rtl() {
+            row![
+                container(workspace).width(Length::Fill).height(Length::Fill),
+                resize_handle,
+                sidebar,
+            ]
+            .height(Length::Fill)
+        } else {
             row![
                 sidebar,
                 resize_handle,
-                container(workspace).width(Length::Fill).height(Length::Fill)
+                container(workspace).width(Length::Fill).height(Length::Fill),
             ]
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(workspace_bg_style(tokens))
-        .into();
+            .height(Length::Fill)
+        };
 
+        let base_shell: Element<'_, Message> = container(shell_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(workspace_bg_style(tokens))
+            .into();
+
+        let mut layers: Vec<Element<'_, Message>> = vec![base_shell];
+        if self.shortcuts_modal_open {
+            layers.push(self.shortcuts_modal_overlay(tokens));
+        }
         if let Some(toast_overlay) = self.floating_toast_overlay(tokens) {
-            stack([base_shell, toast_overlay])
+            layers.push(toast_overlay);
+        }
+
+        if layers.len() == 1 {
+            layers.pop().unwrap()
+        } else {
+            stack(layers)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
-        } else {
-            base_shell
         }
+    }
+
+    /// Clean centered Keyboard Shortcuts popover modal toggled from the `?` button in Topbar.
+    fn shortcuts_modal_overlay(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
+        let bold = active_ui_font_semibold();
+        let items: [(&str, Key); 8] = [
+            ("Ctrl+K / Ctrl+F", Key::ShortcutDescSearch),
+            ("↑ / ↓", Key::ShortcutDescNav),
+            ("Ctrl+C", Key::ShortcutDescCopyPw),
+            ("Ctrl+Shift+C", Key::ShortcutDescCopyEmail),
+            ("Ctrl+T", Key::ShortcutDescCopyTotp),
+            ("Ctrl+N", Key::ShortcutDescNew),
+            ("Ctrl+L", Key::ShortcutDescLock),
+            ("Esc", Key::ShortcutDescEsc),
+        ];
+
+        let mut rows = column![
+            row![
+                icon(Icon::HelpCircle, 16.0, tokens.accent),
+                t(self.lang, Key::ShortcutsModalTitle)
+                    .size(sz(16.0))
+                    .font(bold),
+                space::horizontal(),
+                button(icon(Icon::Close, 14.0, tokens.text_muted))
+                    .on_press(Message::ToggleShortcutsModal)
+                    .padding(Padding::from([5, 7]))
+                    .style(ghost_btn(tokens)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            hairline(tokens),
+        ]
+        .spacing(8);
+
+        for (combo, desc_key) in items {
+            let r = if self.lang.is_rtl() {
+                row![
+                    kbd_hint(combo, tokens),
+                    space::horizontal(),
+                    t(self.lang, desc_key).size(sz(12.5)),
+                ]
+            } else {
+                row![
+                    t(self.lang, desc_key).size(sz(12.5)),
+                    space::horizontal(),
+                    kbd_hint(combo, tokens),
+                ]
+            }
+            .spacing(12)
+            .align_y(Alignment::Center);
+
+            rows = rows.push(
+                container(r)
+                    .padding(Padding::from([8, 12]))
+                    .width(Length::Fill)
+                    .style(detail_row_style(tokens)),
+            );
+        }
+
+        let card = container(rows)
+            .width(Length::Fixed(460.0))
+            .padding(Padding::from([20, 22]))
+            .style(hero_card_style(tokens));
+
+        mouse_area(
+            container(card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(modal_backdrop_style(tokens)),
+        )
+        .on_press(Message::ToggleShortcutsModal)
+        .into()
     }
 
     /// Floating bottom-right toast pill with active draining 20s clipboard countdown bar.
@@ -4856,23 +5237,23 @@ impl App {
             .max_width(360.0)
             .style(floating_toast_style(tokens, is_err, enter));
 
+        let bottom_row = if self.lang.is_rtl() {
+            row![toast_pill, space::horizontal()].width(Length::Fill)
+        } else {
+            row![space::horizontal(), toast_pill].width(Length::Fill)
+        };
+
         Some(
-            container(
-                column![
-                    space::vertical(),
-                    row![space::horizontal(), toast_pill].width(Length::Fill),
-                ]
-                .height(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
-                top: 0.0,
-                right: 20.0,
-                bottom: (18 + bottom_offset) as f32,
-                left: 20.0,
-            })
-            .into(),
+            container(column![space::vertical(), bottom_row].height(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 20.0,
+                    bottom: (18 + bottom_offset) as f32,
+                    left: 20.0,
+                })
+                .into(),
         )
     }
 
@@ -4885,75 +5266,94 @@ impl App {
             format!("{:02}:{:02}", remaining / 60, remaining % 60)
         };
 
-        let mut top_row = row![
-            t(self.lang, self.active_tab_title_key()).size(16),
-            space::horizontal(),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let bold = active_ui_font_semibold();
+        let title_el = t(self.lang, self.active_tab_title_key())
+            .size(sz(16.0))
+            .font(bold);
 
-        if let Some(ref info) = self.update_available {
-            top_row = top_row.push(
-                button(
-                    txt(format!(
-                        "{} v{}",
-                        tr(self.lang, Key::UpdateAvailable),
-                        info.version
-                    ))
-                    .size(11)
-                    .color(tokens.accent_text),
-                )
-                .on_press(Message::OpenUpdatesTab)
-                .padding(Padding::from([4, 10]))
-                .style(primary_btn(tokens)),
-            );
+        let help_btn = tooltip(
+            button(icon(Icon::HelpCircle, 15.0, tokens.text_muted))
+                .on_press(Message::ToggleShortcutsModal)
+                .padding(Padding::from([5, 7]))
+                .style(ghost_btn(tokens)),
+            container(t(self.lang, Key::ShortcutsModalTitle).size(12))
+                .padding(Padding::from([5, 10]))
+                .style(tooltip_style(tokens)),
+            tooltip::Position::Bottom,
+        )
+        .gap(6);
+
+        let timer_pill = container(
+            row![
+                icon(Icon::ClockOtp, 12.0, tokens.text_muted),
+                txt(timer_text).size(sz(11.0)).color(tokens.text_muted),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([4, 9]))
+        .style(theme::kbd_badge_style(tokens));
+
+        let lock_btn = tooltip(
+            button(
+                row![
+                    icon(Icon::Lock, 14.0, tokens.danger),
+                    kbd_hint("Ctrl+L", tokens),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::LockVault)
+            .padding(Padding::from([5, 8]))
+            .style(ghost_danger_btn(tokens)),
+            container(t(self.lang, Key::LockVault).size(12))
+                .padding(Padding::from([5, 10]))
+                .style(tooltip_style(tokens)),
+            tooltip::Position::Bottom,
+        )
+        .gap(6);
+
+        let update_opt: Option<Element<'_, Message>> = self.update_available.as_ref().map(|info| {
+            button(
+                txt(format!(
+                    "{} v{}",
+                    tr(self.lang, Key::UpdateAvailable),
+                    info.version
+                ))
+                .size(sz(11.0))
+                .color(tokens.accent_text),
+            )
+            .on_press(Message::OpenUpdatesTab)
+            .padding(Padding::from([4, 10]))
+            .style(primary_btn(tokens))
+            .into()
+        });
+
+        let mut top_row = row![].spacing(8).align_y(Alignment::Center);
+        if self.lang.is_rtl() {
+            top_row = top_row.push(lock_btn).push(timer_pill).push(help_btn);
+            if let Some(u) = update_opt {
+                top_row = top_row.push(u);
+            }
+            top_row = top_row.push(space::horizontal()).push(title_el);
+        } else {
+            top_row = top_row.push(title_el).push(space::horizontal());
+            if let Some(u) = update_opt {
+                top_row = top_row.push(u);
+            }
+            top_row = top_row.push(help_btn).push(timer_pill).push(lock_btn);
         }
 
-        top_row = top_row
-            .push(
-                container(
-                    row![
-                        icon(Icon::ClockOtp, 12.0, tokens.text_muted),
-                        txt(timer_text).size(11).color(tokens.text_muted),
-                    ]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-                )
-                .padding(Padding::from([4, 9]))
-                .style(theme::kbd_badge_style(tokens)),
-            )
-            .push(
-                tooltip(
-                    button(
-                        row![
-                            icon(Icon::Lock, 14.0, tokens.danger),
-                            kbd_hint("Ctrl+L", tokens),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::LockVault)
-                    .padding(Padding::from([5, 8]))
-                    .style(ghost_danger_btn(tokens)),
-                    container(t(self.lang, Key::LockVault).size(12))
-                        .padding(Padding::from([5, 10]))
-                        .style(tooltip_style(tokens)),
-                    tooltip::Position::Bottom,
-                )
-                .gap(6),
-            );
-
         container(top_row)
-            .height(Length::Fixed(48.0))
+            .height(Length::Fixed(50.0))
             .width(Length::Fill)
-            .padding(Padding::from([0, 18]))
-            .center_y(Length::Fixed(48.0))
+            .padding(Padding::from([0, 20]))
+            .center_y(Length::Fixed(50.0))
             .style(topbar_style(tokens))
             .into()
     }
 
     fn sidebar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
-        // 6 primary vault tabs — each with a 100% unique SVG icon. Settings lives in footer below.
         let tabs: [(NavTab, Icon, Key); 6] = [
             (NavTab::Logins, Icon::Key, Key::TabLogins),
             (NavTab::Totp, Icon::ClockOtp, Key::TabTotp),
@@ -4965,20 +5365,42 @@ impl App {
 
         let rail_width = self.sidebar_width.clamp(SIDEBAR_MIN_W, SIDEBAR_MAX_W);
         let show_labels = rail_width >= SIDEBAR_LABEL_THRESHOLD;
+        let is_rtl = self.lang.is_rtl();
+        let tip_pos = if is_rtl {
+            tooltip::Position::Left
+        } else {
+            tooltip::Position::Right
+        };
+        let bold = active_ui_font_semibold();
 
         let top_header: Element<'_, Message> = if show_labels {
-            row![
-                brand_emblem(19.0, tokens.accent),
-                txt(tr(self.lang, Key::AppName)).size(14),
-                space::horizontal(),
-                button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
-                    .on_press(Message::ToggleRail)
-                    .padding(Padding::from([5, 6]))
-                    .style(ghost_btn(tokens)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .into()
+            if is_rtl {
+                row![
+                    button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
+                        .on_press(Message::ToggleRail)
+                        .padding(Padding::from([5, 6]))
+                        .style(ghost_btn(tokens)),
+                    space::horizontal(),
+                    txt(tr(self.lang, Key::AppName)).size(sz(14.0)).font(bold),
+                    brand_emblem(19.0, tokens.accent),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                row![
+                    brand_emblem(19.0, tokens.accent),
+                    txt(tr(self.lang, Key::AppName)).size(sz(14.0)).font(bold),
+                    space::horizontal(),
+                    button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
+                        .on_press(Message::ToggleRail)
+                        .padding(Padding::from([5, 6]))
+                        .style(ghost_btn(tokens)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into()
+            }
         } else {
             container(
                 button(brand_emblem(20.0, tokens.accent))
@@ -4991,14 +5413,25 @@ impl App {
             .into()
         };
 
-        let mut nav = column![
-            container(top_header).padding(Padding::from([4, 4])),
-            Space::new().height(4),
-            hairline(tokens),
-            Space::new().height(4),
-        ]
-        .spacing(3);
+        // Smoothly sliding vertical active-tab indicator bar (GPU Canvas)
+        const ROW_H: f32 = 38.0;
+        const ROW_GAP: f32 = 4.0;
+        let stride = ROW_H + ROW_GAP;
+        let total_nav_h = tabs.len() as f32 * ROW_H + (tabs.len() - 1) as f32 * ROW_GAP;
+        let nav_pos = self.anim.nav_position(Instant::now());
+        let pill_h = 20.0;
+        let pill_y = nav_pos * stride + (ROW_H - pill_h) * 0.5;
+        let show_primary_pill = primary_nav_slot(self.active_tab).is_some();
 
+        let indicator_strip = sidebar_sliding_indicator(
+            pill_y,
+            pill_h,
+            total_nav_h,
+            show_primary_pill,
+            tokens.accent,
+        );
+
+        let mut nav_buttons = column![].spacing(ROW_GAP as u32).width(Length::Fill);
         for (tab, ic, key) in tabs {
             let active = self.active_tab == tab;
             let ic_color = if active {
@@ -5006,32 +5439,35 @@ impl App {
             } else {
                 tokens.text_muted
             };
-            let bar_color = if active {
-                tokens.accent
-            } else {
-                Color::TRANSPARENT
-            };
-            let accent_bar = container(Space::new())
-                .width(Length::Fixed(2.0))
-                .height(Length::Fixed(18.0))
-                .style(accent_bar_style(bar_color));
 
             let btn_content: Element<'_, Message> = if show_labels {
-                row![accent_bar, icon(ic, 16.0, ic_color), t(self.lang, key).size(13)]
+                if is_rtl {
+                    row![
+                        space::horizontal(),
+                        t(self.lang, key).size(sz(13.0)),
+                        icon(ic, 16.0, ic_color),
+                    ]
                     .spacing(10)
                     .align_y(Alignment::Center)
                     .into()
+                } else {
+                    row![icon(ic, 16.0, ic_color), t(self.lang, key).size(sz(13.0))]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .into()
+                }
             } else {
-                row![accent_bar, icon(ic, 17.0, ic_color)]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
+                container(icon(ic, 17.0, ic_color))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill)
                     .into()
             };
 
             let raw_btn = button(btn_content)
                 .on_press(Message::SelectTab(tab))
                 .width(Length::Fill)
-                .padding(Padding::from([9, 8]))
+                .height(Length::Fixed(ROW_H))
+                .padding(Padding::from([0, 10]))
                 .style(nav_rail_btn(tokens, active));
 
             let nav_item: Element<'_, Message> = if show_labels {
@@ -5042,16 +5478,31 @@ impl App {
                     container(t(self.lang, key).size(12))
                         .padding(Padding::from([5, 10]))
                         .style(tooltip_style(tokens)),
-                    tooltip::Position::Right,
+                    tip_pos,
                 )
                 .gap(8)
                 .into()
             };
 
-            nav = nav.push(nav_item);
+            nav_buttons = nav_buttons.push(nav_item);
         }
 
-        // Separated footer utility slot: Settings (above Lock) + Lock
+        let nav_with_slider = if is_rtl {
+            row![nav_buttons, indicator_strip].spacing(4)
+        } else {
+            row![indicator_strip, nav_buttons].spacing(4)
+        };
+
+        let nav = column![
+            container(top_header).padding(Padding::from([4, 4])),
+            Space::new().height(4),
+            hairline(tokens),
+            Space::new().height(6),
+            nav_with_slider,
+        ]
+        .spacing(3);
+
+        // Separated footer utility slot: Settings + Lock (clean, no cramped shortcut dump!)
         let settings_active = self.active_tab == NavTab::Settings;
         let settings_ic_color = if settings_active {
             tokens.accent
@@ -5059,7 +5510,7 @@ impl App {
             tokens.text_muted
         };
         let settings_bar = container(Space::new())
-            .width(Length::Fixed(2.0))
+            .width(Length::Fixed(3.0))
             .height(Length::Fixed(18.0))
             .style(accent_bar_style(if settings_active {
                 tokens.accent
@@ -5067,25 +5518,38 @@ impl App {
                 Color::TRANSPARENT
             }));
         let settings_raw = button(if show_labels {
-            Element::from(
-                row![
-                    settings_bar,
-                    icon(Icon::Sliders, 15.0, settings_ic_color),
-                    t(self.lang, Key::TabSettings).size(13),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
+            if is_rtl {
+                Element::from(
+                    row![
+                        space::horizontal(),
+                        t(self.lang, Key::TabSettings).size(sz(13.0)),
+                        icon(Icon::Sliders, 15.0, settings_ic_color),
+                        settings_bar,
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+            } else {
+                Element::from(
+                    row![
+                        settings_bar,
+                        icon(Icon::Sliders, 15.0, settings_ic_color),
+                        t(self.lang, Key::TabSettings).size(sz(13.0)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+            }
         } else {
             Element::from(
-                row![settings_bar, icon(Icon::Sliders, 16.0, settings_ic_color)]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                container(icon(Icon::Sliders, 16.0, settings_ic_color))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
             )
         })
         .on_press(Message::SelectTab(NavTab::Settings))
         .width(Length::Fill)
-        .padding(Padding::from([8, 8]))
+        .padding(Padding::from([9, 8]))
         .style(nav_rail_btn(tokens, settings_active));
 
         let settings_btn: Element<'_, Message> = if show_labels {
@@ -5096,24 +5560,36 @@ impl App {
                 container(t(self.lang, Key::TabSettings).size(12))
                     .padding(Padding::from([5, 10]))
                     .style(tooltip_style(tokens)),
-                tooltip::Position::Right,
+                tip_pos,
             )
             .gap(8)
             .into()
         };
 
         let lock_btn: Element<'_, Message> = if show_labels {
-            button(
-                row![
-                    icon(Icon::Lock, 14.0, tokens.danger),
-                    t(self.lang, Key::LockVault).size(13),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
+            button(if is_rtl {
+                Element::from(
+                    row![
+                        space::horizontal(),
+                        t(self.lang, Key::LockVault).size(sz(13.0)),
+                        icon(Icon::Lock, 14.0, tokens.danger),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+            } else {
+                Element::from(
+                    row![
+                        icon(Icon::Lock, 14.0, tokens.danger),
+                        t(self.lang, Key::LockVault).size(sz(13.0)),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+            })
             .on_press(Message::LockVault)
             .width(Length::Fill)
-            .padding(Padding::from([8, 10]))
+            .padding(Padding::from([9, 10]))
             .style(ghost_danger_btn(tokens))
             .into()
         } else {
@@ -5129,30 +5605,19 @@ impl App {
                 container(t(self.lang, Key::LockVault).size(12))
                     .padding(Padding::from([5, 10]))
                     .style(tooltip_style(tokens)),
-                tooltip::Position::Right,
+                tip_pos,
             )
             .gap(8)
             .into()
         };
 
-        let mut footer = column![
+        let footer = column![
             hairline(tokens),
             Space::new().height(4),
             settings_btn,
             lock_btn,
         ]
         .spacing(4);
-
-        if show_labels {
-            footer = footer.push(
-                container(
-                    t(self.lang, Key::ShortcutsHint)
-                        .size(10)
-                        .color(tokens.text_muted),
-                )
-                .padding(Padding::from([6, 6])),
-            );
-        }
 
         container(
             column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
@@ -5439,6 +5904,18 @@ impl App {
     }
 }
 
+fn primary_nav_slot(tab: NavTab) -> Option<usize> {
+    match tab {
+        NavTab::Logins => Some(0),
+        NavTab::Totp => Some(1),
+        NavTab::Audit => Some(2),
+        NavTab::Backups => Some(3),
+        NavTab::Wallets => Some(4),
+        NavTab::Safe => Some(5),
+        NavTab::Settings => None,
+    }
+}
+
 fn format_attempts_left(lang: Lang, remaining: u8) -> String {
     match lang {
         Lang::En => {
@@ -5496,6 +5973,8 @@ mod tests {
         assert!(!Message::Tick.is_user_activity());
         assert!(!Message::AnimTick.is_user_activity());
         assert!(!Message::WindowResized(1280.0).is_user_activity());
+        assert!(!Message::FlushConfigSave.is_user_activity());
+        assert!(!Message::BackdropApplied.is_user_activity());
         assert!(!Message::VaultSaved {
             session_id: 1,
             result: Err("err".into()),

@@ -7,13 +7,13 @@ use masterpasswd_core::vault::{VaultPayload, Wallet};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    accent_bar_style, active_mono_font, detail_row_style, flat_row_btn, ghost_btn,
-    ghost_danger_btn, glass_card_style, input_style, list_pane_style, primary_btn, secondary_btn,
-    ThemeTokens,
+    accent_bar_style, active_mono_font, active_ui_font_semibold, avatar_color_for_tokens,
+    detail_row_style, flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style,
+    hero_avatar_style, input_style, list_pane_style, primary_btn, secondary_btn, sz, ThemeTokens,
 };
 use crate::views::{
-    badge, centered_sheet, copy_btn_ghost, empty_state_card, hairline, kbd_hint, pro_badge_btn,
-    v_hairline,
+    animated_detail_sheet, badge, centered_sheet, copy_btn_ghost, empty_state_card, hairline,
+    kbd_hint, pro_badge_btn, v_hairline,
 };
 use crate::{Message, PendingConfirm, WalletEditorState};
 
@@ -42,6 +42,7 @@ pub fn wallets_view<'a>(
     editor: Option<&'a WalletEditorState>,
     pending_confirm: Option<&'a PendingConfirm>,
     active_copied_id: Option<&'a str>,
+    slide_offset: f32,
     is_split_pane: bool,
     wallets_pro_enabled: bool,
     saving: bool,
@@ -51,9 +52,10 @@ pub fn wallets_view<'a>(
     // Narrow single-pane fallback
     if !is_split_pane {
         if let Some(ed) = editor {
-            return scrollable(centered_sheet(
+            return scrollable(animated_detail_sheet(
                 wallet_editor_panel(ed, revealed_editor_fields, saving, lang, tokens),
-                740.0,
+                860.0,
+                slide_offset,
             ))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -61,7 +63,7 @@ pub fn wallets_view<'a>(
         }
         if let Some(id) = selected_wallet_id {
             if let Some(w) = payload.get_wallet(id) {
-                return scrollable(centered_sheet(
+                return scrollable(animated_detail_sheet(
                     wallet_detail_panel(
                         w,
                         revealed_fields,
@@ -72,7 +74,8 @@ pub fn wallets_view<'a>(
                         lang,
                         tokens,
                     ),
-                    740.0,
+                    860.0,
+                    slide_offset,
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -243,13 +246,14 @@ pub fn wallets_view<'a>(
     .style(list_pane_style(tokens));
 
     let right_pane: Element<'a, Message> = if let Some(ed) = editor {
-        centered_sheet(
+        animated_detail_sheet(
             wallet_editor_panel(ed, revealed_editor_fields, saving, lang, tokens),
-            740.0,
+            960.0,
+            slide_offset,
         )
     } else if let Some(id) = selected_wallet_id {
         if let Some(w) = payload.get_wallet(id) {
-            centered_sheet(
+            animated_detail_sheet(
                 wallet_detail_panel(
                     w,
                     revealed_fields,
@@ -260,7 +264,8 @@ pub fn wallets_view<'a>(
                     lang,
                     tokens,
                 ),
-                740.0,
+                960.0,
+                slide_offset,
             )
         } else {
             empty_wallet_panel(wallets_pro_enabled, lang, tokens)
@@ -273,9 +278,15 @@ pub fn wallets_view<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    row![left_pane, v_hairline(tokens), right_container]
-        .height(Length::Fill)
-        .into()
+    if lang.is_rtl() {
+        row![right_container, v_hairline(tokens), left_pane]
+            .height(Length::Fill)
+            .into()
+    } else {
+        row![left_pane, v_hairline(tokens), right_container]
+            .height(Length::Fill)
+            .into()
+    }
 }
 
 fn empty_wallet_panel<'a>(
@@ -369,10 +380,26 @@ fn wallet_detail_panel<'a>(
         );
     }
 
+    let av_color = avatar_color_for_tokens(&wallet.name, tokens);
+    let bold = active_ui_font_semibold();
+    let initial = wallet
+        .name
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "W".to_string());
+    let avatar = container(txt(initial).size(sz(22.0)).font(bold).color(av_color))
+        .width(Length::Fixed(52.0))
+        .height(Length::Fixed(52.0))
+        .center_x(Length::Fixed(52.0))
+        .center_y(Length::Fixed(52.0))
+        .style(hero_avatar_style(av_color));
+
     let hero_card = container(
         row![
+            avatar,
             column![
-                txt_lang(&wallet.name, lang).size(22),
+                txt_lang(&wallet.name, lang).size(sz(24.0)).font(bold),
                 badge(
                     wallet_type_label(wallet.wallet_type.as_str(), lang),
                     tokens.accent
@@ -383,10 +410,10 @@ fn wallet_detail_panel<'a>(
             .width(Length::Fill),
             actions,
         ]
-        .spacing(12)
+        .spacing(16)
         .align_y(Alignment::Center),
     )
-    .padding(Padding::from([16, 18]))
+    .padding(Padding::from([18, 22]))
     .width(Length::Fill)
     .style(glass_card_style(tokens));
 

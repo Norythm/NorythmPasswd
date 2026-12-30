@@ -9,7 +9,7 @@ use crate::theme::{
     primary_btn, secondary_btn, ThemeTokens,
 };
 use crate::views::{
-    badge, centered_sheet, empty_state_card, format_bytes, hairline, kbd_hint, pro_badge_btn,
+    animated_detail_sheet, badge, empty_state_card, format_bytes, hairline, kbd_hint, pro_badge_btn,
 };
 use crate::{Message, NavTab};
 
@@ -21,6 +21,7 @@ pub fn safe_view<'a>(
     pending_delete_id: Option<&'a str>,
     safe_pro_enabled: bool,
     safe_busy: bool,
+    slide_offset: f32,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -240,7 +241,7 @@ pub fn safe_view<'a>(
         );
     }
 
-    scrollable(centered_sheet(content, 760.0))
+    scrollable(animated_detail_sheet(content, 920.0, slide_offset))
         .width(Length::Fill)
         .height(Length::Fill)
         .into()

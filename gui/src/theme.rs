@@ -9,13 +9,30 @@ use iced::widget::{button, container, pick_list, progress_bar, rule, text_editor
 use iced::{Background, Border, Color, Font, Radians, Shadow, Theme, Vector};
 use serde::{Deserialize, Serialize};
 
-const BUNDLED_SANS_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
-const BUNDLED_SANS_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
-const BUNDLED_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
-const BUNDLED_ARABIC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+use crate::i18n::Lang;
 
-pub const GLASS_OPACITY_MIN: f32 = 0.60;
-pub const GLASS_OPACITY_MAX: f32 = 0.96;
+// Bundled OFL static fonts (Regular + SemiBold) for crisp Latin, Arabic, and Monospace rendering.
+const FONT_INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+const FONT_INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+const FONT_IBM_AR_REGULAR: &[u8] = include_bytes!("../assets/fonts/IBMPlexSansArabic-Regular.ttf");
+const FONT_IBM_AR_SEMIBOLD: &[u8] =
+    include_bytes!("../assets/fonts/IBMPlexSansArabic-SemiBold.ttf");
+const FONT_JAKARTA_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
+const FONT_JAKARTA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const FONT_OUTFIT_REGULAR: &[u8] = include_bytes!("../assets/fonts/Outfit-Regular.ttf");
+const FONT_OUTFIT_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
+const FONT_MANROPE_REGULAR: &[u8] = include_bytes!("../assets/fonts/Manrope-Regular.ttf");
+const FONT_MANROPE_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Manrope-SemiBold.ttf");
+const FONT_SPACE_REGULAR: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-Regular.ttf");
+const FONT_SPACE_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/SpaceGrotesk-SemiBold.ttf");
+const FONT_CAIRO_REGULAR: &[u8] = include_bytes!("../assets/fonts/Cairo-Regular.ttf");
+const FONT_CAIRO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Cairo-SemiBold.ttf");
+const FONT_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+const FONT_NOTO_AR_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+
+/// True frosted-glass alpha bounds (`15%–95%`, default `45%`).
+pub const GLASS_OPACITY_MIN: f32 = 0.15;
+pub const GLASS_OPACITY_MAX: f32 = 0.95;
 
 /// Unified 4/8/12/16/24px spacing rhythm across all screens.
 #[allow(dead_code)]
@@ -41,69 +58,259 @@ pub mod radius {
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
     #[default]
-    #[serde(alias = "obsidian_dark")]
-    Dark,
-    #[serde(alias = "slate_light")]
-    Light,
+    #[serde(alias = "dark", alias = "obsidian_dark")]
+    Obsidian,
+    #[serde(alias = "glassy")]
+    FrostedGlass,
+    PitchOled,
+    TokyoNight,
+    CatppuccinMocha,
+    NordFrost,
+    RosePine,
+    Dracula,
+    EmeraldNight,
+    #[serde(alias = "light", alias = "slate_light")]
+    AlabasterLight,
+    WarmPaper,
     Monochrome,
-    Glassy,
 }
 
 impl AppTheme {
-    pub const ALL: [AppTheme; 4] = [Self::Dark, Self::Light, Self::Monochrome, Self::Glassy];
+    pub const ALL: [AppTheme; 12] = [
+        Self::Obsidian,
+        Self::FrostedGlass,
+        Self::PitchOled,
+        Self::TokyoNight,
+        Self::CatppuccinMocha,
+        Self::NordFrost,
+        Self::RosePine,
+        Self::Dracula,
+        Self::EmeraldNight,
+        Self::AlabasterLight,
+        Self::WarmPaper,
+        Self::Monochrome,
+    ];
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
+            Self::Obsidian => "Obsidian",
+            Self::FrostedGlass => "Frosted Glass",
+            Self::PitchOled => "Pitch OLED",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::NordFrost => "Nord Frost",
+            Self::RosePine => "Rosé Pine",
+            Self::Dracula => "Dracula",
+            Self::EmeraldNight => "Emerald Night",
+            Self::AlabasterLight => "Alabaster Light",
+            Self::WarmPaper => "Warm Paper",
             Self::Monochrome => "Monochrome",
-            Self::Glassy => "Glassy",
         }
     }
 
     pub fn is_glassy(self) -> bool {
-        matches!(self, Self::Glassy)
+        matches!(self, Self::FrostedGlass)
     }
 
-    pub fn base_tokens(self, glass_opacity: f32) -> ThemeTokens {
-        self.base_tokens_with_blur(glass_opacity, true)
+    pub fn is_light_base(self) -> bool {
+        matches!(self, Self::AlabasterLight | Self::WarmPaper)
     }
 
-    pub fn base_tokens_with_blur(self, glass_opacity: f32, backdrop_blur: bool) -> ThemeTokens {
-        let alpha = glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
+    /// Solid base palette for each of the 12 crafted themes.
+    pub fn solid_tokens(self) -> ThemeTokens {
         match self {
-            Self::Dark => ThemeTokens {
+            Self::Obsidian => ThemeTokens {
                 is_glassy: false,
                 is_light: false,
-                rail: rgb(10, 12, 18),         // Level 0: deep rail
-                list_bg: rgb(13, 16, 23),      // Level 1: list pane
-                bg: rgb(15, 19, 27),           // Level 1: canvas
-                surface: rgb(22, 27, 37),      // Level 2: cards
-                surface_elevated: rgb(28, 34, 47), // Level 3: inputs / sheets / toasts
-                surface_hover: rgb(35, 43, 59),
+                rail: rgb(11, 13, 21),
+                list_bg: rgb(14, 17, 27),
+                bg: rgb(16, 19, 30),
+                surface: rgb(23, 27, 42),
+                surface_elevated: rgb(30, 35, 54),
+                surface_hover: rgb(38, 44, 68),
                 hairline: rgba(255, 255, 255, 0.08),
                 border: rgba(255, 255, 255, 0.16),
-                text: rgb(238, 242, 249),
-                text_muted: rgb(138, 151, 172),
-                accent: rgb(96, 165, 255),
-                accent_text: rgb(9, 13, 21),
-                pro_accent: rgb(245, 183, 66),
-                success: rgb(64, 204, 118),
-                warning: rgb(244, 180, 62),
-                danger: rgb(242, 92, 92),
+                text: rgb(240, 243, 252),
+                text_muted: rgb(144, 154, 180),
+                accent: rgb(139, 124, 255),
+                accent_text: rgb(12, 11, 24),
+                pro_accent: rgb(245, 186, 72),
+                success: rgb(68, 212, 130),
+                warning: rgb(245, 182, 66),
+                danger: rgb(245, 96, 108),
             },
-            Self::Light => ThemeTokens {
+            Self::FrostedGlass => ThemeTokens {
+                is_glassy: true,
+                is_light: false,
+                rail: rgb(15, 22, 38),
+                list_bg: rgb(14, 20, 35),
+                bg: rgb(12, 18, 32),
+                surface: rgb(26, 36, 58),
+                surface_elevated: rgb(34, 46, 74),
+                surface_hover: rgba(255, 255, 255, 0.13),
+                hairline: rgba(255, 255, 255, 0.14),
+                border: rgba(255, 255, 255, 0.24),
+                text: rgb(246, 250, 255),
+                text_muted: rgb(186, 202, 228),
+                accent: rgb(104, 188, 255),
+                accent_text: rgb(8, 14, 24),
+                pro_accent: rgb(252, 200, 92),
+                success: rgb(86, 226, 144),
+                warning: rgb(248, 194, 82),
+                danger: rgb(252, 110, 116),
+            },
+            Self::PitchOled => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(0, 0, 0),
+                list_bg: rgb(3, 3, 4),
+                bg: rgb(0, 0, 0),
+                surface: rgb(11, 12, 15),
+                surface_elevated: rgb(18, 20, 25),
+                surface_hover: rgb(26, 29, 36),
+                hairline: rgb(32, 35, 42),
+                border: rgb(56, 62, 74),
+                text: rgb(248, 250, 252),
+                text_muted: rgb(142, 150, 166),
+                accent: rgb(56, 189, 248),
+                accent_text: rgb(4, 12, 18),
+                pro_accent: rgb(251, 191, 36),
+                success: rgb(52, 211, 153),
+                warning: rgb(251, 191, 36),
+                danger: rgb(248, 113, 113),
+            },
+            Self::TokyoNight => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(22, 22, 30),
+                list_bg: rgb(25, 27, 38),
+                bg: rgb(26, 27, 38),
+                surface: rgb(36, 40, 59),
+                surface_elevated: rgb(45, 51, 74),
+                surface_hover: rgb(54, 62, 90),
+                hairline: rgba(169, 177, 214, 0.12),
+                border: rgba(169, 177, 214, 0.24),
+                text: rgb(192, 202, 245),
+                text_muted: rgb(122, 134, 176),
+                accent: rgb(122, 162, 247),
+                accent_text: rgb(20, 24, 36),
+                pro_accent: rgb(187, 154, 247),
+                success: rgb(158, 206, 106),
+                warning: rgb(224, 175, 104),
+                danger: rgb(247, 118, 142),
+            },
+            Self::CatppuccinMocha => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(24, 24, 37),
+                list_bg: rgb(27, 27, 42),
+                bg: rgb(30, 30, 46),
+                surface: rgb(42, 43, 62),
+                surface_elevated: rgb(49, 50, 68),
+                surface_hover: rgb(62, 64, 86),
+                hairline: rgba(205, 214, 244, 0.10),
+                border: rgba(205, 214, 244, 0.20),
+                text: rgb(205, 214, 244),
+                text_muted: rgb(147, 153, 178),
+                accent: rgb(203, 166, 247),
+                accent_text: rgb(24, 24, 37),
+                pro_accent: rgb(249, 226, 175),
+                success: rgb(166, 227, 161),
+                warning: rgb(250, 179, 135),
+                danger: rgb(243, 139, 168),
+            },
+            Self::NordFrost => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(39, 45, 56),
+                list_bg: rgb(43, 49, 61),
+                bg: rgb(46, 52, 64),
+                surface: rgb(59, 66, 82),
+                surface_elevated: rgb(67, 76, 94),
+                surface_hover: rgb(76, 86, 106),
+                hairline: rgba(216, 222, 233, 0.12),
+                border: rgba(216, 222, 233, 0.24),
+                text: rgb(236, 239, 244),
+                text_muted: rgb(166, 178, 198),
+                accent: rgb(136, 192, 208),
+                accent_text: rgb(32, 38, 48),
+                pro_accent: rgb(235, 203, 139),
+                success: rgb(163, 190, 140),
+                warning: rgb(235, 203, 139),
+                danger: rgb(191, 97, 106),
+            },
+            Self::RosePine => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(22, 20, 32),
+                list_bg: rgb(25, 23, 36),
+                bg: rgb(25, 23, 36),
+                surface: rgb(33, 31, 48),
+                surface_elevated: rgb(42, 39, 62),
+                surface_hover: rgb(54, 50, 78),
+                hairline: rgba(224, 222, 244, 0.10),
+                border: rgba(224, 222, 244, 0.20),
+                text: rgb(224, 222, 244),
+                text_muted: rgb(144, 140, 170),
+                accent: rgb(235, 188, 186),
+                accent_text: rgb(25, 23, 36),
+                pro_accent: rgb(246, 193, 119),
+                success: rgb(156, 207, 216),
+                warning: rgb(246, 193, 119),
+                danger: rgb(235, 111, 146),
+            },
+            Self::Dracula => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(33, 34, 44),
+                list_bg: rgb(37, 39, 51),
+                bg: rgb(40, 42, 54),
+                surface: rgb(52, 55, 70),
+                surface_elevated: rgb(62, 66, 86),
+                surface_hover: rgb(74, 79, 104),
+                hairline: rgba(248, 248, 242, 0.10),
+                border: rgba(248, 248, 242, 0.20),
+                text: rgb(248, 248, 242),
+                text_muted: rgb(152, 162, 196),
+                accent: rgb(189, 147, 249),
+                accent_text: rgb(28, 29, 38),
+                pro_accent: rgb(255, 121, 198),
+                success: rgb(80, 250, 123),
+                warning: rgb(255, 184, 108),
+                danger: rgb(255, 85, 85),
+            },
+            Self::EmeraldNight => ThemeTokens {
+                is_glassy: false,
+                is_light: false,
+                rail: rgb(7, 16, 14),
+                list_bg: rgb(10, 21, 18),
+                bg: rgb(11, 24, 20),
+                surface: rgb(17, 34, 29),
+                surface_elevated: rgb(23, 45, 38),
+                surface_hover: rgb(30, 58, 49),
+                hairline: rgba(167, 243, 208, 0.10),
+                border: rgba(167, 243, 208, 0.22),
+                text: rgb(236, 253, 245),
+                text_muted: rgb(134, 174, 160),
+                accent: rgb(52, 211, 153),
+                accent_text: rgb(6, 24, 18),
+                pro_accent: rgb(251, 191, 36),
+                success: rgb(74, 222, 128),
+                warning: rgb(251, 191, 36),
+                danger: rgb(248, 113, 113),
+            },
+            Self::AlabasterLight => ThemeTokens {
                 is_glassy: false,
                 is_light: true,
-                rail: rgb(236, 240, 246),      // Level 0: subtle cool sidebar
-                list_bg: rgb(244, 246, 250),   // Level 1: list pane
-                bg: rgb(246, 248, 252),        // Level 1: canvas
-                surface: rgb(255, 255, 255),   // Level 2: crisp elevated white cards
+                rail: rgb(238, 241, 247),
+                list_bg: rgb(245, 247, 251),
+                bg: rgb(246, 248, 252),
+                surface: rgb(255, 255, 255),
                 surface_elevated: rgb(255, 255, 255),
-                surface_hover: rgb(232, 237, 246),
-                hairline: rgb(220, 226, 236),
-                border: rgb(194, 204, 220),
-                text: rgb(15, 20, 30),         // High-contrast ink
+                surface_hover: rgb(233, 238, 247),
+                hairline: rgb(222, 228, 238),
+                border: rgb(196, 206, 222),
+                text: rgb(15, 20, 30),
                 text_muted: rgb(92, 103, 122),
                 accent: rgb(37, 99, 235),
                 accent_text: rgb(255, 255, 255),
@@ -112,104 +319,193 @@ impl AppTheme {
                 warning: rgb(180, 83, 9),
                 danger: rgb(190, 28, 28),
             },
+            Self::WarmPaper => ThemeTokens {
+                is_glassy: false,
+                is_light: true,
+                rail: rgb(238, 232, 222),
+                list_bg: rgb(245, 240, 231),
+                bg: rgb(248, 244, 236),
+                surface: rgb(255, 253, 249),
+                surface_elevated: rgb(255, 254, 251),
+                surface_hover: rgb(236, 228, 214),
+                hairline: rgb(224, 215, 201),
+                border: rgb(198, 186, 168),
+                text: rgb(34, 27, 22),
+                text_muted: rgb(116, 103, 90),
+                accent: rgb(194, 97, 44),
+                accent_text: rgb(255, 253, 250),
+                pro_accent: rgb(161, 98, 7),
+                success: rgb(22, 128, 68),
+                warning: rgb(180, 83, 9),
+                danger: rgb(185, 28, 28),
+            },
             Self::Monochrome => ThemeTokens {
                 is_glassy: false,
                 is_light: false,
                 rail: rgb(0, 0, 0),
-                list_bg: rgb(8, 8, 8),
-                bg: rgb(4, 4, 4),
-                surface: rgb(15, 15, 15),
+                list_bg: rgb(7, 7, 7),
+                bg: rgb(3, 3, 3),
+                surface: rgb(14, 14, 14),
                 surface_elevated: rgb(22, 22, 22),
-                surface_hover: rgb(32, 32, 32),
-                hairline: rgb(40, 40, 40),
-                border: rgb(72, 72, 72),
+                surface_hover: rgb(34, 34, 34),
+                hairline: rgb(42, 42, 42),
+                border: rgb(76, 76, 76),
                 text: rgb(255, 255, 255),
-                text_muted: rgb(154, 154, 154),
+                text_muted: rgb(156, 156, 156),
                 accent: rgb(255, 255, 255),
                 accent_text: rgb(0, 0, 0),
                 pro_accent: rgb(226, 226, 226),
                 success: rgb(228, 228, 228),
-                warning: rgb(198, 198, 198),
+                warning: rgb(196, 196, 196),
                 danger: rgb(242, 114, 114),
-            },
-            Self::Glassy if backdrop_blur => ThemeTokens {
-                is_glassy: true,
-                is_light: false,
-                bg: rgba(13, 18, 30, alpha),
-                rail: rgba(17, 23, 38, (alpha + 0.08).clamp(0.68, 0.96)),
-                list_bg: rgba(16, 22, 36, (alpha + 0.05).clamp(0.65, 0.95)),
-                surface: rgba(24, 32, 50, (alpha + 0.09).clamp(0.69, 0.96)),
-                surface_elevated: rgba(31, 41, 63, (alpha + 0.14).clamp(0.74, 0.98)),
-                surface_hover: rgba(255, 255, 255, 0.12),
-                hairline: rgba(255, 255, 255, 0.15),
-                border: rgba(255, 255, 255, 0.25),
-                text: rgb(246, 249, 255),
-                text_muted: rgb(182, 196, 219),
-                accent: rgb(118, 188, 255),
-                accent_text: rgb(8, 12, 20),
-                pro_accent: rgb(251, 197, 91),
-                success: rgb(86, 224, 140),
-                warning: rgb(248, 194, 82),
-                danger: rgb(250, 108, 108),
-            },
-            Self::Glassy => ThemeTokens {
-                // Self-contained rich frosted slate glass (works without OS compositor blur)
-                is_glassy: true,
-                is_light: false,
-                bg: rgb(16, 22, 35),
-                rail: rgb(21, 29, 45),
-                list_bg: rgb(19, 26, 41),
-                surface: rgba(31, 42, 65, 0.95),
-                surface_elevated: rgba(39, 52, 79, 0.98),
-                surface_hover: rgba(255, 255, 255, 0.11),
-                hairline: rgba(255, 255, 255, 0.15),
-                border: rgba(255, 255, 255, 0.25),
-                text: rgb(246, 249, 255),
-                text_muted: rgb(182, 196, 219),
-                accent: rgb(118, 188, 255),
-                accent_text: rgb(8, 12, 20),
-                pro_accent: rgb(251, 197, 91),
-                success: rgb(86, 224, 140),
-                warning: rgb(248, 194, 82),
-                danger: rgb(250, 108, 108),
             },
         }
     }
 
+    pub fn base_tokens(self, glass_opacity: f32) -> ThemeTokens {
+        self.base_tokens_with_glass(glass_opacity, self.is_glassy(), true)
+    }
+
+    /// Build tokens with optional true translucent frosted-glass layering (works on `FrostedGlass`
+    /// or ANY theme when `glass_enabled` is toggled on).
+    pub fn base_tokens_with_glass(
+        self,
+        glass_opacity: f32,
+        glass_enabled: bool,
+        backdrop_blur: bool,
+    ) -> ThemeTokens {
+        let mut t = self.solid_tokens();
+        let active_glass = self.is_glassy() || glass_enabled;
+        if !active_glass {
+            t.is_glassy = false;
+            return t;
+        }
+
+        let alpha = glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX);
+        t.is_glassy = true;
+
+        // Avoid double-stacking opaque layers: root canvas stays low-alpha so wallpaper bleeds
+        // through cleanly; rail & list pane stay airy; cards are subtly frosted with specular edges.
+        if backdrop_blur {
+            t.bg = with_alpha(t.bg, alpha);
+            t.rail = with_alpha(t.rail, (alpha * 0.72).clamp(0.12, 0.86));
+            t.list_bg = with_alpha(t.list_bg, (alpha * 0.48).clamp(0.08, 0.78));
+            t.surface = with_alpha(
+                if t.is_light {
+                    lighten(t.surface, 0.04)
+                } else {
+                    lighten(t.surface, 0.05)
+                },
+                (alpha + 0.14).clamp(0.26, 0.90),
+            );
+            t.surface_elevated = with_alpha(
+                if t.is_light {
+                    t.surface_elevated
+                } else {
+                    lighten(t.surface_elevated, 0.06)
+                },
+                (alpha + 0.22).clamp(0.38, 0.95),
+            );
+        } else {
+            // Self-contained frosted sheen when OS compositor blur is disabled
+            t.bg = with_alpha(t.bg, (alpha + 0.42).clamp(0.76, 0.98));
+            t.rail = with_alpha(t.rail, (alpha + 0.44).clamp(0.80, 0.98));
+            t.list_bg = with_alpha(t.list_bg, (alpha + 0.40).clamp(0.76, 0.96));
+            t.surface = with_alpha(lighten(t.surface, 0.04), (alpha + 0.46).clamp(0.84, 0.98));
+            t.surface_elevated =
+                with_alpha(lighten(t.surface_elevated, 0.05), (alpha + 0.50).clamp(0.90, 0.99));
+        }
+
+        if t.is_light {
+            t.surface_hover = rgba(15, 23, 42, 0.08);
+            t.hairline = rgba(255, 255, 255, 0.65);
+            t.border = rgba(15, 23, 42, 0.18);
+        } else {
+            t.surface_hover = rgba(255, 255, 255, 0.12);
+            t.hairline = rgba(255, 255, 255, 0.14);
+            t.border = rgba(255, 255, 255, 0.24);
+        }
+        t
+    }
+
     pub fn tokens(self, custom: &CustomColors) -> ThemeTokens {
-        let mut t = self.base_tokens_with_blur(custom.glass_opacity, custom.backdrop_blur);
+        let active_glass = self.is_glassy() || custom.glass_mode;
+        let mut t =
+            self.base_tokens_with_glass(custom.glass_opacity, active_glass, custom.backdrop_blur);
         if let Some(accent) = parse_hex_color(&custom.accent_hex) {
             t.accent = accent;
             t.accent_text = contrasting_ink(accent);
         }
         if let Some(bg) = parse_hex_color(&custom.bg_hex) {
-            let a = if self.is_glassy() && custom.backdrop_blur {
+            t.is_light = relative_luma(bg) > 0.55;
+            let a = if active_glass && custom.backdrop_blur {
                 custom.glass_opacity.clamp(GLASS_OPACITY_MIN, GLASS_OPACITY_MAX)
+            } else if active_glass {
+                (custom.glass_opacity + 0.42).clamp(0.76, 0.98)
             } else {
                 1.0
             };
-            t.is_light = relative_luma(bg) > 0.55;
             t.bg = with_alpha(bg, a);
-            t.rail = with_alpha(darken(bg, 0.88), (a + 0.08).min(0.98));
-            t.list_bg = with_alpha(darken(bg, 0.94), (a + 0.05).min(0.96));
+            t.rail = with_alpha(
+                darken(bg, 0.88),
+                if active_glass {
+                    (a * 0.78).clamp(0.14, 0.88)
+                } else {
+                    1.0
+                },
+            );
+            t.list_bg = with_alpha(
+                darken(bg, 0.94),
+                if active_glass {
+                    (a * 0.54).clamp(0.10, 0.80)
+                } else {
+                    1.0
+                },
+            );
+            if t.is_light {
+                t.hairline = if active_glass {
+                    rgba(255, 255, 255, 0.65)
+                } else {
+                    rgba(15, 23, 42, 0.12)
+                };
+                t.border = rgba(15, 23, 42, 0.20);
+                t.surface_hover = rgba(15, 23, 42, 0.08);
+            } else {
+                t.hairline = rgba(255, 255, 255, if active_glass { 0.14 } else { 0.09 });
+                t.border = rgba(255, 255, 255, if active_glass { 0.24 } else { 0.17 });
+                t.surface_hover = rgba(255, 255, 255, 0.10);
+            }
         }
         if let Some(surface) = parse_hex_color(&custom.surface_hex) {
-            let a = if self.is_glassy() && custom.backdrop_blur {
-                (custom.glass_opacity + 0.08).clamp(0.68, 0.96)
+            let a = if active_glass && custom.backdrop_blur {
+                (custom.glass_opacity + 0.14).clamp(0.26, 0.90)
+            } else if active_glass {
+                (custom.glass_opacity + 0.46).clamp(0.84, 0.98)
             } else {
                 1.0
             };
             t.surface = with_alpha(surface, a);
-            t.surface_elevated = with_alpha(surface, (a + 0.06).min(0.98));
+            t.surface_elevated = with_alpha(
+                if t.is_light {
+                    surface
+                } else {
+                    lighten(surface, 0.04)
+                },
+                (a + 0.08).min(0.98),
+            );
         }
         if let Some(text) = parse_hex_color(&custom.text_hex) {
             t.text = text;
+            t.text_muted = if relative_luma(text) > 0.5 {
+                darken(text, 0.64)
+            } else {
+                lighten(text, 0.34)
+            };
         }
         t
     }
 
-    pub fn iced_theme(self, custom: &CustomColors) -> Theme {
-        let t = self.tokens(custom);
+    pub fn iced_theme_from_tokens(self, t: ThemeTokens) -> Theme {
         Theme::custom(
             self.display_name().to_string(),
             iced::theme::Palette {
@@ -234,14 +530,18 @@ pub struct CustomColors {
     pub surface_hex: String,
     #[serde(default)]
     pub text_hex: String,
+    #[serde(default)]
+    pub glass_mode: bool,
     #[serde(default = "default_glass_opacity")]
     pub glass_opacity: f32,
     #[serde(default = "default_backdrop_blur")]
     pub backdrop_blur: bool,
+    #[serde(default)]
+    pub auto_harmonize: bool,
 }
 
 fn default_glass_opacity() -> f32 {
-    0.78
+    0.45
 }
 
 fn default_backdrop_blur() -> bool {
@@ -255,44 +555,121 @@ impl Default for CustomColors {
             bg_hex: String::new(),
             surface_hex: String::new(),
             text_hex: String::new(),
+            glass_mode: false,
             glass_opacity: default_glass_opacity(),
             backdrop_blur: default_backdrop_blur(),
+            auto_harmonize: false,
         }
     }
 }
 
-pub const ACCENT_SWATCHES: [(&str, &str); 6] = [
-    ("Blue", "#5EA2FF"),
-    ("Cyan", "#22D3EE"),
-    ("Emerald", "#34D399"),
-    ("Violet", "#A78BFA"),
-    ("Amber", "#F59E0B"),
-    ("Rose", "#F43F5E"),
-];
-
+/// Curated OFL font library + System fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FontPreference {
-    System,
     #[default]
-    Sans,
-    Mono,
+    #[serde(alias = "sans")]
+    Inter,
+    IbmPlexArabic,
+    PlusJakartaSans,
+    Outfit,
+    Manrope,
+    SpaceGrotesk,
+    Cairo,
+    #[serde(alias = "mono")]
+    JetBrainsMono,
+    System,
 }
 
 impl FontPreference {
-    pub const ALL: [FontPreference; 3] = [Self::System, Self::Sans, Self::Mono];
+    pub const ALL: [FontPreference; 9] = [
+        Self::Inter,
+        Self::IbmPlexArabic,
+        Self::PlusJakartaSans,
+        Self::Outfit,
+        Self::Manrope,
+        Self::SpaceGrotesk,
+        Self::Cairo,
+        Self::JetBrainsMono,
+        Self::System,
+    ];
 
-    pub fn resolve(self, loaded: &LoadedFonts) -> Font {
+    pub fn display_name(self) -> &'static str {
         match self {
-            Self::System => Font::DEFAULT,
-            Self::Sans => loaded
-                .sans_name
-                .map(Font::with_name)
-                .unwrap_or(Font::DEFAULT),
-            Self::Mono => loaded
-                .mono_name
-                .map(Font::with_name)
-                .unwrap_or(Font::MONOSPACE),
+            Self::Inter => "Inter",
+            Self::IbmPlexArabic => "IBM Plex Arabic",
+            Self::PlusJakartaSans => "Plus Jakarta Sans",
+            Self::Outfit => "Outfit",
+            Self::Manrope => "Manrope",
+            Self::SpaceGrotesk => "Space Grotesk",
+            Self::Cairo => "Cairo",
+            Self::JetBrainsMono => "JetBrains Mono",
+            Self::System => "System Default",
+        }
+    }
+
+    pub fn family_name(self) -> Option<&'static str> {
+        match self {
+            Self::Inter => Some("Inter"),
+            Self::IbmPlexArabic => Some("IBM Plex Sans Arabic"),
+            Self::PlusJakartaSans => Some("Plus Jakarta Sans"),
+            Self::Outfit => Some("Outfit"),
+            Self::Manrope => Some("Manrope"),
+            Self::SpaceGrotesk => Some("Space Grotesk"),
+            Self::Cairo => Some("Cairo"),
+            Self::JetBrainsMono => Some("JetBrains Mono"),
+            Self::System => None,
+        }
+    }
+
+    pub fn sample_text(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::IbmPlexArabic | Self::Cairo, _) | (_, Lang::Ar) => {
+                "خزنة كلمات المرور · Aa 123"
+            }
+            (Self::JetBrainsMono, _) => "k8#Px9!mQ · 482 910",
+            _ => "Vault Security · Aa Bb 123",
+        }
+    }
+
+    pub fn resolve(self, lang: Lang) -> Font {
+        // Default `Inter` automatically pairs with `IBM Plex Sans Arabic` in Arabic mode!
+        if self == Self::Inter && lang.is_rtl() {
+            return Font::with_name("IBM Plex Sans Arabic");
+        }
+        match self.family_name() {
+            Some(name) => Font::with_name(name),
+            None => Font::DEFAULT,
+        }
+    }
+
+    /// Direct preview font regardless of active language (so each font card shows its own face).
+    pub fn preview_font(self) -> Font {
+        match self.family_name() {
+            Some(name) => Font::with_name(name),
+            None => Font::DEFAULT,
+        }
+    }
+}
+
+/// UI Density / Font Scale presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Normal,
+    Large,
+}
+
+impl UiDensity {
+    pub const ALL: [UiDensity; 3] = [Self::Compact, Self::Normal, Self::Large];
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.92,
+            Self::Normal => 1.0,
+            Self::Large => 1.12,
         }
     }
 }
@@ -300,12 +677,12 @@ impl FontPreference {
 #[derive(Debug, Clone, Default)]
 pub struct LoadedFonts {
     pub files: Vec<Vec<u8>>,
-    pub sans_name: Option<&'static str>,
-    pub mono_name: Option<&'static str>,
 }
 
 static LOADED_FONTS: OnceLock<LoadedFonts> = OnceLock::new();
 static ACTIVE_FONT_PREF: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_LANG_CODE: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_DENSITY: AtomicU8 = AtomicU8::new(1);
 
 pub fn init_loaded_fonts(loaded: LoadedFonts) {
     let _ = LOADED_FONTS.set(loaded);
@@ -313,48 +690,100 @@ pub fn init_loaded_fonts(loaded: LoadedFonts) {
 
 pub fn set_active_font_pref(pref: FontPreference) {
     let code = match pref {
-        FontPreference::System => 0,
-        FontPreference::Sans => 1,
-        FontPreference::Mono => 2,
+        FontPreference::Inter => 0,
+        FontPreference::IbmPlexArabic => 1,
+        FontPreference::PlusJakartaSans => 2,
+        FontPreference::Outfit => 3,
+        FontPreference::Manrope => 4,
+        FontPreference::SpaceGrotesk => 5,
+        FontPreference::Cairo => 6,
+        FontPreference::JetBrainsMono => 7,
+        FontPreference::System => 8,
     };
     ACTIVE_FONT_PREF.store(code, Ordering::Relaxed);
 }
 
+pub fn set_active_lang(lang: Lang) {
+    ACTIVE_LANG_CODE.store(if lang.is_rtl() { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+pub fn set_active_density(density: UiDensity) {
+    let code = match density {
+        UiDensity::Compact => 0,
+        UiDensity::Normal => 1,
+        UiDensity::Large => 2,
+    };
+    ACTIVE_DENSITY.store(code, Ordering::Relaxed);
+}
+
+pub fn active_density_scale() -> f32 {
+    match ACTIVE_DENSITY.load(Ordering::Relaxed) {
+        0 => UiDensity::Compact.scale(),
+        2 => UiDensity::Large.scale(),
+        _ => UiDensity::Normal.scale(),
+    }
+}
+
+/// Scale a base font size according to the user's active UI Density preference.
+pub fn sz(base: f32) -> f32 {
+    (base * active_density_scale()).round()
+}
+
 pub fn active_ui_font() -> Font {
     let pref = match ACTIVE_FONT_PREF.load(Ordering::Relaxed) {
-        1 => FontPreference::Sans,
-        2 => FontPreference::Mono,
-        _ => FontPreference::System,
+        1 => FontPreference::IbmPlexArabic,
+        2 => FontPreference::PlusJakartaSans,
+        3 => FontPreference::Outfit,
+        4 => FontPreference::Manrope,
+        5 => FontPreference::SpaceGrotesk,
+        6 => FontPreference::Cairo,
+        7 => FontPreference::JetBrainsMono,
+        8 => FontPreference::System,
+        _ => FontPreference::Inter,
     };
-    match LOADED_FONTS.get() {
-        Some(loaded) => pref.resolve(loaded),
-        None => match pref {
-            FontPreference::Mono => Font::MONOSPACE,
-            _ => Font::DEFAULT,
-        },
+    let lang = if ACTIVE_LANG_CODE.load(Ordering::Relaxed) == 1 {
+        Lang::Ar
+    } else {
+        Lang::En
+    };
+    pref.resolve(lang)
+}
+
+pub fn active_ui_font_semibold() -> Font {
+    let base = active_ui_font();
+    Font {
+        weight: iced::font::Weight::Semibold,
+        ..base
     }
 }
 
 pub fn active_mono_font() -> Font {
-    match LOADED_FONTS.get().and_then(|l| l.mono_name) {
-        Some(name) => Font::with_name(name),
-        None => Font::MONOSPACE,
-    }
+    Font::with_name("JetBrains Mono")
 }
 
-/// Load bundled OFL Plus Jakarta Sans + JetBrains Mono + Noto Sans Arabic TTFs
-/// so Latin, code, and Arabic glyphs render reliably on every Linux distro and Windows.
+/// Load all bundled OFL static TTFs so Latin, Arabic, and Monospace glyphs render sharply
+/// on every Linux distro and Windows installation.
 pub fn load_system_fonts() -> LoadedFonts {
     #[allow(unused_mut)]
     let mut out = LoadedFonts {
         files: vec![
-            BUNDLED_SANS_REGULAR.to_vec(),
-            BUNDLED_SANS_SEMIBOLD.to_vec(),
-            BUNDLED_MONO_REGULAR.to_vec(),
-            BUNDLED_ARABIC_REGULAR.to_vec(),
+            FONT_INTER_REGULAR.to_vec(),
+            FONT_INTER_SEMIBOLD.to_vec(),
+            FONT_IBM_AR_REGULAR.to_vec(),
+            FONT_IBM_AR_SEMIBOLD.to_vec(),
+            FONT_JAKARTA_REGULAR.to_vec(),
+            FONT_JAKARTA_SEMIBOLD.to_vec(),
+            FONT_OUTFIT_REGULAR.to_vec(),
+            FONT_OUTFIT_SEMIBOLD.to_vec(),
+            FONT_MANROPE_REGULAR.to_vec(),
+            FONT_MANROPE_SEMIBOLD.to_vec(),
+            FONT_SPACE_REGULAR.to_vec(),
+            FONT_SPACE_SEMIBOLD.to_vec(),
+            FONT_CAIRO_REGULAR.to_vec(),
+            FONT_CAIRO_SEMIBOLD.to_vec(),
+            FONT_MONO_REGULAR.to_vec(),
+            FONT_NOTO_AR_REGULAR.to_vec(),
         ],
-        sans_name: Some("Plus Jakarta Sans"),
-        mono_name: Some("JetBrains Mono"),
     };
 
     #[cfg(target_os = "windows")]
@@ -382,11 +811,11 @@ pub fn parse_hex_color(raw: &str) -> Option<Color> {
     Some(rgb(r, g, b))
 }
 
-fn relative_luma(c: Color) -> f32 {
+pub fn relative_luma(c: Color) -> f32 {
     0.299 * c.r + 0.587 * c.g + 0.114 * c.b
 }
 
-fn contrasting_ink(c: Color) -> Color {
+pub fn contrasting_ink(c: Color) -> Color {
     if relative_luma(c) > 0.58 {
         rgb(10, 12, 18)
     } else {
@@ -414,13 +843,13 @@ fn lighten(c: Color, amount: f32) -> Color {
 
 pub fn avatar_color_for(name: &str) -> Color {
     const DARK_PALETTE: [Color; 7] = [
-        rgb(88, 146, 245),
-        rgb(52, 198, 148),
-        rgb(168, 124, 248),
-        rgb(240, 162, 64),
-        rgb(236, 98, 132),
-        rgb(56, 189, 218),
-        rgb(122, 196, 94),
+        rgb(112, 158, 255),
+        rgb(52, 211, 153),
+        rgb(176, 134, 252),
+        rgb(248, 174, 68),
+        rgb(244, 106, 142),
+        rgb(56, 198, 230),
+        rgb(134, 206, 98),
     ];
     let hash = name
         .bytes()
@@ -469,11 +898,44 @@ pub struct ThemeTokens {
     pub danger: Color,
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
+impl ThemeTokens {
+    /// Smoothly morph every color token between `from` and `to` (`t` in `0.0..=1.0`).
+    pub fn lerp(from: Self, to: Self, t: f32) -> Self {
+        let f = t.clamp(0.0, 1.0);
+        if f <= 0.0 {
+            return from;
+        }
+        if f >= 1.0 {
+            return to;
+        }
+        Self {
+            is_glassy: if f < 0.5 { from.is_glassy } else { to.is_glassy },
+            is_light: if f < 0.5 { from.is_light } else { to.is_light },
+            rail: color_lerp(from.rail, to.rail, f),
+            list_bg: color_lerp(from.list_bg, to.list_bg, f),
+            bg: color_lerp(from.bg, to.bg, f),
+            surface: color_lerp(from.surface, to.surface, f),
+            surface_elevated: color_lerp(from.surface_elevated, to.surface_elevated, f),
+            surface_hover: color_lerp(from.surface_hover, to.surface_hover, f),
+            hairline: color_lerp(from.hairline, to.hairline, f),
+            border: color_lerp(from.border, to.border, f),
+            text: color_lerp(from.text, to.text, f),
+            text_muted: color_lerp(from.text_muted, to.text_muted, f),
+            accent: color_lerp(from.accent, to.accent, f),
+            accent_text: color_lerp(from.accent_text, to.accent_text, f),
+            pro_accent: color_lerp(from.pro_accent, to.pro_accent, f),
+            success: color_lerp(from.success, to.success, f),
+            warning: color_lerp(from.warning, to.warning, f),
+            danger: color_lerp(from.danger, to.danger, f),
+        }
+    }
+}
+
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgb(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
 }
 
-const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
+pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
     Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
 }
 
@@ -513,10 +975,10 @@ pub fn totp_countdown_color(remaining_secs: f32, tokens: ThemeTokens) -> Color {
 
 fn frosted_background(base: Color, is_glassy: bool) -> Background {
     if is_glassy {
-        let top = lighten(base, 0.055);
+        let top = lighten(base, 0.06);
         let bottom = darken(base, 0.88);
         Background::Gradient(iced::Gradient::Linear(
-            gradient::Linear::new(Radians(2.5))
+            gradient::Linear::new(Radians(2.45))
                 .add_stop(0.0, top)
                 .add_stop(1.0, bottom),
         ))
@@ -527,7 +989,11 @@ fn frosted_background(base: Color, is_glassy: bool) -> Background {
 
 pub fn workspace_bg_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(frosted_background(tokens.bg, tokens.is_glassy)),
+        background: Some(if tokens.is_glassy {
+            frosted_background(tokens.bg, true)
+        } else {
+            Background::Color(tokens.bg)
+        }),
         text_color: Some(tokens.text),
         ..Default::default()
     }
@@ -552,7 +1018,7 @@ pub fn list_pane_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
 pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_glassy {
-            with_alpha(tokens.rail, (tokens.rail.a * 0.82).clamp(0.22, 0.88))
+            with_alpha(tokens.rail, (tokens.rail.a * 0.80).clamp(0.14, 0.82))
         } else {
             tokens.bg
         })),
@@ -561,7 +1027,7 @@ pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style 
     }
 }
 
-/// Elevated hero sheet for Unlock / Create Vault screens with depth shadow.
+/// Elevated hero sheet for Unlock / Create Vault screens and modal popovers.
 pub fn hero_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface_elevated, tokens.is_glassy)),
@@ -572,13 +1038,13 @@ pub fn hero_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
         },
         shadow: if tokens.is_light {
             Shadow {
-                color: with_alpha(rgb(15, 23, 42), 0.09),
-                offset: Vector::new(0.0, 10.0),
-                blur_radius: 28.0,
+                color: with_alpha(rgb(15, 23, 42), 0.10),
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 30.0,
             }
         } else {
             Shadow {
-                color: with_alpha(Color::BLACK, if tokens.is_glassy { 0.36 } else { 0.42 }),
+                color: with_alpha(Color::BLACK, if tokens.is_glassy { 0.34 } else { 0.44 }),
                 offset: Vector::new(0.0, 12.0),
                 blur_radius: 32.0,
             }
@@ -588,7 +1054,19 @@ pub fn hero_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
-/// Sleek hairline / frosted interactive card for grouped Detail, Editor, Audit & Settings sections.
+/// Dimmed backdrop for centered modals (e.g. Keyboard Shortcuts popover).
+pub fn modal_backdrop_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if tokens.is_light {
+            rgba(15, 23, 42, 0.28)
+        } else {
+            rgba(0, 0, 0, 0.56)
+        })),
+        ..Default::default()
+    }
+}
+
+/// Sleek hairline / frosted card for grouped Detail, Editor, Audit, Backups & Settings sections.
 pub fn glass_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
@@ -599,9 +1077,9 @@ pub fn glass_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::St
         },
         shadow: if tokens.is_glassy {
             Shadow {
-                color: with_alpha(Color::BLACK, 0.22),
+                color: with_alpha(Color::BLACK, 0.20),
                 offset: Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
+                blur_radius: 14.0,
             }
         } else if tokens.is_light {
             Shadow {
@@ -638,7 +1116,7 @@ pub fn banner_style(tokens: ThemeTokens, color: Color) -> impl Fn(&Theme) -> con
     }
 }
 
-/// Floating bottom-right toast pill with depth shadow and smooth entrance opacity.
+/// Floating toast pill with depth shadow and smooth entrance opacity.
 pub fn floating_toast_style(
     tokens: ThemeTokens,
     is_error: bool,
@@ -653,7 +1131,7 @@ pub fn floating_toast_style(
     move |_| container::Style {
         background: Some(Background::Color(with_alpha(
             tokens.surface_elevated,
-            (tokens.surface_elevated.a * alpha_scale).clamp(0.2, 0.99),
+            (tokens.surface_elevated.a.max(0.86) * alpha_scale).clamp(0.2, 0.99),
         ))),
         border: Border {
             color: with_alpha(accent, 0.65 * alpha_scale),
@@ -691,14 +1169,19 @@ pub fn kbd_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
-/// Subtle icon squircle for centered empty states.
+/// Subtle icon squircle for centered empty states & brand emblem.
 pub fn empty_state_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(with_alpha(tokens.accent, 0.10))),
+        background: Some(Background::Color(with_alpha(tokens.accent, 0.12))),
         border: Border {
-            color: with_alpha(tokens.accent, 0.24),
+            color: with_alpha(tokens.accent, 0.28),
             width: 1.0,
             radius: radius::XL.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(tokens.accent, 0.18),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
         },
         text_color: Some(tokens.accent),
         ..Default::default()
@@ -709,9 +1192,9 @@ pub fn empty_state_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> contai
 pub fn detail_row_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_light {
-            with_alpha(tokens.bg, 0.65)
+            with_alpha(tokens.bg, if tokens.is_glassy { 0.45 } else { 0.72 })
         } else {
-            with_alpha(Color::WHITE, 0.025)
+            with_alpha(Color::WHITE, if tokens.is_glassy { 0.05 } else { 0.03 })
         })),
         border: Border {
             color: tokens.hairline,
@@ -737,13 +1220,83 @@ pub fn copied_btn(tokens: ThemeTokens) -> ButtonStyleFn {
     })
 }
 
+/// Interactive mini-preview theme card button for the 12-theme gallery.
+pub fn theme_card_btn(
+    preview: ThemeTokens,
+    active_tokens: ThemeTokens,
+    selected: bool,
+) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let border_color = if selected {
+            active_tokens.accent
+        } else if hovered {
+            active_tokens.border
+        } else {
+            active_tokens.hairline
+        };
+        button::Style {
+            background: Some(Background::Color(if preview.is_glassy {
+                with_alpha(preview.bg, 0.75)
+            } else {
+                preview.bg
+            })),
+            text_color: preview.text,
+            border: Border {
+                color: border_color,
+                width: if selected { 2.0 } else { 1.0 },
+                radius: radius::LG.into(),
+            },
+            shadow: if selected {
+                Shadow {
+                    color: with_alpha(active_tokens.accent, 0.25),
+                    offset: Vector::new(0.0, 2.0),
+                    blur_radius: 10.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            snap: false,
+        }
+    })
+}
+
+/// Interactive font preview card button.
+pub fn font_card_btn(tokens: ThemeTokens, selected: bool) -> ButtonStyleFn {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(if selected {
+                with_alpha(tokens.accent, if tokens.is_light { 0.10 } else { 0.14 })
+            } else if hovered {
+                tokens.surface_hover
+            } else {
+                tokens.surface
+            })),
+            text_color: tokens.text,
+            border: Border {
+                color: if selected {
+                    tokens.accent
+                } else if hovered {
+                    tokens.border
+                } else {
+                    tokens.hairline
+                },
+                width: if selected { 1.5 } else { 1.0 },
+                radius: radius::MD.into(),
+            },
+            ..Default::default()
+        }
+    })
+}
+
 pub fn subtle_tile_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
         border: Border {
             color: tokens.hairline,
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 10.0.into(),
         },
         text_color: Some(tokens.text),
         ..Default::default()
@@ -752,7 +1305,10 @@ pub fn subtle_tile_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::S
 
 pub fn tooltip_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(tokens.surface_elevated)),
+        background: Some(Background::Color(with_alpha(
+            tokens.surface_elevated,
+            tokens.surface_elevated.a.max(0.94),
+        ))),
         border: Border {
             color: tokens.border,
             width: 1.0,
@@ -774,7 +1330,7 @@ pub fn resize_handle_style(
 ) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if dragging {
-            with_alpha(tokens.accent, 0.65)
+            with_alpha(tokens.accent, 0.72)
         } else {
             tokens.hairline
         })),
@@ -786,9 +1342,28 @@ pub fn avatar_style(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(with_alpha(color, 0.18))),
         border: Border {
-            color: with_alpha(color, 0.35),
+            color: with_alpha(color, 0.38),
             width: 1.0,
-            radius: 9.0.into(),
+            radius: 11.0.into(),
+        },
+        text_color: Some(color),
+        ..Default::default()
+    }
+}
+
+/// Hero avatar with subtle ambient outer glow tint for Detail headers.
+pub fn hero_avatar_style(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(color, 0.20))),
+        border: Border {
+            color: with_alpha(color, 0.45),
+            width: 1.25,
+            radius: 15.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(color, 0.26),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
         },
         text_color: Some(color),
         ..Default::default()
@@ -810,7 +1385,7 @@ pub fn accent_bar_style(color: Color) -> impl Fn(&Theme) -> container::Style {
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 2.0.into(),
+            radius: 999.0.into(),
         },
         ..Default::default()
     }
@@ -865,7 +1440,7 @@ pub fn primary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 7.0.into(),
+                radius: radius::MD.into(),
             },
             ..Default::default()
         }
@@ -907,7 +1482,7 @@ pub fn ghost_btn(tokens: ThemeTokens) -> ButtonStyleFn {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: radius::SM.into(),
             },
             ..Default::default()
         }
@@ -928,7 +1503,7 @@ pub fn ghost_danger_btn(tokens: ThemeTokens) -> ButtonStyleFn {
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: radius::SM.into(),
             },
             ..Default::default()
         }
@@ -938,7 +1513,10 @@ pub fn ghost_danger_btn(tokens: ThemeTokens) -> ButtonStyleFn {
 pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
     Box::new(move |_, status| {
         let bg = if active {
-            Some(Background::Color(with_alpha(tokens.accent, 0.12)))
+            Some(Background::Color(with_alpha(
+                tokens.accent,
+                if tokens.is_light { 0.12 } else { 0.14 },
+            )))
         } else {
             match status {
                 button::Status::Hovered | button::Status::Pressed => {
@@ -955,9 +1533,13 @@ pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
                 tokens.text_muted
             },
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 7.0.into(),
+                color: if active {
+                    with_alpha(tokens.accent, 0.24)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: 1.0,
+                radius: radius::MD.into(),
             },
             ..Default::default()
         }
@@ -1073,7 +1655,7 @@ pub fn pick_list_style(
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: radius::MD.into(),
             },
         }
     }
@@ -1081,7 +1663,10 @@ pub fn pick_list_style(
 
 pub fn menu_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> menu::Style {
     move |_| menu::Style {
-        background: Background::Color(tokens.surface_elevated),
+        background: Background::Color(with_alpha(
+            tokens.surface_elevated,
+            tokens.surface_elevated.a.max(0.95),
+        )),
         border: Border {
             color: tokens.border,
             width: 1.0,
@@ -1118,29 +1703,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_free_themes_and_custom_color_overrides() {
-        assert_eq!(AppTheme::ALL.len(), 4);
+    fn twelve_crafted_themes_glass_layering_and_font_library() {
+        assert_eq!(AppTheme::ALL.len(), 12);
         let default_custom = CustomColors::default();
+        assert!((default_custom.glass_opacity - 0.45).abs() < 0.001);
+
         for theme in AppTheme::ALL {
             assert!(!theme.display_name().is_empty());
-            let _ = theme.tokens(&default_custom);
+            let solid = theme.solid_tokens();
+            assert!((solid.bg.a - 1.0).abs() < 0.001);
+            let resolved = theme.tokens(&default_custom);
+            if theme.is_glassy() {
+                assert!(resolved.bg.a < 0.60);
+                assert!(resolved.surface.a > resolved.bg.a);
+            }
         }
 
-        // Glassy must produce frosted translucent canvas + higher-opacity cards,
-        // and enforce the 0.60 minimum readability floor.
-        let glassy = AppTheme::Glassy.tokens(&default_custom);
-        assert!(glassy.bg.a < 1.0);
-        assert!(glassy.surface.a > glassy.bg.a);
-        let too_low = CustomColors {
+        // Glass mode works on ANY theme and respects 15%–95% range
+        let glass_tokyo = AppTheme::TokyoNight.tokens(&CustomColors {
+            glass_mode: true,
             glass_opacity: 0.10,
             ..Default::default()
-        };
-        let floored = AppTheme::Glassy.tokens(&too_low);
-        assert!((floored.bg.a - GLASS_OPACITY_MIN).abs() < 0.001);
+        });
+        assert!(glass_tokyo.is_glassy);
+        assert!((glass_tokyo.bg.a - GLASS_OPACITY_MIN).abs() < 0.001);
 
-        // Light theme uses darkened avatar ink colors for readable contrast on white surfaces
-        let light = AppTheme::Light.tokens(&default_custom);
-        let dark = AppTheme::Dark.tokens(&default_custom);
+        // Light themes darken avatar ink for contrast
+        let light = AppTheme::AlabasterLight.tokens(&default_custom);
+        let dark = AppTheme::Obsidian.tokens(&default_custom);
         assert!(light.is_light);
         assert!(!dark.is_light);
         assert!(
@@ -1148,47 +1738,55 @@ mod tests {
                 < relative_luma(avatar_color_for_tokens("GitHub", dark))
         );
 
-        // Bundled fonts present (Plus Jakarta Sans Regular/SemiBold + JetBrains Mono + Noto Sans Arabic)
+        // Legacy serde aliases deserialize seamlessly
+        assert_eq!(
+            serde_json::from_str::<AppTheme>("\"dark\"").unwrap(),
+            AppTheme::Obsidian
+        );
+        assert_eq!(
+            serde_json::from_str::<AppTheme>("\"light\"").unwrap(),
+            AppTheme::AlabasterLight
+        );
+        assert_eq!(
+            serde_json::from_str::<AppTheme>("\"glassy\"").unwrap(),
+            AppTheme::FrostedGlass
+        );
+
+        // Curated OFL font library bundles all 16 static TTFs and pairs Inter with IBM Plex Arabic
         let fonts = load_system_fonts();
-        assert_eq!(fonts.sans_name, Some("Plus Jakarta Sans"));
-        assert_eq!(fonts.mono_name, Some("JetBrains Mono"));
-        assert!(fonts.files.len() >= 4);
-
-        // System, Sans, and Mono resolve to distinct font preferences
-        assert_eq!(FontPreference::System.resolve(&fonts), Font::DEFAULT);
-        assert_ne!(
-            FontPreference::System.resolve(&fonts),
-            FontPreference::Sans.resolve(&fonts)
+        assert_eq!(fonts.files.len(), 16);
+        assert_eq!(FontPreference::ALL.len(), 9);
+        assert_eq!(
+            FontPreference::Inter.resolve(Lang::En),
+            Font::with_name("Inter")
         );
-        assert_ne!(
-            FontPreference::Sans.resolve(&fonts),
-            FontPreference::Mono.resolve(&fonts)
+        assert_eq!(
+            FontPreference::Inter.resolve(Lang::Ar),
+            Font::with_name("IBM Plex Sans Arabic")
         );
+        assert_eq!(
+            FontPreference::Cairo.resolve(Lang::Ar),
+            Font::with_name("Cairo")
+        );
+        assert_eq!(FontPreference::System.resolve(Lang::En), Font::DEFAULT);
 
-        // Custom accent hex overrides cleanly
-        let custom = CustomColors {
-            accent_hex: "#22D3EE".to_string(),
-            bg_hex: "#101010".to_string(),
-            ..Default::default()
-        };
-        let t = AppTheme::Dark.tokens(&custom);
-        assert_eq!(parse_hex_color("#22D3EE"), Some(t.accent));
-        assert_eq!(parse_hex_color("not-hex"), None);
+        // ThemeTokens::lerp interpolates cleanly between themes
+        let mid = ThemeTokens::lerp(dark, light, 0.5);
+        assert!((mid.bg.r - (dark.bg.r + light.bg.r) * 0.5).abs() < 0.01);
+        assert_eq!(ThemeTokens::lerp(dark, light, 0.0).bg, dark.bg);
+        assert_eq!(ThemeTokens::lerp(dark, light, 1.0).bg, light.bg);
     }
 
     #[test]
     fn totp_countdown_color_transitions_smoothly_across_thresholds() {
-        let dark = AppTheme::Dark.tokens(&CustomColors::default());
+        let dark = AppTheme::Obsidian.tokens(&CustomColors::default());
         assert_eq!(totp_countdown_color(20.0, dark), dark.accent);
         assert_eq!(totp_countdown_color(8.0, dark), dark.accent);
         assert_eq!(totp_countdown_color(4.0, dark), dark.warning);
         assert_eq!(totp_countdown_color(0.0, dark), dark.danger);
 
-        // Midpoint between 8s and 4s blends accent and warning
         let mid_warn = totp_countdown_color(6.0, dark);
         assert!((mid_warn.r - (dark.accent.r + dark.warning.r) * 0.5).abs() < 0.01);
-
-        // Midpoint between 4s and 0s blends warning and danger
         let mid_danger = totp_countdown_color(2.0, dark);
         assert!((mid_danger.r - (dark.warning.r + dark.danger.r) * 0.5).abs() < 0.01);
     }

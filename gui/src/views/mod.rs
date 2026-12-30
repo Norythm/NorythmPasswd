@@ -202,7 +202,29 @@ pub fn centered_sheet<'a>(
         container(content)
             .max_width(max_w)
             .width(Length::Fill)
-            .padding(Padding::from([24, 28])),
+            .padding(Padding::from([22, 26])),
+    )
+    .width(Length::Fill)
+    .center_x(Length::Fill)
+    .into()
+}
+
+/// Spacious flagship detail sheet with smooth slide-in reveal offset.
+pub fn animated_detail_sheet<'a>(
+    content: impl Into<Element<'a, Message>>,
+    max_w: f32,
+    slide_offset: f32,
+) -> Element<'a, Message> {
+    container(
+        container(content)
+            .max_width(max_w)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 22.0 + slide_offset,
+                right: 28.0,
+                bottom: 28.0,
+                left: 28.0,
+            }),
     )
     .width(Length::Fill)
     .center_x(Length::Fill)
