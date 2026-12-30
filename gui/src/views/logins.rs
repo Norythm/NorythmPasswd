@@ -9,7 +9,9 @@ use masterpasswd_core::passgen::{evaluate_strength, StrengthTier};
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
-use crate::brand_icons::{brand_svg, resolve_brand_icon, search_brand_icons, service_avatar};
+use crate::brand_icons::{
+    brand_icon_color, brand_svg, resolve_brand_icon, search_brand_icons, service_avatar,
+};
 use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar_sized, sv_picker_sized};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{
@@ -2546,24 +2548,17 @@ fn editor_inspector<'a>(
                         .as_deref()
                         .map(|id| id.eq_ignore_ascii_case(brand.id))
                         .unwrap_or(false);
-                    let ink = category_ink_color(brand.brand_color(tokens.accent), tokens);
+                    let ink = brand_icon_color(brand.brand_color(tokens.accent), tokens);
                     let tile = button(
                         column![
-                            container(brand_svg(brand, 18.0, ink))
-                                .width(Length::Fixed(30.0))
-                                .height(Length::Fixed(30.0))
-                                .center_x(Length::Fixed(30.0))
-                                .center_y(Length::Fixed(30.0))
-                                .style(move |_| container::Style {
-                                    background: Some(Background::Color(with_alpha(
-                                        ink,
-                                        if tokens.is_light { 0.14 } else { 0.20 },
-                                    ))),
-                                    border: Border {
-                                        color: with_alpha(ink, 0.36),
-                                        width: 1.0,
-                                        radius: 8.0.into(),
-                                    },
+                            container(brand_svg(brand, 22.0, ink))
+                                .width(Length::Fixed(28.0))
+                                .height(Length::Fixed(28.0))
+                                .center_x(Length::Fixed(28.0))
+                                .center_y(Length::Fixed(28.0))
+                                .style(|_| container::Style {
+                                    background: Some(Background::Color(Color::TRANSPARENT)),
+                                    border: Border::default(),
                                     ..Default::default()
                                 }),
                             txt(brand.label)

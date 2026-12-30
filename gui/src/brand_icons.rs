@@ -1,10 +1,10 @@
 use iced::widget::{container, svg};
-use iced::{Background, Border, Color, Element, Length, Shadow, Vector};
+use iced::{Background, Border, Color, Element, Length, Shadow};
 
 use crate::i18n::txt;
 use crate::theme::{
-    active_ui_font_semibold, avatar_style, category_ink_color, hero_avatar_style, parse_hex_color,
-    sz, with_alpha, ThemeTokens,
+    active_ui_font_semibold, color_lerp, parse_hex_color, relative_luma, sz, with_alpha,
+    ThemeTokens,
 };
 
 /// An offline, zero-network bundled brand icon with its official accent hex color,
@@ -346,53 +346,76 @@ pub fn brand_svg<'a, Message: 'a>(
         .into()
 }
 
-/// Rounded square avatar container for a matched brand icon, adapting cleanly to Dark & Light themes.
-fn brand_avatar_container_style(
-    ink: Color,
+/// Resolve the crisp display color for a bare brand SVG logo:
+/// - Monochrome / neutral logos (GitHub, Apple, X, Notion, Vercel, etc.) adapt to theme text ink
+///   so dark logos stay bright on dark themes and light logos stay sharp on light themes.
+/// - Vivid official brand colors render untouched, only lifting very dark hues on dark themes
+///   or gently darkening near-white / bright-yellow hues on light themes.
+pub fn brand_icon_color(raw: Color, tokens: ThemeTokens) -> Color {
+    let luma = relative_luma(raw);
+    let max_c = raw.r.max(raw.g).max(raw.b);
+    let min_c = raw.r.min(raw.g).min(raw.b);
+    let chroma = max_c - min_c;
+
+    if chroma < 0.16 {
+        return color_lerp(raw, tokens.text, 0.78);
+    }
+
+    if tokens.is_light {
+        if luma > 0.72 {
+            let factor = (0.64 / luma).clamp(0.55, 0.90);
+            Color {
+                r: (raw.r * factor).clamp(0.0, 1.0),
+                g: (raw.g * factor).clamp(0.0, 1.0),
+                b: (raw.b * factor).clamp(0.0, 1.0),
+                a: raw.a,
+            }
+        } else {
+            raw
+        }
+    } else if luma < 0.24 {
+        let lift = ((0.30 - luma) / (1.0 - luma).max(0.1)).clamp(0.15, 0.45);
+        color_lerp(raw, Color::WHITE, lift)
+    } else {
+        raw
+    }
+}
+
+/// Transparent, borderless container so bare brand SVG logos render with zero box or halo.
+fn bare_icon_container_style() -> impl Fn(&iced::Theme) -> container::Style {
+    |_| container::Style {
+        background: Some(Background::Color(Color::TRANSPARENT)),
+        border: Border::default(),
+        shadow: Shadow::default(),
+        ..Default::default()
+    }
+}
+
+/// Minimal neutral monogram container: subtle muted surface, zero border, zero neon halo.
+fn neutral_monogram_container_style(
     radius: f32,
-    hero: bool,
     tokens: ThemeTokens,
 ) -> impl Fn(&iced::Theme) -> container::Style {
-    move |_| {
-        let bg_alpha = if tokens.is_light {
-            if hero { 0.16 } else { 0.14 }
-        } else if hero {
-            0.22
-        } else {
-            0.20
-        };
-        let border_alpha = if tokens.is_light {
-            if hero { 0.42 } else { 0.34 }
-        } else if hero {
-            0.48
-        } else {
-            0.40
-        };
-        container::Style {
-            background: Some(Background::Color(with_alpha(ink, bg_alpha))),
-            border: Border {
-                color: with_alpha(ink, border_alpha),
-                width: if hero { 1.25 } else { 1.0 },
-                radius: radius.into(),
-            },
-            shadow: if hero {
-                Shadow {
-                    color: with_alpha(ink, if tokens.is_light { 0.18 } else { 0.28 }),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 16.0,
-                }
-            } else {
-                Shadow::default()
-            },
-            text_color: Some(ink),
-            ..Default::default()
-        }
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            tokens.text,
+            if tokens.is_light { 0.06 } else { 0.08 },
+        ))),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: radius.into(),
+        },
+        shadow: Shadow::default(),
+        text_color: Some(tokens.text_muted),
+        ..Default::default()
     }
 }
 
 /// Unified account avatar widget:
-/// - Renders the matched/overridden official offline vector brand logo with adaptive brand-tinted container.
-/// - Gracefully falls back to the plain letter monogram avatar when no brand matches.
+/// - Renders the matched/overridden official offline vector brand logo directly with zero box,
+///   background fill, or border.
+/// - Falls back to a clean, minimal neutral monogram when no brand matches.
 pub fn service_avatar<'a, Message: 'a>(
     service: &str,
     custom_icon: Option<&str>,
@@ -403,19 +426,14 @@ pub fn service_avatar<'a, Message: 'a>(
 ) -> Element<'a, Message> {
     if let Some(brand) = resolve_brand_icon(service, custom_icon) {
         let raw_color = brand.brand_color(fallback_ink);
-        let ink = category_ink_color(raw_color, tokens);
-        let glyph_size = (size * 0.56).max(12.0);
-        let radius = if hero {
-            15.0
-        } else {
-            (size * 0.28).clamp(6.0, 12.0)
-        };
+        let ink = brand_icon_color(raw_color, tokens);
+        let glyph_size = (size * 0.78).clamp(12.0, size);
         return container(brand_svg(brand, glyph_size, ink))
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .center_x(Length::Fixed(size))
             .center_y(Length::Fixed(size))
-            .style(brand_avatar_container_style(ink, radius, hero, tokens))
+            .style(bare_icon_container_style())
             .into();
     }
 
@@ -426,19 +444,25 @@ pub fn service_avatar<'a, Message: 'a>(
         .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_string());
-    let font_size = sz((size * 0.42).clamp(10.5, 22.0));
-
-    let base = container(txt(initial).size(font_size).font(bold).color(fallback_ink))
-        .width(Length::Fixed(size))
-        .height(Length::Fixed(size))
-        .center_x(Length::Fixed(size))
-        .center_y(Length::Fixed(size));
-
-    if hero {
-        base.style(hero_avatar_style(fallback_ink)).into()
+    let font_size = sz((size * 0.44).clamp(10.5, 22.0));
+    let radius = if hero {
+        14.0
     } else {
-        base.style(avatar_style(fallback_ink)).into()
-    }
+        (size * 0.28).clamp(5.0, 10.0)
+    };
+
+    container(
+        txt(initial)
+            .size(font_size)
+            .font(bold)
+            .color(tokens.text_muted),
+    )
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .center_x(Length::Fixed(size))
+    .center_y(Length::Fixed(size))
+    .style(neutral_monogram_container_style(radius, tokens))
+    .into()
 }
 
 #[cfg(test)]
@@ -523,5 +547,30 @@ mod tests {
         assert!(res.iter().any(|b| b.id == "riotgames"));
         let res_empty = search_brand_icons("");
         assert_eq!(res_empty.len(), BRAND_ICONS.len());
+    }
+
+    #[test]
+    fn brand_icon_color_preserves_official_hues_and_adapts_monochrome() {
+        let dark = crate::theme::AppTheme::Obsidian.solid_tokens();
+        let light = crate::theme::AppTheme::AlabasterLight.solid_tokens();
+
+        // Vivid official brand hues stay untouched on dark and light themes
+        let youtube = parse_hex_color("#FF0000").unwrap();
+        assert_eq!(brand_icon_color(youtube, dark), youtube);
+        assert_eq!(brand_icon_color(youtube, light), youtube);
+
+        let discord = parse_hex_color("#5865F2").unwrap();
+        assert_eq!(brand_icon_color(discord, dark), discord);
+        assert_eq!(brand_icon_color(discord, light), discord);
+
+        // Monochrome logos (GitHub, Apple, X) brighten on dark themes and darken on light themes
+        let github = parse_hex_color("#6E7681").unwrap();
+        assert!(relative_luma(brand_icon_color(github, dark)) > 0.70);
+        assert!(relative_luma(brand_icon_color(github, light)) < 0.25);
+
+        // Bright yellow (Snapchat) stays pure on dark, darkens for contrast on light
+        let snapchat = parse_hex_color("#FFFC00").unwrap();
+        assert_eq!(brand_icon_color(snapchat, dark), snapchat);
+        assert!(relative_luma(brand_icon_color(snapchat, light)) < 0.70);
     }
 }
