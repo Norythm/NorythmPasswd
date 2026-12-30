@@ -335,9 +335,13 @@ fn appearance_card<'a>(
                     .style(move |_| container::Style {
                         background: Some(Background::Color(preview.surface)),
                         border: Border {
-                            color: preview.hairline,
-                            width: 0.5,
-                            radius: 4.0.into(),
+                            color: if preview.accent_glow > 0.25 {
+                                preview.border
+                            } else {
+                                preview.hairline
+                            },
+                            width: (preview.border_width * 0.75).max(0.75),
+                            radius: (preview.card_radius * 0.45).clamp(1.0, 7.0).into(),
                         },
                         ..Default::default()
                     }),
@@ -346,7 +350,10 @@ fn appearance_card<'a>(
             )
             .width(Length::Fill);
 
-            let mut name_row = row![txt(theme.display_name()).size(sz(11.5)).color(preview.text)]
+            let mut name_row = row![txt(theme.display_name())
+                .size(sz(11.5))
+                .font(bold)
+                .color(preview.text)]
                 .spacing(4)
                 .align_y(Alignment::Center);
             if selected {
@@ -631,31 +638,50 @@ fn appearance_card<'a>(
     ]
     .spacing(10);
 
-    // 4. Curated Font Library (3×3 preview cards rendered IN each font)
+    // 4. Curated Font Library (3×3 preview cards showcasing each font's real weight & character)
     let mut font_grid = column![].spacing(8);
     for chunk in FontPreference::ALL.chunks(3) {
         let mut r = row![].spacing(8).width(Length::Fill);
         for &pref in chunk {
             let selected = pref == font_pref;
-            let preview_f = pref.preview_font();
-            let mut hdr = row![txt(pref.display_name()).size(sz(12.0)).font(bold)]
-                .spacing(6)
-                .align_y(Alignment::Center);
+            let preview_reg = pref.preview_font();
+            let preview_bold = pref.preview_font_semibold();
+            let glyph_preview = match pref {
+                FontPreference::IbmPlexArabic | FontPreference::Cairo => "أب",
+                FontPreference::JetBrainsMono => "0x",
+                _ => "Aa",
+            };
+            let mut hdr = row![
+                txt(glyph_preview)
+                    .size(sz(16.0))
+                    .font(preview_bold)
+                    .color(if selected {
+                        tokens.accent
+                    } else {
+                        tokens.text
+                    }),
+                txt(pref.display_name())
+                    .size(sz(13.0))
+                    .font(preview_bold)
+                    .color(tokens.text),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center);
             if selected {
                 hdr = hdr
                     .push(space::horizontal())
-                    .push(icon(Icon::Check, 12.0, tokens.accent));
+                    .push(icon(Icon::Check, 13.0, tokens.accent));
             }
             let sample = txt(pref.sample_text(lang))
                 .size(sz(12.5))
-                .font(preview_f)
+                .font(preview_reg)
                 .color(tokens.text_muted);
 
             r = r.push(
-                button(column![hdr, sample].spacing(4))
+                button(column![hdr, sample].spacing(5))
                     .on_press(Message::SetFont(pref))
                     .width(Length::Fill)
-                    .padding(Padding::from([9, 11]))
+                    .padding(Padding::from([10, 12]))
                     .style(font_card_btn(tokens, selected)),
             );
         }

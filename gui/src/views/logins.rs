@@ -3049,6 +3049,7 @@ pub fn totp_view<'a>(
                             now_unix,
                             now_subsec,
                             active_copied_id,
+                            pending_confirm,
                             lang,
                             tokens,
                         ));
@@ -3213,6 +3214,7 @@ fn totp_tile<'a>(
     now_unix: u64,
     now_subsec: f64,
     active_copied_id: Option<&'a str>,
+    pending_confirm: Option<&'a PendingConfirm>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -3223,6 +3225,43 @@ fn totp_tile<'a>(
         tokens,
     );
     let avatar = service_avatar(service, entry.icon.as_deref(), 34.0, av_color, false, tokens);
+
+    let is_confirming_remove = matches!(
+        pending_confirm,
+        Some(PendingConfirm::RemoveTotp(s)) if s == service
+    );
+
+    let action_cluster: Element<'a, Message> = if is_confirming_remove {
+        row![
+            button(t(lang, Key::Remove).size(11).font(bold))
+                .on_press(Message::RemoveTotpFromEntry(service.to_string()))
+                .padding(Padding::from([4, 9]))
+                .style(ghost_danger_btn(tokens)),
+            button(t(lang, Key::Cancel).size(11))
+                .on_press(Message::CancelConfirm)
+                .padding(Padding::from([4, 8]))
+                .style(ghost_btn(tokens)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        row![
+            button(icon(Icon::Edit, 13.0, tokens.text_muted))
+                .on_press(Message::EditEntryFromTotp(service.to_string()))
+                .padding(Padding::from([5, 6]))
+                .style(ghost_btn(tokens)),
+            button(icon(Icon::Trash, 13.0, tokens.text_muted))
+                .on_press(Message::RequestConfirm(PendingConfirm::RemoveTotp(
+                    service.to_string(),
+                )))
+                .padding(Padding::from([5, 6]))
+                .style(ghost_danger_btn(tokens)),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center)
+        .into()
+    };
 
     match totp::generate_totp_at(&entry.totp_secret, now_unix) {
         Ok(code) => {
@@ -3239,7 +3278,25 @@ fn totp_tile<'a>(
             };
             let copy_id = format!("totp:{service}");
 
-            let mut card_col = column![
+            let mut footer = row![].spacing(6).align_y(Alignment::Center);
+            let sec = entry.section.trim();
+            if !sec.is_empty() {
+                let cat_c = resolved_category_color_with_preview(
+                    sec,
+                    payload.category_color(sec),
+                    cat_preview,
+                    tokens.accent,
+                );
+                footer = footer.push(category_pill(
+                    sec.to_string(),
+                    cat_c,
+                    payload.is_category_pinned(sec),
+                    tokens,
+                ));
+            }
+            footer = footer.push(space::horizontal()).push(action_cluster);
+
+            let card_col = column![
                 row![
                     avatar,
                     column![
@@ -3278,24 +3335,9 @@ fn totp_tile<'a>(
                 progress_bar(0.0..=1.0, ratio)
                     .girth(3.5)
                     .style(progress_style(tokens, bar_color)),
+                footer,
             ]
             .spacing(10);
-
-            let sec = entry.section.trim();
-            if !sec.is_empty() {
-                let cat_c = resolved_category_color_with_preview(
-                    sec,
-                    payload.category_color(sec),
-                    cat_preview,
-                    tokens.accent,
-                );
-                card_col = card_col.push(category_pill(
-                    sec.to_string(),
-                    cat_c,
-                    payload.is_category_pinned(sec),
-                    tokens,
-                ));
-            }
 
             container(card_col)
                 .padding(Padding::from([14, 16]))
@@ -3304,13 +3346,17 @@ fn totp_tile<'a>(
                 .into()
         }
         Err(_) => container(
-            row![
-                avatar,
-                txt_lang(service, lang).size(14).width(Length::Fill),
-                t(lang, Key::InvalidSecret).size(11).color(tokens.danger),
+            column![
+                row![
+                    avatar,
+                    txt_lang(service, lang).size(14).font(bold).width(Length::Fill),
+                    t(lang, Key::InvalidSecret).size(11).color(tokens.danger),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+                row![space::horizontal(), action_cluster].align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+            .spacing(8),
         )
         .padding(Padding::from([12, 14]))
         .width(Length::Fill)

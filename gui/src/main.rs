@@ -239,6 +239,7 @@ pub enum PendingConfirm {
     DeleteWallet(String),
     DeleteCategory(String),
     DeleteBackupCode(String, usize),
+    RemoveTotp(String),
     DeactivateLicense,
 }
 
@@ -669,6 +670,8 @@ pub enum Message {
     DeleteCategory(String),
     SaveEntry,
     DeleteEntry(String),
+    EditEntryFromTotp(String),
+    RemoveTotpFromEntry(String),
     VaultSaved {
         session_id: u64,
         result: Result<VaultPayload, String>,
@@ -3755,6 +3758,31 @@ impl App {
                     self.anim.set_inspector_open(false, Instant::now());
                 }
                 self.persist_payload(next_payload)
+            }
+            Message::EditEntryFromTotp(service) => {
+                let now = Instant::now();
+                self.active_tab = NavTab::Logins;
+                self.selected_section = SectionFilter::All;
+                self.selected_service = Some(service.clone());
+                self.anim.slide_nav_to(0, now);
+                self.update(Message::StartEditEntry(service))
+            }
+            Message::RemoveTotpFromEntry(service) => {
+                self.pending_confirm = None;
+                if self.vault_write_busy() {
+                    return Task::none();
+                }
+                let Some(mut next_payload) = self.vault_snapshot.clone() else {
+                    return Task::none();
+                };
+                if let Some(entry) = next_payload.vault.get_mut(&service) {
+                    if !entry.totp_secret.is_empty() {
+                        entry.totp_secret.zeroize();
+                        entry.last_modified = audit::Utc::now().to_rfc3339();
+                        return self.persist_payload(next_payload);
+                    }
+                }
+                Task::none()
             }
 
             Message::BackupCodesInputChanged(v) => {
@@ -7380,14 +7408,20 @@ impl App {
             Key::Unlock
         };
 
-        let submit_content = row![
-            icon(
-                if is_create { Icon::ShieldCheck } else { Icon::Lock },
-                15.0,
-                tokens.accent_text,
-            ),
-            t(self.lang, action_key).size(14),
-        ]
+        let bold = active_ui_font_semibold();
+        let is_rtl = self.lang.is_rtl();
+
+        let submit_icon = icon(
+            if is_create { Icon::ShieldCheck } else { Icon::Lock },
+            15.0,
+            tokens.accent_text,
+        );
+        let submit_label = t(self.lang, action_key).size(14).font(bold);
+        let submit_content = if is_rtl {
+            row![submit_label, submit_icon]
+        } else {
+            row![submit_icon, submit_label]
+        }
         .spacing(8)
         .align_y(Alignment::Center);
 
@@ -7406,7 +7440,7 @@ impl App {
 
         let lang_toggle = row![
             icon(Icon::Globe, 13.0, tokens.text_muted),
-            button(txt("EN").size(11))
+            button(txt("EN").size(11).font(bold))
                 .on_press(Message::SetLang(Lang::En))
                 .padding(Padding::from([4, 9]))
                 .style(if self.lang == Lang::En {
@@ -7414,7 +7448,7 @@ impl App {
                 } else {
                     secondary_btn(tokens)
                 }),
-            button(txt("عربي").size(11))
+            button(txt("عربي").size(11).font(bold))
                 .on_press(Message::SetLang(Lang::Ar))
                 .padding(Padding::from([4, 9]))
                 .style(if self.lang == Lang::Ar {
@@ -7426,6 +7460,18 @@ impl App {
         .spacing(5)
         .align_y(Alignment::Center);
 
+        let top_bar: Element<'_, Message> = if is_rtl {
+            row![lang_toggle, space::horizontal()]
+                .width(Length::Fill)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            row![space::horizontal(), lang_toggle]
+                .width(Length::Fill)
+                .align_y(Alignment::Center)
+                .into()
+        };
+
         let emblem_badge = container(brand_emblem(30.0, tokens.accent))
             .width(Length::Fixed(56.0))
             .height(Length::Fixed(56.0))
@@ -7433,188 +7479,231 @@ impl App {
             .center_y(Length::Fixed(56.0))
             .style(empty_state_badge_style(tokens));
 
+        let subtitle_block = container(
+            txt(tr(self.lang, Key::UnlockHeroSubtitle))
+                .size(12.5)
+                .color(tokens.text_muted)
+                .wrapping(text::Wrapping::Word)
+                .align_x(iced::alignment::Horizontal::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill);
+
         let hero_header = column![
-            row![space::horizontal(), lang_toggle].align_y(Alignment::Center),
+            top_bar,
             column![
                 emblem_badge,
-                txt(tr(self.lang, Key::AppName)).size(22),
-                txt(tr(self.lang, Key::UnlockHeroSubtitle))
-                    .size(12)
-                    .color(tokens.text_muted)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .width(Length::Fill),
+                txt(tr(self.lang, Key::AppName)).size(23).font(bold),
+                subtitle_block,
             ]
             .spacing(8)
             .align_x(Alignment::Center)
             .width(Length::Fill),
         ]
-        .spacing(8);
-
-        let mode_switcher = row![
-            button(
-                container(t(self.lang, Key::OpenVault).size(12))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-            )
-            .on_press(Message::ToggleCreateMode(false))
-            .width(Length::Fill)
-            .padding(Padding::from([8, 12]))
-            .style(if !is_create {
-                primary_btn(tokens)
-            } else {
-                secondary_btn(tokens)
-            }),
-            button(
-                container(t(self.lang, Key::NewVault).size(12))
-                    .width(Length::Fill)
-                    .center_x(Length::Fill),
-            )
-            .on_press(Message::ToggleCreateMode(true))
-            .width(Length::Fill)
-            .padding(Padding::from([8, 12]))
-            .style(if is_create {
-                primary_btn(tokens)
-            } else {
-                secondary_btn(tokens)
-            }),
-        ]
         .spacing(8)
         .width(Length::Fill);
+
+        let open_vault_btn = button(
+            container(t(self.lang, Key::OpenVault).size(12.5).font(bold))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        )
+        .on_press(Message::ToggleCreateMode(false))
+        .width(Length::Fill)
+        .padding(Padding::from([8, 12]))
+        .style(if !is_create {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        });
+
+        let new_vault_btn = button(
+            container(t(self.lang, Key::NewVault).size(12.5).font(bold))
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+        )
+        .on_press(Message::ToggleCreateMode(true))
+        .width(Length::Fill)
+        .padding(Padding::from([8, 12]))
+        .style(if is_create {
+            primary_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        });
+
+        let mode_switcher = if is_rtl {
+            row![new_vault_btn, open_vault_btn]
+        } else {
+            row![open_vault_btn, new_vault_btn]
+        }
+        .spacing(8)
+        .width(Length::Fill);
+
+        let vault_path_input = input("/path/to/vault.enc", &self.vault_path_input, self.lang)
+            .on_input(Message::VaultPathChanged)
+            .padding(Padding::from([9, 11]))
+            .style(input_style(tokens))
+            .width(Length::Fill);
+        let browse_btn = button(t(self.lang, Key::Browse).size(12).font(bold))
+            .on_press(if is_create {
+                Message::BrowseNewVaultFile
+            } else {
+                Message::BrowseVaultFile
+            })
+            .padding(Padding::from([9, 13]))
+            .style(secondary_btn(tokens));
+        let vault_path_row = if is_rtl {
+            row![browse_btn, vault_path_input]
+        } else {
+            row![vault_path_input, browse_btn]
+        }
+        .spacing(8)
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
+
+        let master_pw_input = input(
+            tr(self.lang, Key::MasterPassword),
+            &self.master_password,
+            self.lang,
+        )
+        .on_input(Message::MasterPasswordChanged)
+        .on_submit(Message::SubmitUnlockOrCreate)
+        .secure(!self.pw_vis.unlock_master)
+        .padding(Padding::from([9, 11]))
+        .style(input_style(tokens))
+        .width(Length::Fill);
+        let master_eye_btn = button(icon(
+            if self.pw_vis.unlock_master {
+                Icon::EyeOff
+            } else {
+                Icon::Eye
+            },
+            14.0,
+            tokens.text_muted,
+        ))
+        .on_press(Message::TogglePasswordVisibility(
+            PasswordField::UnlockMaster,
+        ))
+        .padding(Padding::from([9, 10]))
+        .style(secondary_btn(tokens));
+        let master_pw_row = if is_rtl {
+            row![master_eye_btn, master_pw_input]
+        } else {
+            row![master_pw_input, master_eye_btn]
+        }
+        .spacing(6)
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
 
         let mut card = column![
             hero_header,
             hairline(tokens),
             mode_switcher,
-            t(self.lang, Key::VaultPath)
-                .size(11)
+            txt_block(tr(self.lang, Key::VaultPath), self.lang)
+                .size(11.5)
+                .font(bold)
                 .color(tokens.text_muted),
-            row![
-                input("/path/to/vault.enc", &self.vault_path_input, self.lang)
-                    .on_input(Message::VaultPathChanged)
-                    .padding(Padding::from([9, 11]))
-                    .style(input_style(tokens))
-                    .width(Length::Fill),
-                button(t(self.lang, Key::Browse).size(12))
-                    .on_press(if is_create {
-                        Message::BrowseNewVaultFile
-                    } else {
-                        Message::BrowseVaultFile
-                    })
-                    .padding(Padding::from([9, 13]))
-                    .style(secondary_btn(tokens)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            t(self.lang, Key::MasterPassword)
-                .size(11)
+            vault_path_row,
+            txt_block(tr(self.lang, Key::MasterPassword), self.lang)
+                .size(11.5)
+                .font(bold)
                 .color(tokens.text_muted),
-            row![
-                input(
-                    tr(self.lang, Key::MasterPassword),
-                    &self.master_password,
-                    self.lang
-                )
-                .on_input(Message::MasterPasswordChanged)
-                .on_submit(Message::SubmitUnlockOrCreate)
-                .secure(!self.pw_vis.unlock_master)
-                .padding(Padding::from([9, 11]))
-                .style(input_style(tokens))
-                .width(Length::Fill),
-                button(icon(
-                    if self.pw_vis.unlock_master {
-                        Icon::EyeOff
-                    } else {
-                        Icon::Eye
-                    },
-                    14.0,
-                    tokens.text_muted,
-                ))
-                .on_press(Message::TogglePasswordVisibility(
-                    PasswordField::UnlockMaster
-                ))
-                .padding(Padding::from([9, 10]))
-                .style(secondary_btn(tokens)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            master_pw_row,
         ]
-        .spacing(10);
+        .spacing(10)
+        .width(Length::Fill)
+        .align_x(self.lang.col_align());
 
         if is_create {
             if !self.master_password.is_empty() {
                 let s = passgen::evaluate_strength(&self.master_password);
                 let (s_color, s_ratio) = views::logins::strength_visual(s.tier, tokens);
+                let s_bar = progress_bar(0.0..=1.0, s_ratio)
+                    .girth(3.5)
+                    .style(progress_style(tokens, s_color));
+                let s_txt = txt(format!(
+                    "{} · {:.0}b",
+                    views::logins::strength_tier_label(s.tier, self.lang),
+                    s.entropy_bits
+                ))
+                .size(11.5)
+                .color(s_color);
                 card = card.push(
-                    row![
-                        progress_bar(0.0..=1.0, s_ratio)
-                            .girth(3.0)
-                            .style(progress_style(tokens, s_color)),
-                        txt(format!(
-                            "{} · {:.0}b",
-                            views::logins::strength_tier_label(s.tier, self.lang),
-                            s.entropy_bits
-                        ))
-                        .size(11)
-                        .color(s_color),
-                    ]
+                    if is_rtl {
+                        row![s_txt, s_bar]
+                    } else {
+                        row![s_bar, s_txt]
+                    }
                     .spacing(8)
+                    .width(Length::Fill)
                     .align_y(Alignment::Center),
                 );
             }
+
+            let confirm_input = input(
+                tr(self.lang, Key::ConfirmPassword),
+                &self.confirm_password,
+                self.lang,
+            )
+            .on_input(Message::ConfirmPasswordChanged)
+            .on_submit(Message::SubmitUnlockOrCreate)
+            .secure(!self.pw_vis.unlock_confirm)
+            .padding(Padding::from([9, 11]))
+            .style(input_style(tokens))
+            .width(Length::Fill);
+            let confirm_eye_btn = button(icon(
+                if self.pw_vis.unlock_confirm {
+                    Icon::EyeOff
+                } else {
+                    Icon::Eye
+                },
+                14.0,
+                tokens.text_muted,
+            ))
+            .on_press(Message::TogglePasswordVisibility(
+                PasswordField::UnlockConfirm,
+            ))
+            .padding(Padding::from([9, 10]))
+            .style(secondary_btn(tokens));
+            let confirm_row = if is_rtl {
+                row![confirm_eye_btn, confirm_input]
+            } else {
+                row![confirm_input, confirm_eye_btn]
+            }
+            .spacing(6)
+            .width(Length::Fill)
+            .align_y(Alignment::Center);
+
             card = card
                 .push(
-                    t(self.lang, Key::ConfirmPassword)
-                        .size(11)
+                    txt_block(tr(self.lang, Key::ConfirmPassword), self.lang)
+                        .size(11.5)
+                        .font(bold)
                         .color(tokens.text_muted),
                 )
-                .push(
-                    row![
-                        input(
-                            tr(self.lang, Key::ConfirmPassword),
-                            &self.confirm_password,
-                            self.lang,
-                        )
-                        .on_input(Message::ConfirmPasswordChanged)
-                        .on_submit(Message::SubmitUnlockOrCreate)
-                        .secure(!self.pw_vis.unlock_confirm)
-                        .padding(Padding::from([9, 11]))
-                        .style(input_style(tokens))
-                        .width(Length::Fill),
-                        button(icon(
-                            if self.pw_vis.unlock_confirm {
-                                Icon::EyeOff
-                            } else {
-                                Icon::Eye
-                            },
-                            14.0,
-                            tokens.text_muted,
-                        ))
-                        .on_press(Message::TogglePasswordVisibility(
-                            PasswordField::UnlockConfirm
-                        ))
-                        .padding(Padding::from([9, 10]))
-                        .style(secondary_btn(tokens)),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
+                .push(confirm_row);
             if !self.confirm_password.is_empty() && self.master_password != self.confirm_password {
                 card = card.push(
-                    t(self.lang, Key::ErrPasswordMismatch)
-                        .size(11)
+                    txt_block(tr(self.lang, Key::ErrPasswordMismatch), self.lang)
+                        .size(11.5)
                         .color(tokens.danger),
                 );
             }
         }
 
         if let Some(ref err) = self.unlock_error {
+            let err_icon = icon(Icon::AlertCircle, 14.0, tokens.danger);
+            let err_txt = txt_block(err, self.lang).size(12).color(tokens.danger);
             card = card.push(
                 container(
-                    row![
-                        icon(Icon::AlertCircle, 14.0, tokens.danger),
-                        txt_block(err, self.lang).size(12).color(tokens.danger),
-                    ]
+                    if is_rtl {
+                        row![err_txt, err_icon]
+                    } else {
+                        row![err_icon, err_txt]
+                    }
                     .spacing(8)
+                    .width(Length::Fill)
                     .align_y(Alignment::Center),
                 )
                 .padding(Padding::from([9, 12]))
