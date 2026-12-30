@@ -1,8 +1,8 @@
 export interface Env {
-  LICENSES_KV: KVNamespace;
+  LICENSES_DB: D1Database;
   /** 32-byte raw Ed25519 private seed encoded as 64 lowercase hex chars (`wrangler secret put ED25519_PRIVATE_KEY`). */
   ED25519_PRIVATE_KEY: string;
-  /** Bearer secret protecting `/v1/admin/issue` (`wrangler secret put ADMIN_SECRET`). */
+  /** Bearer secret protecting `/v1/admin/*` (`wrangler secret put ADMIN_SECRET`). */
   ADMIN_SECRET: string;
 }
 
@@ -14,18 +14,18 @@ interface ActiveDeviceSlot {
 
 type LicensePlan = "monthly" | "yearly" | "lifetime";
 
-interface LicenseRecord {
+interface LicenseRow {
   key: string;
-  sub: string;
-  tier: "pro" | "free";
-  plan: LicensePlan;
-  expires_at: string | null;
+  email: string;
+  plan: string;
   max_devices: number;
-  revoked: boolean;
-  devices: ActiveDeviceSlot[];
-  /** Epoch milliseconds of device replacement swaps (enforces rolling 30-day swap limit). */
-  swap_timestamps: number[];
+  expires_at: string | null;
+  revoked: number;
+  devices_json: string;
+  swaps_json: string;
+  version: number;
   created_at: string;
+  updated_at: string;
 }
 
 interface LicenseClaims {
@@ -41,7 +41,14 @@ interface LicenseClaims {
 const DEFAULT_MAX_DEVICES = 3;
 const MAX_SWAPS_PER_WINDOW = 3;
 const SWAP_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_BODY_BYTES = 4096;
+const MAX_DEVICE_NAME_LEN = 128;
+const MAX_CAS_ATTEMPTS = 3; // 1 initial attempt + 2 retries on optimistic lock contention
 const KEY_CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+const LICENSE_KEY_RE = /^NORY-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
+const DEVICE_HASH_RE = /^[a-fA-F0-9]{64}$/;
+const OPAQUE_SLOT_ID_RE = /^slot:[a-f0-9]{16}$/;
 
 // RFC 8410 PKCS#8 header wrapping a raw 32-byte Ed25519 private seed:
 // 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 || <32-byte seed>
@@ -115,6 +122,10 @@ function normalizeLicenseKey(raw: string): string {
   return raw.trim().toUpperCase();
 }
 
+function isValidLicenseKey(key: string): boolean {
+  return LICENSE_KEY_RE.test(key);
+}
+
 function normalizePlan(raw: string | undefined): LicensePlan | null {
   const cleaned = (raw ?? "lifetime").trim().toLowerCase();
   if (cleaned === "monthly" || cleaned === "yearly" || cleaned === "lifetime") {
@@ -124,7 +135,11 @@ function normalizePlan(raw: string | undefined): LicensePlan | null {
 }
 
 function isValidDeviceHash(hash: string): boolean {
-  return /^[0-9a-f]{64}$/i.test(hash.trim());
+  return DEVICE_HASH_RE.test(hash);
+}
+
+function isValidReplaceDeviceId(value: string): boolean {
+  return DEVICE_HASH_RE.test(value) || OPAQUE_SLOT_ID_RE.test(value);
 }
 
 function sanitizeDeviceName(raw: string | undefined): string {
@@ -201,23 +216,174 @@ function computeRetryAfterDays(swapTimestamps: number[], nowMs: number): number 
   return Math.max(1, Math.ceil((oldest + SWAP_WINDOW_MS - nowMs) / (24 * 60 * 60 * 1000)));
 }
 
-function kvKey(normalizedKey: string): string {
-  return `license:${normalizedKey}`;
+function parseDevicesJson(raw: string): ActiveDeviceSlot[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ActiveDeviceSlot =>
+        isRecordObject(item) &&
+        typeof item.device_hash === "string" &&
+        typeof item.device_name === "string" &&
+        typeof item.activated_at === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+function parseActiveSwapsJson(raw: string, nowMs: number): number[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (ts): ts is number =>
+        typeof ts === "number" && Number.isFinite(ts) && nowMs - ts < SWAP_WINDOW_MS,
+    );
+  } catch {
+    return [];
+  }
+}
+
+type JsonBodyParseResult =
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; response: Response };
+
+/**
+ * Strict pre-DB JSON body reader:
+ * - Enforces `Content-Type: application/json`
+ * - Enforces body byte cap <= 4096 (both via Content-Length and streaming read)
+ * - Parses UTF-8 JSON object
+ */
+async function readJsonObjectBounded(request: Request): Promise<JsonBodyParseResult> {
+  const contentType = request.headers.get("Content-Type") ?? "";
+  const mediaType = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "application/json") {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: "INVALID_CONTENT_TYPE", message: "Content-Type must be application/json." },
+        400,
+      ),
+    };
+  }
+
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader !== null) {
+    const declaredLength = Number(contentLengthHeader);
+    if (!Number.isFinite(declaredLength) || declaredLength < 0) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "INVALID_CONTENT_LENGTH", message: "Invalid Content-Length header." },
+          400,
+        ),
+      };
+    }
+    if (declaredLength > MAX_BODY_BYTES) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "PAYLOAD_TOO_LARGE", message: `Request body exceeds ${MAX_BODY_BYTES} bytes.` },
+          400,
+        ),
+      };
+    }
+  }
+
+  let bodyBytes: Uint8Array;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_BODY_BYTES) {
+          await reader.cancel();
+          return {
+            ok: false,
+            response: jsonResponse(
+              {
+                error: "PAYLOAD_TOO_LARGE",
+                message: `Request body exceeds ${MAX_BODY_BYTES} bytes.`,
+              },
+              400,
+            ),
+          };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return {
+        ok: false,
+        response: jsonResponse({ error: "INVALID_BODY", message: "Failed to read request body." }, 400),
+      };
+    }
+    bodyBytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bodyBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > MAX_BODY_BYTES) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "PAYLOAD_TOO_LARGE", message: `Request body exceeds ${MAX_BODY_BYTES} bytes.` },
+          400,
+        ),
+      };
+    }
+    bodyBytes = new Uint8Array(buf);
+  }
+
+  let parsed: unknown;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bodyBytes);
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      response: jsonResponse({ error: "INVALID_JSON", message: "Invalid JSON body." }, 400),
+    };
+  }
+
+  if (!isRecordObject(parsed)) {
+    return {
+      ok: false,
+      response: jsonResponse({ error: "INVALID_JSON", message: "Expected JSON object body." }, 400),
+    };
+  }
+
+  return { ok: true, data: parsed };
+}
+
+async function fetchLicenseRow(db: D1Database, key: string): Promise<LicenseRow | null> {
+  return db
+    .prepare(
+      `SELECT key, email, plan, max_devices, expires_at, revoked, devices_json, swaps_json, version, created_at, updated_at
+       FROM licenses
+       WHERE key = ?`,
+    )
+    .bind(key)
+    .first<LicenseRow>();
 }
 
 async function handleActivate(request: Request, env: Env): Promise<Response> {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return jsonResponse({ error: "INVALID_JSON", message: "Invalid JSON body." }, 400);
-  }
-  if (!isRecordObject(rawBody)) {
-    return jsonResponse({ error: "INVALID_JSON", message: "Expected JSON object body." }, 400);
-  }
+  // === Pre-DB Gatekeeper (0 D1 queries on invalid/junk traffic) ===
+  const bodyResult = await readJsonObjectBounded(request);
+  if (!bodyResult.ok) return bodyResult.response;
+  const rawBody = bodyResult.data;
+
   if (
-    (rawBody.key !== undefined && typeof rawBody.key !== "string") ||
-    (rawBody.device_hash !== undefined && typeof rawBody.device_hash !== "string") ||
+    typeof rawBody.key !== "string" ||
+    typeof rawBody.device_hash !== "string" ||
     (rawBody.device_name !== undefined && typeof rawBody.device_name !== "string") ||
     (rawBody.replace_device_id !== undefined &&
       rawBody.replace_device_id !== null &&
@@ -226,202 +392,235 @@ async function handleActivate(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: "INVALID_FIELD_TYPE", message: "Invalid request field types." }, 400);
   }
 
-  const key = normalizeLicenseKey((rawBody.key as string | undefined) ?? "");
-  const deviceHash = ((rawBody.device_hash as string | undefined) ?? "").trim().toLowerCase();
-  const deviceName = sanitizeDeviceName(rawBody.device_name as string | undefined);
-  const replaceId =
-    typeof rawBody.replace_device_id === "string"
-      ? rawBody.replace_device_id.trim().toLowerCase() || undefined
-      : undefined;
-
+  const key = normalizeLicenseKey(rawBody.key);
   if (!key) {
     return jsonResponse({ error: "MISSING_KEY", message: "License key is required." }, 400);
   }
-  if (!isValidDeviceHash(deviceHash)) {
-    return jsonResponse({ error: "INVALID_DEVICE", message: "Valid device_hash is required." }, 400);
-  }
-
-  const record = await env.LICENSES_KV.get<LicenseRecord>(kvKey(key), "json");
-  if (!record) {
-    return jsonResponse({ error: "INVALID_KEY", message: "License key not found." }, 404);
-  }
-  if (record.revoked) {
-    return jsonResponse({ error: "REVOKED", message: "This license key has been revoked." }, 403);
-  }
-
-  const nowMs = Date.now();
-  if (isRecordExpired(record.expires_at, nowMs)) {
-    return jsonResponse({ error: "EXPIRED", message: "This license key has expired." }, 403);
-  }
-
-  const nowIso = new Date(nowMs).toISOString();
-  const maxDevices = record.max_devices || DEFAULT_MAX_DEVICES;
-  const normalizedPlan = normalizePlan(record.plan) ?? "lifetime";
-  record.plan = normalizedPlan;
-  if (!Array.isArray(record.devices)) {
-    record.devices = [];
-  }
-
-  // Prune swap timestamps to rolling 30-day window
-  record.swap_timestamps = (record.swap_timestamps ?? []).filter(
-    (ts) => typeof ts === "number" && nowMs - ts < SWAP_WINDOW_MS,
-  );
-
-  // Idempotent re-activation if this device is already registered
-  const existingIdx = record.devices.findIndex(
-    (d) => d.device_hash.toLowerCase() === deviceHash,
-  );
-  if (existingIdx >= 0) {
-    const claims: LicenseClaims = {
-      sub: record.sub,
-      tier: record.tier,
-      plan: record.plan,
-      issued_at: nowIso,
-      expires_at: record.expires_at,
-      device_hash: deviceHash,
-      device_name: deviceName,
-    };
-    const token = await signLicenseToken(env.ED25519_PRIVATE_KEY, claims);
-    record.devices[existingIdx].device_name = deviceName;
-    await env.LICENSES_KV.put(kvKey(key), JSON.stringify(record));
-    return jsonResponse({
-      status: "activated",
-      token,
-      claims,
-      active_devices: await maskActiveDevicesForResponse(key, record.devices),
-      max_devices: maxDevices,
-    });
-  }
-
-  // Handle explicit device replacement (accepts masked `slot:...` ID or raw device_hash)
-  if (replaceId) {
-    let replaceIdx = -1;
-    for (let i = 0; i < record.devices.length; i++) {
-      const slot = record.devices[i];
-      const slotId = await computeOpaqueSlotId(key, slot.device_hash);
-      if (slot.device_hash.toLowerCase() === replaceId || slotId === replaceId) {
-        replaceIdx = i;
-        break;
-      }
-    }
-    if (replaceIdx < 0) {
-      return jsonResponse(
-        { error: "DEVICE_NOT_FOUND", message: "Selected device slot no longer exists." },
-        404,
-      );
-    }
-
-    if (record.swap_timestamps.length >= MAX_SWAPS_PER_WINDOW) {
-      const retryDays = computeRetryAfterDays(record.swap_timestamps, nowMs);
-      return jsonResponse(
-        {
-          error: "SWAP_COOLDOWN",
-          retry_after_days: retryDays,
-          message: `Monthly device swap limit reached (${MAX_SWAPS_PER_WINDOW}/30d). Try again in ${retryDays} day(s).`,
-        },
-        429,
-      );
-    }
-
-    record.devices.splice(replaceIdx, 1);
-    record.swap_timestamps.push(nowMs);
-  } else if (record.devices.length >= maxDevices) {
-    const swapsRemaining = Math.max(0, MAX_SWAPS_PER_WINDOW - record.swap_timestamps.length);
-    const cooldownDays =
-      swapsRemaining === 0 && record.swap_timestamps.length > 0
-        ? computeRetryAfterDays(record.swap_timestamps, nowMs)
-        : 0;
+  if (!isValidLicenseKey(key)) {
     return jsonResponse(
-      {
-        status: "slots_full",
-        active_devices: await maskActiveDevicesForResponse(key, record.devices),
-        max_devices: maxDevices,
-        swaps_remaining: swapsRemaining,
-        cooldown_days: cooldownDays,
-      },
-      409,
-    );
-  }
-
-  const claims: LicenseClaims = {
-    sub: record.sub,
-    tier: record.tier,
-    plan: record.plan,
-    issued_at: nowIso,
-    expires_at: record.expires_at,
-    device_hash: deviceHash,
-    device_name: deviceName,
-  };
-  // Sign token BEFORE writing KV so a signing error never corrupts device slots.
-  const token = await signLicenseToken(env.ED25519_PRIVATE_KEY, claims);
-
-  record.devices.push({
-    device_hash: deviceHash,
-    device_name: deviceName,
-    activated_at: nowIso,
-  });
-  await env.LICENSES_KV.put(kvKey(key), JSON.stringify(record));
-
-  return jsonResponse({
-    status: "activated",
-    token,
-    claims,
-    active_devices: await maskActiveDevicesForResponse(key, record.devices),
-    max_devices: maxDevices,
-  });
-}
-
-async function handleDeactivate(request: Request, env: Env): Promise<Response> {
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return jsonResponse({ error: "INVALID_JSON", message: "Invalid JSON body." }, 400);
-  }
-  if (!isRecordObject(rawBody)) {
-    return jsonResponse({ error: "INVALID_JSON", message: "Expected JSON object body." }, 400);
-  }
-  if (
-    (rawBody.key !== undefined && typeof rawBody.key !== "string") ||
-    (rawBody.device_hash !== undefined && typeof rawBody.device_hash !== "string")
-  ) {
-    return jsonResponse({ error: "INVALID_FIELD_TYPE", message: "Invalid request field types." }, 400);
-  }
-
-  const key = normalizeLicenseKey((rawBody.key as string | undefined) ?? "");
-  const deviceHash = ((rawBody.device_hash as string | undefined) ?? "").trim().toLowerCase();
-  if (!key || !isValidDeviceHash(deviceHash)) {
-    return jsonResponse(
-      { error: "INVALID_REQUEST", message: "License key and device_hash are required." },
+      { error: "INVALID_KEY_FORMAT", message: "License key must match NORY-XXXX-XXXX-XXXX." },
       400,
     );
   }
 
-  const record = await env.LICENSES_KV.get<LicenseRecord>(kvKey(key), "json");
-  if (!record) {
-    return jsonResponse({ error: "INVALID_KEY", message: "License key not found." }, 404);
+  if (!isValidDeviceHash(rawBody.device_hash)) {
+    return jsonResponse(
+      { error: "INVALID_DEVICE", message: "device_hash must be a 64-character hex SHA-256 string." },
+      400,
+    );
   }
-  if (record.revoked) {
-    return jsonResponse({ error: "REVOKED", message: "This license key has been revoked." }, 403);
+  const deviceHash = rawBody.device_hash.toLowerCase();
+
+  if (rawBody.device_name !== undefined && rawBody.device_name.length > MAX_DEVICE_NAME_LEN) {
+    return jsonResponse(
+      {
+        error: "INVALID_DEVICE_NAME",
+        message: `device_name must be at most ${MAX_DEVICE_NAME_LEN} characters.`,
+      },
+      400,
+    );
+  }
+  const deviceName = sanitizeDeviceName(rawBody.device_name);
+
+  let replaceId: string | undefined;
+  if (typeof rawBody.replace_device_id === "string") {
+    if (!isValidReplaceDeviceId(rawBody.replace_device_id)) {
+      return jsonResponse(
+        {
+          error: "INVALID_REPLACE_DEVICE_ID",
+          message: "replace_device_id must be a 64-char hex hash or slot:<16-hex>.",
+        },
+        400,
+      );
+    }
+    replaceId = rawBody.replace_device_id.toLowerCase();
   }
 
-  const nowMs = Date.now();
-  if (isRecordExpired(record.expires_at, nowMs)) {
-    return jsonResponse({ error: "EXPIRED", message: "This license key has expired." }, 403);
+  // === Optimistic Locking (CAS) Loop against D1 ===
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const row = await fetchLicenseRow(env.LICENSES_DB, key);
+    if (!row) {
+      return jsonResponse({ error: "INVALID_KEY", message: "License key not found." }, 404);
+    }
+    if (row.revoked !== 0) {
+      return jsonResponse({ error: "REVOKED", message: "This license key has been revoked." }, 403);
+    }
+
+    const nowMs = Date.now();
+    if (isRecordExpired(row.expires_at, nowMs)) {
+      return jsonResponse({ error: "EXPIRED", message: "This license key has expired." }, 403);
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const maxDevices = row.max_devices || DEFAULT_MAX_DEVICES;
+    const plan = normalizePlan(row.plan) ?? "lifetime";
+    const devices = parseDevicesJson(row.devices_json);
+    const swaps = parseActiveSwapsJson(row.swaps_json, nowMs);
+
+    const existingIdx = devices.findIndex((d) => d.device_hash.toLowerCase() === deviceHash);
+    if (existingIdx >= 0) {
+      // Idempotent re-activation: refresh device_name and issue fresh signed token.
+      devices[existingIdx] = {
+        ...devices[existingIdx],
+        device_name: deviceName,
+      };
+    } else if (replaceId) {
+      // Explicit slot replacement (accepts masked `slot:...` ID or raw 64-hex device_hash)
+      let replaceIdx = -1;
+      for (let i = 0; i < devices.length; i++) {
+        const slot = devices[i];
+        const slotId = await computeOpaqueSlotId(key, slot.device_hash);
+        if (slot.device_hash.toLowerCase() === replaceId || slotId === replaceId) {
+          replaceIdx = i;
+          break;
+        }
+      }
+      if (replaceIdx < 0) {
+        return jsonResponse(
+          { error: "DEVICE_NOT_FOUND", message: "Selected device slot no longer exists." },
+          404,
+        );
+      }
+
+      if (swaps.length >= MAX_SWAPS_PER_WINDOW) {
+        const retryDays = computeRetryAfterDays(swaps, nowMs);
+        return jsonResponse(
+          {
+            error: "SWAP_COOLDOWN",
+            retry_after_days: retryDays,
+            message: `Monthly device swap limit reached (${MAX_SWAPS_PER_WINDOW}/30d). Try again in ${retryDays} day(s).`,
+          },
+          429,
+        );
+      }
+
+      devices.splice(replaceIdx, 1);
+      swaps.push(nowMs);
+      devices.push({
+        device_hash: deviceHash,
+        device_name: deviceName,
+        activated_at: nowIso,
+      });
+    } else if (devices.length >= maxDevices) {
+      const swapsRemaining = Math.max(0, MAX_SWAPS_PER_WINDOW - swaps.length);
+      const cooldownDays =
+        swapsRemaining === 0 && swaps.length > 0 ? computeRetryAfterDays(swaps, nowMs) : 0;
+      return jsonResponse(
+        {
+          status: "slots_full",
+          active_devices: await maskActiveDevicesForResponse(key, devices),
+          max_devices: maxDevices,
+          swaps_remaining: swapsRemaining,
+          cooldown_days: cooldownDays,
+        },
+        409,
+      );
+    } else {
+      devices.push({
+        device_hash: deviceHash,
+        device_name: deviceName,
+        activated_at: nowIso,
+      });
+    }
+
+    const claims: LicenseClaims = {
+      sub: row.email,
+      tier: "pro",
+      plan,
+      issued_at: nowIso,
+      expires_at: row.expires_at,
+      device_hash: deviceHash,
+      device_name: deviceName,
+    };
+
+    // Sign Ed25519 token in memory BEFORE committing so a signing error never mutates D1.
+    const token = await signLicenseToken(env.ED25519_PRIVATE_KEY, claims);
+
+    const updateResult = await env.LICENSES_DB.prepare(
+      `UPDATE licenses
+       SET devices_json = ?, swaps_json = ?, version = version + 1, updated_at = ?
+       WHERE key = ? AND version = ?`,
+    )
+      .bind(JSON.stringify(devices), JSON.stringify(swaps), nowIso, key, row.version)
+      .run();
+
+    // Only release the signed token if our CAS update won atomically.
+    if ((updateResult.meta?.changes ?? 0) === 1) {
+      return jsonResponse({
+        status: "activated",
+        token,
+        claims,
+        active_devices: await maskActiveDevicesForResponse(key, devices),
+        max_devices: maxDevices,
+      });
+    }
+    // Lost parallel race: discard `token` and retry from a fresh D1 read.
   }
 
-  if (!Array.isArray(record.devices)) {
-    record.devices = [];
-  }
-  record.swap_timestamps = (record.swap_timestamps ?? []).filter(
-    (ts) => typeof ts === "number" && nowMs - ts < SWAP_WINDOW_MS,
+  return jsonResponse(
+    { error: "CONFLICT_RETRY", message: "Concurrent license update detected. Please retry." },
+    409,
   );
+}
 
-  const idx = record.devices.findIndex((d) => d.device_hash.toLowerCase() === deviceHash);
-  if (idx >= 0) {
+async function handleDeactivate(request: Request, env: Env): Promise<Response> {
+  // === Pre-DB Gatekeeper (0 D1 queries on invalid/junk traffic) ===
+  const bodyResult = await readJsonObjectBounded(request);
+  if (!bodyResult.ok) return bodyResult.response;
+  const rawBody = bodyResult.data;
+
+  if (typeof rawBody.key !== "string" || typeof rawBody.device_hash !== "string") {
+    return jsonResponse({ error: "INVALID_FIELD_TYPE", message: "Invalid request field types." }, 400);
+  }
+
+  const key = normalizeLicenseKey(rawBody.key);
+  if (!key || !isValidLicenseKey(key)) {
+    return jsonResponse(
+      { error: "INVALID_KEY_FORMAT", message: "License key must match NORY-XXXX-XXXX-XXXX." },
+      400,
+    );
+  }
+
+  if (!isValidDeviceHash(rawBody.device_hash)) {
+    return jsonResponse(
+      { error: "INVALID_DEVICE", message: "device_hash must be a 64-character hex SHA-256 string." },
+      400,
+    );
+  }
+  const deviceHash = rawBody.device_hash.toLowerCase();
+
+  // === Optimistic Locking (CAS) Loop against D1 ===
+  for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
+    const row = await fetchLicenseRow(env.LICENSES_DB, key);
+    if (!row) {
+      return jsonResponse({ error: "INVALID_KEY", message: "License key not found." }, 404);
+    }
+    if (row.revoked !== 0) {
+      return jsonResponse({ error: "REVOKED", message: "This license key has been revoked." }, 403);
+    }
+
+    const nowMs = Date.now();
+    if (isRecordExpired(row.expires_at, nowMs)) {
+      return jsonResponse({ error: "EXPIRED", message: "This license key has expired." }, 403);
+    }
+
+    const maxDevices = row.max_devices || DEFAULT_MAX_DEVICES;
+    const devices = parseDevicesJson(row.devices_json);
+    const swaps = parseActiveSwapsJson(row.swaps_json, nowMs);
+
+    const idx = devices.findIndex((d) => d.device_hash.toLowerCase() === deviceHash);
+    if (idx < 0) {
+      return jsonResponse({
+        status: "deactivated",
+        active_devices: await maskActiveDevicesForResponse(key, devices),
+        max_devices: maxDevices,
+        swaps_remaining: Math.max(0, MAX_SWAPS_PER_WINDOW - swaps.length),
+      });
+    }
+
     // Enforce the same rolling 30-day swap quota on deactivation to prevent infinite slot cycling.
-    if (record.swap_timestamps.length >= MAX_SWAPS_PER_WINDOW) {
-      const retryDays = computeRetryAfterDays(record.swap_timestamps, nowMs);
+    if (swaps.length >= MAX_SWAPS_PER_WINDOW) {
+      const retryDays = computeRetryAfterDays(swaps, nowMs);
       return jsonResponse(
         {
           error: "SWAP_COOLDOWN",
@@ -431,17 +630,33 @@ async function handleDeactivate(request: Request, env: Env): Promise<Response> {
         429,
       );
     }
-    record.devices.splice(idx, 1);
-    record.swap_timestamps.push(nowMs);
-    await env.LICENSES_KV.put(kvKey(key), JSON.stringify(record));
+
+    devices.splice(idx, 1);
+    swaps.push(nowMs);
+    const nowIso = new Date(nowMs).toISOString();
+
+    const updateResult = await env.LICENSES_DB.prepare(
+      `UPDATE licenses
+       SET devices_json = ?, swaps_json = ?, version = version + 1, updated_at = ?
+       WHERE key = ? AND version = ?`,
+    )
+      .bind(JSON.stringify(devices), JSON.stringify(swaps), nowIso, key, row.version)
+      .run();
+
+    if ((updateResult.meta?.changes ?? 0) === 1) {
+      return jsonResponse({
+        status: "deactivated",
+        active_devices: await maskActiveDevicesForResponse(key, devices),
+        max_devices: maxDevices,
+        swaps_remaining: Math.max(0, MAX_SWAPS_PER_WINDOW - swaps.length),
+      });
+    }
   }
 
-  return jsonResponse({
-    status: "deactivated",
-    active_devices: await maskActiveDevicesForResponse(key, record.devices),
-    max_devices: record.max_devices || DEFAULT_MAX_DEVICES,
-    swaps_remaining: Math.max(0, MAX_SWAPS_PER_WINDOW - record.swap_timestamps.length),
-  });
+  return jsonResponse(
+    { error: "CONFLICT_RETRY", message: "Concurrent license update detected. Please retry." },
+    409,
+  );
 }
 
 async function isAdminAuthorized(request: Request, env: Env): Promise<boolean> {
@@ -455,17 +670,13 @@ async function handleAdminIssue(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: "UNAUTHORIZED", message: "Invalid admin token." }, 401);
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return jsonResponse({ error: "INVALID_JSON", message: "Invalid JSON body." }, 400);
-  }
-  if (!isRecordObject(rawBody)) {
-    return jsonResponse({ error: "INVALID_JSON", message: "Expected JSON object body." }, 400);
-  }
+  const bodyResult = await readJsonObjectBounded(request);
+  if (!bodyResult.ok) return bodyResult.response;
+  const rawBody = bodyResult.data;
+
   if (
     (rawBody.sub !== undefined && typeof rawBody.sub !== "string") ||
+    (rawBody.email !== undefined && typeof rawBody.email !== "string") ||
     (rawBody.plan !== undefined && typeof rawBody.plan !== "string") ||
     (rawBody.expires_at !== undefined &&
       rawBody.expires_at !== null &&
@@ -476,7 +687,7 @@ async function handleAdminIssue(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: "INVALID_FIELD_TYPE", message: "Invalid request field types." }, 400);
   }
 
-  const sub = ((rawBody.sub as string | undefined) ?? "").trim();
+  const sub = ((rawBody.sub as string | undefined) ?? (rawBody.email as string | undefined) ?? "").trim();
   if (!sub) {
     return jsonResponse({ error: "MISSING_SUB", message: "Customer email/sub is required." }, 400);
   }
@@ -534,41 +745,66 @@ async function handleAdminIssue(request: Request, env: Env): Promise<Response> {
     maxDevices = rawBody.max_devices;
   }
 
-  const key = rawBody.key ? normalizeLicenseKey(rawBody.key as string) : generateLicenseKey();
+  let key: string;
+  if (rawBody.key !== undefined) {
+    key = normalizeLicenseKey(rawBody.key);
+    if (!isValidLicenseKey(key)) {
+      return jsonResponse(
+        { error: "INVALID_KEY_FORMAT", message: "License key must match NORY-XXXX-XXXX-XXXX." },
+        400,
+      );
+    }
+  } else {
+    key = generateLicenseKey();
+  }
+
   const overwrite = rawBody.overwrite === true;
+  const expiresAtIso = expiresAtRaw ? new Date(Date.parse(expiresAtRaw)).toISOString() : null;
+  const nowIso = new Date().toISOString();
+
   if (!overwrite) {
-    const existing = await env.LICENSES_KV.get(kvKey(key));
-    if (existing !== null) {
+    const insertResult = await env.LICENSES_DB.prepare(
+      `INSERT OR IGNORE INTO licenses
+       (key, email, plan, max_devices, expires_at, revoked, devices_json, swaps_json, version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, '[]', '[]', 0, ?, ?)`,
+    )
+      .bind(key, sub, plan, maxDevices, expiresAtIso, nowIso, nowIso)
+      .run();
+
+    if ((insertResult.meta?.changes ?? 0) === 0) {
       return jsonResponse(
         { error: "KEY_ALREADY_EXISTS", message: "License key already exists." },
         409,
       );
     }
+  } else {
+    await env.LICENSES_DB.prepare(
+      `INSERT INTO licenses
+       (key, email, plan, max_devices, expires_at, revoked, devices_json, swaps_json, version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, '[]', '[]', 0, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         email = excluded.email,
+         plan = excluded.plan,
+         max_devices = excluded.max_devices,
+         expires_at = excluded.expires_at,
+         revoked = 0,
+         devices_json = '[]',
+         swaps_json = '[]',
+         version = licenses.version + 1,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(key, sub, plan, maxDevices, expiresAtIso, nowIso, nowIso)
+      .run();
   }
-
-  const record: LicenseRecord = {
-    key,
-    sub,
-    tier: "pro",
-    plan,
-    expires_at: expiresAtRaw ? new Date(Date.parse(expiresAtRaw)).toISOString() : null,
-    max_devices: maxDevices,
-    revoked: false,
-    devices: [],
-    swap_timestamps: [],
-    created_at: new Date().toISOString(),
-  };
-
-  await env.LICENSES_KV.put(kvKey(key), JSON.stringify(record));
 
   return jsonResponse(
     {
       key,
       sub,
       plan,
-      expires_at: record.expires_at,
+      expires_at: expiresAtIso,
       max_devices: maxDevices,
-      created_at: record.created_at,
+      created_at: nowIso,
     },
     201,
   );
@@ -579,33 +815,46 @@ async function handleAdminRevoke(request: Request, env: Env): Promise<Response> 
     return jsonResponse({ error: "UNAUTHORIZED", message: "Invalid admin token." }, 401);
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return jsonResponse({ error: "INVALID_JSON", message: "Invalid JSON body." }, 400);
-  }
-  if (!isRecordObject(rawBody) || typeof rawBody.key !== "string") {
-    return jsonResponse({ error: "MISSING_KEY", message: "License key is required." }, 400);
+  const bodyResult = await readJsonObjectBounded(request);
+  if (!bodyResult.ok) return bodyResult.response;
+  const rawBody = bodyResult.data;
+
+  if (
+    typeof rawBody.key !== "string" ||
+    (rawBody.revoked !== undefined && typeof rawBody.revoked !== "boolean")
+  ) {
+    return jsonResponse({ error: "INVALID_FIELD_TYPE", message: "Invalid request field types." }, 400);
   }
 
   const key = normalizeLicenseKey(rawBody.key);
-  if (!key) {
-    return jsonResponse({ error: "MISSING_KEY", message: "License key is required." }, 400);
+  if (!key || !isValidLicenseKey(key)) {
+    return jsonResponse(
+      { error: "INVALID_KEY_FORMAT", message: "License key must match NORY-XXXX-XXXX-XXXX." },
+      400,
+    );
   }
 
-  const record = await env.LICENSES_KV.get<LicenseRecord>(kvKey(key), "json");
-  if (!record) {
+  const existing = await env.LICENSES_DB.prepare(`SELECT email FROM licenses WHERE key = ?`)
+    .bind(key)
+    .first<{ email: string }>();
+
+  if (!existing) {
     return jsonResponse({ error: "INVALID_KEY", message: "License key not found." }, 404);
   }
 
-  record.revoked = rawBody.revoked !== false;
-  await env.LICENSES_KV.put(kvKey(key), JSON.stringify(record));
+  const revoked = rawBody.revoked !== false;
+  const nowIso = new Date().toISOString();
+
+  await env.LICENSES_DB.prepare(
+    `UPDATE licenses SET revoked = ?, version = version + 1, updated_at = ? WHERE key = ?`,
+  )
+    .bind(revoked ? 1 : 0, nowIso, key)
+    .run();
 
   return jsonResponse({
     key,
-    sub: record.sub,
-    revoked: record.revoked,
+    sub: existing.email,
+    revoked,
   });
 }
 
