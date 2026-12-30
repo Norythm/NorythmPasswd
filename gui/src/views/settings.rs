@@ -9,12 +9,14 @@ use masterpasswd_core::updater::UpdateInfo;
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    ghost_btn, ghost_danger_btn, glass_card_style, input_style, parse_hex_color, primary_btn,
-    progress_style, secondary_btn, AppTheme, CustomColors, FontPreference, ThemeTokens,
-    ACCENT_SWATCHES, GLASS_OPACITY_MAX, GLASS_OPACITY_MIN,
+    banner_style, ghost_btn, ghost_danger_btn, glass_card_style, input_style, parse_hex_color,
+    primary_btn, progress_style, secondary_btn, AppTheme, CustomColors, FontPreference,
+    ThemeTokens, ACCENT_SWATCHES, GLASS_OPACITY_MAX, GLASS_OPACITY_MIN,
 };
 use crate::views::logins::{password_generator_panel, strength_tier_label, strength_visual};
-use crate::views::{badge, centered_sheet, format_timestamp_pretty, hairline};
+use crate::views::{
+    badge, centered_sheet, copy_btn_ghost, copy_btn_secondary, format_timestamp_pretty, hairline,
+};
 use crate::{
     mask_license_key, Message, PasswordField, PasswordGenConfig, PasswordVisibility, PendingConfirm,
 };
@@ -74,6 +76,8 @@ pub fn settings_view<'a>(
     pw_change_busy: bool,
     pw_change_error: Option<&'a str>,
     passgen: &'a PasswordGenConfig,
+    strength_fill: f32,
+    active_copied_id: Option<&'a str>,
     updates: UpdatesViewData<'a>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -89,9 +93,11 @@ pub fn settings_view<'a>(
             pw_change_busy,
             pw_change_error,
             passgen,
+            strength_fill,
+            active_copied_id,
             tokens,
         ),
-        license_card(lang, license, tokens),
+        license_card(lang, license, active_copied_id, tokens),
         updates_card(lang, updates, tokens),
     ]
     .spacing(16);
@@ -429,6 +435,8 @@ fn security_card<'a>(
     pw_change_busy: bool,
     pw_change_error: Option<&'a str>,
     passgen: &'a PasswordGenConfig,
+    strength_fill: f32,
+    active_copied_id: Option<&'a str>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let mut lock_row = row![].spacing(6);
@@ -522,15 +530,18 @@ fn security_card<'a>(
     .align_y(Alignment::Center);
 
     if !pw_new.is_empty() {
-        new_pw_row = new_pw_row.push(
-            button(icon(Icon::Copy, 13.0, tokens.accent))
-                .on_press(Message::CopySecret {
-                    label: "Master Password".to_string(),
-                    value: pw_new.to_string(),
-                })
-                .padding(Padding::from([8, 10]))
-                .style(secondary_btn(tokens)),
-        );
+        new_pw_row = new_pw_row.push(copy_btn_secondary(
+            "settings:pw_new",
+            active_copied_id,
+            false,
+            Message::CopySecret {
+                label: "Master Password".to_string(),
+                value: pw_new.to_string(),
+                copy_id: Some("settings:pw_new".to_string()),
+            },
+            lang,
+            tokens,
+        ));
     }
 
     new_pw_row = new_pw_row.push(
@@ -592,10 +603,15 @@ fn security_card<'a>(
     .align_x(lang.col_align());
 
     if !pw_new.is_empty() {
+        let smooth_ratio = if strength_fill > 0.01 {
+            strength_fill
+        } else {
+            strength_ratio
+        };
         change_pw_section = change_pw_section.push(
             row![
-                progress_bar(0.0..=1.0, strength_ratio)
-                    .girth(3.0)
+                progress_bar(0.0..=1.0, smooth_ratio)
+                    .girth(3.5)
                     .style(progress_style(tokens, strength_color)),
                 txt(format!(
                     "{} · {:.0}b",
@@ -656,8 +672,19 @@ fn security_card<'a>(
     }
 
     if let Some(err) = pw_change_error {
-        change_pw_section =
-            change_pw_section.push(txt_block(err, lang).size(12).color(tokens.danger));
+        change_pw_section = change_pw_section.push(
+            container(
+                row![
+                    icon(Icon::AlertCircle, 14.0, tokens.danger),
+                    txt_block(err, lang).size(12).color(tokens.danger),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([9, 12]))
+            .width(Length::Fill)
+            .style(banner_style(tokens, tokens.danger)),
+        );
     }
 
     change_pw_section = change_pw_section.push(row![space::horizontal(), pw_btn]);
@@ -688,6 +715,7 @@ fn security_card<'a>(
 fn license_card<'a>(
     lang: Lang,
     lic: LicenseViewData<'a>,
+    active_copied_id: Option<&'a str>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let (status_badge_text, status_color) = match lic.status {
@@ -783,13 +811,18 @@ fn license_card<'a>(
                     .on_press(Message::ToggleRevealLicenseKey)
                     .padding(Padding::from([4, 7]))
                     .style(ghost_btn(tokens)),
-                    button(icon(Icon::Copy, 13.0, tokens.accent))
-                        .on_press(Message::CopySecret {
+                    copy_btn_ghost(
+                        "settings:license",
+                        active_copied_id,
+                        false,
+                        Message::CopySecret {
                             label: "License Key".to_string(),
                             value: key_ref.to_string(),
-                        })
-                        .padding(Padding::from([4, 7]))
-                        .style(ghost_btn(tokens)),
+                            copy_id: Some("settings:license".to_string()),
+                        },
+                        lang,
+                        tokens,
+                    ),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),

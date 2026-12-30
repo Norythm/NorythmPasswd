@@ -279,6 +279,21 @@ pub enum Key {
     ToastUndoRestored,
     ToastGroupAttached,
     ToastEmailPushed,
+    // Flagship UX & Micro-interactions
+    CopiedShort,
+    ClearsIn,
+    UnlockHeroSubtitle,
+    EmptyLoginsHint,
+    EmptyWalletsHint,
+    EmptyTotpHint,
+    EmptySafeHint,
+    SelectLoginHint,
+    ShortcutsHint,
+    AuditScoreExcellent,
+    AuditScoreFair,
+    AuditScoreNeedsAttention,
+    AccountsLabel,
+    LocalBackupTitle,
 }
 
 impl Key {
@@ -515,6 +530,20 @@ impl Key {
         Key::ToastUndoRestored,
         Key::ToastGroupAttached,
         Key::ToastEmailPushed,
+        Key::CopiedShort,
+        Key::ClearsIn,
+        Key::UnlockHeroSubtitle,
+        Key::EmptyLoginsHint,
+        Key::EmptyWalletsHint,
+        Key::EmptyTotpHint,
+        Key::EmptySafeHint,
+        Key::SelectLoginHint,
+        Key::ShortcutsHint,
+        Key::AuditScoreExcellent,
+        Key::AuditScoreFair,
+        Key::AuditScoreNeedsAttention,
+        Key::AccountsLabel,
+        Key::LocalBackupTitle,
     ];
 }
 
@@ -1002,6 +1031,63 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::ToastGroupAttached) => "تم ربط رموز الاسترداد",
         (Lang::En, Key::ToastEmailPushed) => "Encrypted backup pushed to email",
         (Lang::Ar, Key::ToastEmailPushed) => "تم رفع النسخة المشفرة للبريد",
+
+        (Lang::En, Key::CopiedShort) => "Copied",
+        (Lang::Ar, Key::CopiedShort) => "تم النسخ",
+        (Lang::En, Key::ClearsIn) => "clears in",
+        (Lang::Ar, Key::ClearsIn) => "يُمسح خلال",
+        (Lang::En, Key::UnlockHeroSubtitle) => {
+            "Local-first encrypted password vault & 2FA authenticator"
+        }
+        (Lang::Ar, Key::UnlockHeroSubtitle) => {
+            "خزنة كلمات مرور ومصادقة ثنائية مشفرة محلياً"
+        }
+        (Lang::En, Key::EmptyLoginsHint) => {
+            "Add your first login or import from Chrome, Firefox, or Bitwarden CSV."
+        }
+        (Lang::Ar, Key::EmptyLoginsHint) => {
+            "أضف أول حساب أو استورد من ملف CSV لمتصفحك أو Bitwarden."
+        }
+        (Lang::En, Key::EmptyWalletsHint) => {
+            "Store crypto seeds, bank accounts, and cards with field-level masking."
+        }
+        (Lang::Ar, Key::EmptyWalletsHint) => {
+            "احفظ محافظ العملات والبطاقات والحسابات البنكية بتشفير كامل."
+        }
+        (Lang::En, Key::EmptyTotpHint) => {
+            "Add a TOTP secret to any login to see live 6-digit 2FA codes here."
+        }
+        (Lang::Ar, Key::EmptyTotpHint) => {
+            "أضف رمز TOTP لأي حساب لعرض رموز المصادقة الحية هنا."
+        }
+        (Lang::En, Key::EmptySafeHint) => {
+            "Encrypt sensitive documents, keys, and PDFs with SHA-256 verification."
+        }
+        (Lang::Ar, Key::EmptySafeHint) => {
+            "شفّر ملفاتك ومستنداتك الحساسة مع التحقق بـ SHA-256."
+        }
+        (Lang::En, Key::SelectLoginHint) => {
+            "Select a login from the list or press Ctrl+N to create one."
+        }
+        (Lang::Ar, Key::SelectLoginHint) => {
+            "اختر حساباً من القائمة أو اضغط Ctrl+N لإنشاء حساب جديد."
+        }
+        (Lang::En, Key::ShortcutsHint) => {
+            "Ctrl+K Search · ↑↓ Navigate · Ctrl+C Copy · Ctrl+L Lock"
+        }
+        (Lang::Ar, Key::ShortcutsHint) => {
+            "Ctrl+K بحث · ↑↓ تنقل · Ctrl+C نسخ · Ctrl+L قفل"
+        }
+        (Lang::En, Key::AuditScoreExcellent) => "Excellent",
+        (Lang::Ar, Key::AuditScoreExcellent) => "ممتاز",
+        (Lang::En, Key::AuditScoreFair) => "Fair",
+        (Lang::Ar, Key::AuditScoreFair) => "متوسط",
+        (Lang::En, Key::AuditScoreNeedsAttention) => "Needs Attention",
+        (Lang::Ar, Key::AuditScoreNeedsAttention) => "يحتاج انتباه",
+        (Lang::En, Key::AccountsLabel) => "accounts",
+        (Lang::Ar, Key::AccountsLabel) => "حسابات",
+        (Lang::En, Key::LocalBackupTitle) => "Local Encrypted Backup",
+        (Lang::Ar, Key::LocalBackupTitle) => "نسخ احتياطي محلي مشفر",
     }
 }
 

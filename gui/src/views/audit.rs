@@ -5,11 +5,11 @@ use masterpasswd_core::audit::{AuditReport, BreachedEntry};
 use crate::i18n::{t, tr, txt, txt_block, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    flat_row_btn, ghost_btn, primary_btn, progress_style, secondary_btn, subtle_tile_style,
-    ThemeTokens,
+    banner_style, flat_row_btn, ghost_btn, glass_card_style, primary_btn, progress_style,
+    secondary_btn, subtle_tile_style, ThemeTokens,
 };
 use crate::views::logins::strength_tier_label;
-use crate::views::{badge, centered_sheet, hairline, pro_badge_btn};
+use crate::views::{badge, centered_sheet, empty_state_card, hairline, pro_badge_btn};
 use crate::{Message, NavTab};
 
 #[allow(clippy::too_many_arguments)]
@@ -23,17 +23,21 @@ pub fn audit_view<'a>(
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let Some(report) = report else {
-        return container(t(lang, Key::NoMatches).color(tokens.text_muted))
-            .padding(24)
-            .into();
+        return empty_state_card(
+            Icon::ShieldCheck,
+            tr(lang, Key::TabAudit),
+            tr(lang, Key::EmptyLoginsHint),
+            None,
+            tokens,
+        );
     };
 
-    let score_color = if report.score >= 80 {
-        tokens.success
+    let (score_color, score_tier_key) = if report.score >= 80 {
+        (tokens.success, Key::AuditScoreExcellent)
     } else if report.score >= 50 {
-        tokens.warning
+        (tokens.warning, Key::AuditScoreFair)
     } else {
-        tokens.danger
+        (tokens.danger, Key::AuditScoreNeedsAttention)
     };
 
     let hibp_btn: Element<'a, Message> = if !hibp_enabled {
@@ -67,38 +71,71 @@ pub fn audit_view<'a>(
         .into()
     };
 
-    let header = column![
-        row![
-            icon(Icon::Shield, 18.0, tokens.accent),
-            t(lang, Key::TabAudit).size(20),
-            space::horizontal(),
-            button(t(lang, Key::Refresh).size(12))
+    let hero_card = container(
+        column![
+            row![
+                icon(Icon::ShieldCheck, 18.0, score_color),
+                t(lang, Key::TabAudit).size(18),
+                badge(
+                    format!("{} {}", report.total_entries, tr(lang, Key::AccountsLabel)),
+                    tokens.accent,
+                ),
+                space::horizontal(),
+                button(
+                    row![
+                        icon(Icon::Refresh, 13.0, tokens.text_muted),
+                        t(lang, Key::Refresh).size(12),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
                 .on_press(Message::RefreshAudit)
                 .padding(Padding::from([7, 10]))
                 .style(ghost_btn(tokens)),
-            hibp_btn,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        hairline(tokens),
-        row![
-            column![
-                t(lang, Key::HealthScore)
-                    .size(11)
-                    .color(tokens.text_muted),
-                txt(format!("{}/100", report.score))
-                    .size(32)
-                    .color(score_color),
+                hibp_btn,
             ]
-            .spacing(2),
-            Space::new().width(16),
-            progress_bar(0.0..=100.0, report.score as f32)
-                .girth(5.0)
-                .style(progress_style(tokens, score_color)),
+            .spacing(8)
+            .align_y(Alignment::Center),
+            hairline(tokens),
+            row![
+                column![
+                    t(lang, Key::HealthScore)
+                        .size(11)
+                        .color(tokens.text_muted),
+                    row![
+                        txt(format!("{}", report.score))
+                            .size(34)
+                            .color(score_color),
+                        txt("/100").size(14).color(tokens.text_muted),
+                    ]
+                    .spacing(3)
+                    .align_y(Alignment::End),
+                ]
+                .spacing(2),
+                Space::new().width(14),
+                column![
+                    row![
+                        badge(tr(lang, score_tier_key), score_color),
+                        space::horizontal(),
+                        txt(format!("{}%", report.score))
+                            .size(12)
+                            .color(score_color),
+                    ]
+                    .align_y(Alignment::Center),
+                    progress_bar(0.0..=100.0, report.score as f32)
+                        .girth(8.0)
+                        .style(progress_style(tokens, score_color)),
+                ]
+                .spacing(8)
+                .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center),
         ]
-        .align_y(Alignment::Center),
-    ]
-    .spacing(12);
+        .spacing(12),
+    )
+    .padding(Padding::from([16, 18]))
+    .width(Length::Fill)
+    .style(glass_card_style(tokens));
 
     let summary_row = row![
         metric_tile(
@@ -151,12 +188,14 @@ pub fn audit_view<'a>(
                         ))
                         .size(11)
                         .color(tokens.danger),
+                        icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                     ]
+                    .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::OpenLoginFromAudit(w.platform.clone()))
                 .width(Length::Fill)
-                .padding(Padding::from([6, 8]))
+                .padding(Padding::from([7, 10]))
                 .style(flat_row_btn(tokens, false)),
             );
         }
@@ -205,12 +244,14 @@ pub fn audit_view<'a>(
                         txt(format!("{}d", s.age_days))
                             .size(11)
                             .color(tokens.warning),
+                        icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                     ]
+                    .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::OpenLoginFromAudit(s.platform.clone()))
                 .width(Length::Fill)
-                .padding(Padding::from([6, 8]))
+                .padding(Padding::from([7, 10]))
                 .style(flat_row_btn(tokens, false)),
             );
         }
@@ -241,23 +282,41 @@ pub fn audit_view<'a>(
     }
 
     let mut content = column![
-        header,
+        hero_card,
         summary_row,
-        hairline(tokens),
-        container(weak_col).padding(Padding::from([6, 0])).width(Length::Fill),
-        hairline(tokens),
-        container(reused_col).padding(Padding::from([6, 0])).width(Length::Fill),
-        hairline(tokens),
-        container(stale_col).padding(Padding::from([6, 0])).width(Length::Fill),
-        hairline(tokens),
-        container(totp_col).padding(Padding::from([6, 0])).width(Length::Fill),
+        container(weak_col)
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
+        container(reused_col)
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
+        container(stale_col)
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
+        container(totp_col)
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
     ]
-    .spacing(10);
+    .spacing(12);
 
     if let Some(err) = hibp_error {
-        content = content
-            .push(hairline(tokens))
-            .push(txt_block(err, lang).size(12).color(tokens.danger));
+        content = content.push(
+            container(
+                row![
+                    icon(Icon::AlertCircle, 14.0, tokens.danger),
+                    txt_block(err, lang).size(12).color(tokens.danger),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([10, 14]))
+            .width(Length::Fill)
+            .style(banner_style(tokens, tokens.danger)),
+        );
     } else if let Some(breached) = hibp_results {
         let mut hibp_col = column![row![
             t(lang, Key::Breached).size(13),
@@ -285,20 +344,23 @@ pub fn audit_view<'a>(
                             txt(format!("{}x", b.breach_count))
                                 .size(11)
                                 .color(tokens.danger),
+                            icon(Icon::ChevronRight, 13.0, tokens.text_muted),
                         ]
+                        .spacing(6)
                         .align_y(Alignment::Center),
                     )
                     .on_press(Message::OpenLoginFromAudit(b.platform.clone()))
                     .width(Length::Fill)
-                    .padding(Padding::from([6, 8]))
+                    .padding(Padding::from([7, 10]))
                     .style(flat_row_btn(tokens, false)),
                 );
             }
         }
-        content = content.push(hairline(tokens)).push(
+        content = content.push(
             container(hibp_col)
-                .padding(Padding::from([6, 0]))
-                .width(Length::Fill),
+                .padding(Padding::from([14, 16]))
+                .width(Length::Fill)
+                .style(glass_card_style(tokens)),
         );
     }
 

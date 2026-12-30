@@ -1,16 +1,20 @@
 use std::collections::HashSet;
 
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, Space};
-use iced::{Alignment, Element, Font, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding};
 use masterpasswd_core::vault::{VaultPayload, Wallet};
 
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    flat_row_btn, ghost_btn, ghost_danger_btn, input_style, list_pane_style, primary_btn,
-    secondary_btn, ThemeTokens,
+    accent_bar_style, active_mono_font, detail_row_style, flat_row_btn, ghost_btn,
+    ghost_danger_btn, glass_card_style, input_style, list_pane_style, primary_btn, secondary_btn,
+    ThemeTokens,
 };
-use crate::views::{centered_sheet, hairline, pro_badge_btn, v_hairline};
+use crate::views::{
+    badge, centered_sheet, copy_btn_ghost, empty_state_card, hairline, kbd_hint, pro_badge_btn,
+    v_hairline,
+};
 use crate::{Message, PendingConfirm, WalletEditorState};
 
 const WALLET_TYPES: [(&str, Key); 3] = [
@@ -37,11 +41,46 @@ pub fn wallets_view<'a>(
     revealed_editor_fields: &'a HashSet<usize>,
     editor: Option<&'a WalletEditorState>,
     pending_confirm: Option<&'a PendingConfirm>,
+    active_copied_id: Option<&'a str>,
+    is_split_pane: bool,
     wallets_pro_enabled: bool,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    // Narrow single-pane fallback
+    if !is_split_pane {
+        if let Some(ed) = editor {
+            return scrollable(centered_sheet(
+                wallet_editor_panel(ed, revealed_editor_fields, saving, lang, tokens),
+                740.0,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
+        if let Some(id) = selected_wallet_id {
+            if let Some(w) = payload.get_wallet(id) {
+                return scrollable(centered_sheet(
+                    wallet_detail_panel(
+                        w,
+                        revealed_fields,
+                        pending_confirm,
+                        active_copied_id,
+                        true,
+                        wallets_pro_enabled,
+                        lang,
+                        tokens,
+                    ),
+                    740.0,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+            }
+        }
+    }
+
     let add_btn: Element<'a, Message> = if wallets_pro_enabled {
         button(icon(Icon::Plus, 14.0, tokens.accent_text))
             .on_press(Message::StartAddWallet)
@@ -70,51 +109,83 @@ pub fn wallets_view<'a>(
         })
         .collect();
 
-    let mut list_col = column![].spacing(2).padding(Padding::from([4, 8]));
+    let mut list_col = column![].spacing(3).padding(Padding::from([8, 8]));
     if payload.wallets.is_empty() {
-        list_col = list_col.push(
-            container(t(lang, Key::NoWallets).size(13).color(tokens.text_muted)).padding(14),
-        );
+        let cta: Option<Element<'a, Message>> = if wallets_pro_enabled {
+            Some(
+                button(
+                    row![
+                        icon(Icon::Plus, 13.0, tokens.accent_text),
+                        t(lang, Key::AddWallet).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::StartAddWallet)
+                .padding(Padding::from([8, 16]))
+                .style(primary_btn(tokens))
+                .into(),
+            )
+        } else {
+            None
+        };
+        list_col = list_col.push(empty_state_card(
+            Icon::Wallet,
+            tr(lang, Key::NoWallets),
+            tr(lang, Key::EmptyWalletsHint),
+            cta,
+            tokens,
+        ));
     } else if filtered_wallets.is_empty() {
         list_col = list_col.push(
             container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted)).padding(14),
         );
     } else {
-        let total = filtered_wallets.len();
-        for (idx, w) in filtered_wallets.into_iter().enumerate() {
-            let selected = selected_wallet_id == Some(w.id.as_str()) && editor.is_none();
+        for w in filtered_wallets {
+            let selected =
+                is_split_pane && selected_wallet_id == Some(w.id.as_str()) && editor.is_none();
             let wtype = wallet_type_label(w.wallet_type.as_str(), lang);
-            let item = column![
-                row![
-                    txt_lang(&w.name, lang).size(13),
-                    space::horizontal(),
-                    txt_lang(wtype, lang).size(10).color(tokens.text_muted),
+            let sel_bar = container(Space::new())
+                .width(Length::Fixed(2.5))
+                .height(Length::Fixed(24.0))
+                .style(accent_bar_style(if selected {
+                    tokens.accent
+                } else {
+                    Color::TRANSPARENT
+                }));
+            let item = row![
+                sel_bar,
+                column![
+                    row![
+                        txt_lang(&w.name, lang).size(13),
+                        space::horizontal(),
+                        badge(wtype, tokens.accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    txt(format!("{} {}", w.fields.len(), tr(lang, Key::FieldsCount)))
+                        .size(11)
+                        .color(tokens.text_muted),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-                txt(format!("{} {}", w.fields.len(), tr(lang, Key::FieldsCount)))
-                    .size(11)
-                    .color(tokens.text_muted),
+                .spacing(3)
+                .width(Length::Fill),
             ]
-            .spacing(2);
+            .spacing(8)
+            .align_y(Alignment::Center);
             list_col = list_col.push(
                 button(item)
                     .on_press(Message::SelectWallet(w.id.clone()))
                     .width(Length::Fill)
-                    .padding(Padding::from([8, 10]))
+                    .padding(Padding::from([9, 10]))
                     .style(flat_row_btn(tokens, selected)),
             );
-            if idx + 1 < total {
-                list_col = list_col.push(
-                    container(hairline(tokens)).padding(Padding::from([0, 8])),
-                );
-            }
         }
     }
 
     let mut search_row = row![
         icon(Icon::Search, 12.0, tokens.text_muted),
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .id(iced::widget::Id::new(crate::WALLETS_SEARCH_ID))
             .on_input(Message::WalletsSearchChanged)
             .padding(Padding::from([6, 8]))
             .style(input_style(tokens))
@@ -129,6 +200,8 @@ pub fn wallets_view<'a>(
                 .padding(Padding::from([5, 7]))
                 .style(ghost_btn(tokens)),
         );
+    } else {
+        search_row = search_row.push(kbd_hint("Ctrl+K", tokens));
     }
 
     let left_header = container(
@@ -147,6 +220,16 @@ pub fn wallets_view<'a>(
     )
     .padding(Padding::from([12, 12]));
 
+    if !is_split_pane {
+        return scrollable(centered_sheet(
+            column![left_header, hairline(tokens), list_col].spacing(8),
+            760.0,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
     let left_pane = container(
         column![
             left_header,
@@ -155,7 +238,7 @@ pub fn wallets_view<'a>(
         ]
         .height(Length::Fill),
     )
-    .width(Length::Fixed(280.0))
+    .width(Length::Fixed(310.0))
     .height(Length::Fill)
     .style(list_pane_style(tokens));
 
@@ -171,6 +254,8 @@ pub fn wallets_view<'a>(
                     w,
                     revealed_fields,
                     pending_confirm,
+                    active_copied_id,
+                    false,
                     wallets_pro_enabled,
                     lang,
                     tokens,
@@ -178,10 +263,10 @@ pub fn wallets_view<'a>(
                 740.0,
             )
         } else {
-            empty_wallet_panel(lang, tokens)
+            empty_wallet_panel(wallets_pro_enabled, lang, tokens)
         }
     } else {
-        empty_wallet_panel(lang, tokens)
+        empty_wallet_panel(wallets_pro_enabled, lang, tokens)
     };
 
     let right_container = scrollable(right_pane)
@@ -193,36 +278,64 @@ pub fn wallets_view<'a>(
         .into()
 }
 
-fn empty_wallet_panel<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message> {
-    container(
-        column![
-            icon(Icon::Wallet, 26.0, tokens.text_muted),
-            t(lang, Key::SelectWallet).size(14).color(tokens.text_muted),
-        ]
-        .spacing(10)
-        .align_x(Alignment::Center),
-    )
-    .height(Length::Shrink)
-    .padding(Padding::from([96, 16]))
-    .center_x(Length::Fill)
-    .into()
-}
-
-fn wallet_detail_panel<'a>(
-    wallet: &'a Wallet,
-    revealed_fields: &'a HashSet<(String, usize)>,
-    pending_confirm: Option<&'a PendingConfirm>,
+fn empty_wallet_panel<'a>(
     wallets_pro_enabled: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let cta: Option<Element<'a, Message>> = if wallets_pro_enabled {
+        Some(
+            button(
+                row![
+                    icon(Icon::Plus, 13.0, tokens.accent_text),
+                    t(lang, Key::AddWallet).size(12),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::StartAddWallet)
+            .padding(Padding::from([8, 16]))
+            .style(primary_btn(tokens))
+            .into(),
+        )
+    } else {
+        None
+    };
+    empty_state_card(
+        Icon::Wallet,
+        tr(lang, Key::SelectWallet),
+        tr(lang, Key::EmptyWalletsHint),
+        cta,
+        tokens,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wallet_detail_panel<'a>(
+    wallet: &'a Wallet,
+    revealed_fields: &'a HashSet<(String, usize)>,
+    pending_confirm: Option<&'a PendingConfirm>,
+    active_copied_id: Option<&'a str>,
+    show_back_btn: bool,
+    wallets_pro_enabled: bool,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let mono = active_mono_font();
     let mut actions = row![].spacing(6).align_y(Alignment::Center);
     if wallets_pro_enabled {
         actions = actions.push(
-            button(t(lang, Key::Edit).size(12))
-                .on_press(Message::StartEditWallet(wallet.id.clone()))
-                .padding(Padding::from([6, 10]))
-                .style(ghost_btn(tokens)),
+            button(
+                row![
+                    icon(Icon::Edit, 13.0, tokens.text_muted),
+                    t(lang, Key::Edit).size(12),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::StartEditWallet(wallet.id.clone()))
+            .padding(Padding::from([6, 12]))
+            .style(secondary_btn(tokens)),
         );
     } else {
         actions = actions.push(pro_badge_btn(lang, tokens));
@@ -256,23 +369,28 @@ fn wallet_detail_panel<'a>(
         );
     }
 
-    let mut col = column![
+    let hero_card = container(
         row![
             column![
-                txt_lang(&wallet.name, lang).size(24),
-                txt_lang(wallet_type_label(wallet.wallet_type.as_str(), lang), lang)
-                    .size(12)
-                    .color(tokens.text_muted),
+                txt_lang(&wallet.name, lang).size(22),
+                badge(
+                    wallet_type_label(wallet.wallet_type.as_str(), lang),
+                    tokens.accent
+                ),
             ]
-            .spacing(2)
-            .align_x(lang.col_align()),
-            space::horizontal(),
+            .spacing(6)
+            .align_x(lang.col_align())
+            .width(Length::Fill),
             actions,
         ]
+        .spacing(12)
         .align_y(Alignment::Center),
-        Space::new().height(6),
-    ];
+    )
+    .padding(Padding::from([16, 18]))
+    .width(Length::Fill)
+    .style(glass_card_style(tokens));
 
+    let mut fields_col = column![].spacing(8);
     for (idx, field) in wallet.fields.iter().enumerate() {
         let is_revealed = revealed_fields.contains(&(wallet.id.clone(), idx));
         let display_val = if field.is_secret && !is_revealed {
@@ -282,7 +400,7 @@ fn wallet_detail_panel<'a>(
         };
 
         let val_widget = if (!field.is_secret || is_revealed) && display_val.is_ascii() {
-            txt(display_val).size(14).font(Font::MONOSPACE)
+            txt(display_val).size(14).font(mono)
         } else {
             txt_lang(display_val, lang).size(14)
         };
@@ -295,7 +413,7 @@ fn wallet_detail_panel<'a>(
         ]
         .spacing(3)
         .width(Length::Fill)]
-        .spacing(4)
+        .spacing(6)
         .align_y(Alignment::Center);
 
         if field.is_secret {
@@ -311,31 +429,54 @@ fn wallet_detail_panel<'a>(
             );
         }
 
-        field_row = field_row.push(
-            button(
-                row![
-                    icon(Icon::Copy, 13.0, tokens.accent),
-                    t(lang, Key::Copy).size(12).color(tokens.accent),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::CopySecret {
+        let copy_id = format!("wallet:{}:{idx}", wallet.id);
+        field_row = field_row.push(copy_btn_ghost(
+            &copy_id,
+            active_copied_id,
+            true,
+            Message::CopySecret {
                 label: format!("{} {}", wallet.name, field.name),
                 value: field.value.clone(),
-            })
-            .padding(Padding::from([6, 8]))
-            .style(ghost_btn(tokens)),
-        );
+                copy_id: Some(copy_id.clone()),
+            },
+            lang,
+            tokens,
+        ));
 
-        col = col.push(hairline(tokens)).push(
+        fields_col = fields_col.push(
             container(field_row)
-                .padding(Padding::from([12, 0]))
-                .width(Length::Fill),
+                .padding(Padding::from([10, 12]))
+                .width(Length::Fill)
+                .style(detail_row_style(tokens)),
         );
     }
 
-    col.into()
+    let fields_card = container(fields_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(glass_card_style(tokens));
+
+    let mut body = column![].spacing(12);
+    if show_back_btn {
+        body = body.push(
+            row![
+                button(
+                    row![
+                        icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
+                        t(lang, Key::Back).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::BackToWalletsList)
+                .padding(Padding::from([6, 10]))
+                .style(ghost_btn(tokens)),
+                space::horizontal(),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
+    body.push(hero_card).push(fields_card).into()
 }
 
 fn wallet_editor_panel<'a>(

@@ -21,6 +21,7 @@ pub enum Icon {
     StarFilled,
     LinkArrow,
     ChevronDown,
+    ChevronRight,
     Edit,
     Refresh,
     Mail,
@@ -44,6 +45,7 @@ pub enum Icon {
     File,
     Backup,
     Shield,
+    AlertCircle,
 }
 
 const SVG_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##;
@@ -61,6 +63,9 @@ const SVG_STAR: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 const SVG_STAR_FILLED: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="#ffffff" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>"##;
 const SVG_LINK_ARROW: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>"##;
 const SVG_CHEVRON_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>"##;
+const SVG_CHEVRON_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>"##;
+const SVG_ALERT_CIRCLE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>"##;
+const SVG_BRAND_EMBLEM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><path d="M16 2.5L27 6.8V15.2C27 22.1 22.3 27.6 16 29.8C9.7 27.6 5 22.1 5 15.2V6.8L16 2.5Z" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/><circle cx="16" cy="14" r="3.2" stroke="#ffffff" stroke-width="2.1"/><path d="M16 17.2V22" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/></svg>"##;
 const SVG_EDIT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>"##;
 const SVG_REFRESH: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>"##;
 const SVG_MAIL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 7L2 7"/></svg>"##;
@@ -95,6 +100,7 @@ fn bytes_for(kind: Icon) -> &'static [u8] {
         Icon::StarFilled => SVG_STAR_FILLED,
         Icon::LinkArrow => SVG_LINK_ARROW,
         Icon::ChevronDown => SVG_CHEVRON_DOWN,
+        Icon::ChevronRight => SVG_CHEVRON_RIGHT,
         Icon::Edit => SVG_EDIT,
         Icon::Refresh => SVG_REFRESH,
         Icon::Mail => SVG_MAIL,
@@ -118,11 +124,21 @@ fn bytes_for(kind: Icon) -> &'static [u8] {
         Icon::File => SVG_FILE,
         Icon::Backup => SVG_BACKUP,
         Icon::Shield => SVG_SHIELD,
+        Icon::AlertCircle => SVG_ALERT_CIRCLE,
     }
 }
 
 pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a, Message> {
     svg(svg::Handle::from_memory(bytes_for(kind)))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .into()
+}
+
+/// Crisp vector NorythmPasswd shield-keyhole brand emblem for Unlock Hero & Sidebar header.
+pub fn brand_emblem<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
+    svg(svg::Handle::from_memory(SVG_BRAND_EMBLEM))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_theme, _status| svg::Style { color: Some(color) })

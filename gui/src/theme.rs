@@ -17,6 +17,26 @@ const BUNDLED_ARABIC_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSansAr
 pub const GLASS_OPACITY_MIN: f32 = 0.60;
 pub const GLASS_OPACITY_MAX: f32 = 0.96;
 
+/// Unified 4/8/12/16/24px spacing rhythm across all screens.
+#[allow(dead_code)]
+pub mod space_scale {
+    pub const XS: u16 = 4;
+    pub const SM: u16 = 8;
+    pub const MD: u16 = 12;
+    pub const LG: u16 = 16;
+    pub const XL: u16 = 24;
+}
+
+/// Consistent corner-radius scale for buttons, inputs, cards, hero sheets, and pills.
+#[allow(dead_code)]
+pub mod radius {
+    pub const SM: f32 = 6.0;
+    pub const MD: f32 = 8.0;
+    pub const LG: f32 = 12.0;
+    pub const XL: f32 = 16.0;
+    pub const PILL: f32 = 999.0;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
@@ -55,76 +75,80 @@ impl AppTheme {
             Self::Dark => ThemeTokens {
                 is_glassy: false,
                 is_light: false,
-                rail: rgb(9, 11, 16),        // #090B10
-                list_bg: rgb(13, 16, 22),    // #0D1016
-                bg: rgb(15, 18, 24),         // #0F1218
-                surface: rgb(21, 25, 33),    // #151921
-                surface_elevated: rgb(26, 31, 41),
-                surface_hover: rgb(32, 38, 50),
-                hairline: rgb(34, 40, 52),
-                border: rgb(48, 56, 72),
-                text: rgb(236, 240, 247),
-                text_muted: rgb(132, 145, 164),
-                accent: rgb(94, 162, 255),
-                accent_text: rgb(9, 12, 18),
-                success: rgb(62, 198, 108),
-                warning: rgb(240, 178, 60),
-                danger: rgb(238, 86, 86),
+                rail: rgb(10, 12, 18),         // Level 0: deep rail
+                list_bg: rgb(13, 16, 23),      // Level 1: list pane
+                bg: rgb(15, 19, 27),           // Level 1: canvas
+                surface: rgb(22, 27, 37),      // Level 2: cards
+                surface_elevated: rgb(28, 34, 47), // Level 3: inputs / sheets / toasts
+                surface_hover: rgb(35, 43, 59),
+                hairline: rgba(255, 255, 255, 0.08),
+                border: rgba(255, 255, 255, 0.16),
+                text: rgb(238, 242, 249),
+                text_muted: rgb(138, 151, 172),
+                accent: rgb(96, 165, 255),
+                accent_text: rgb(9, 13, 21),
+                pro_accent: rgb(245, 183, 66),
+                success: rgb(64, 204, 118),
+                warning: rgb(244, 180, 62),
+                danger: rgb(242, 92, 92),
             },
             Self::Light => ThemeTokens {
                 is_glassy: false,
                 is_light: true,
-                rail: rgb(237, 240, 245),    // #EDF0F5
-                list_bg: rgb(246, 247, 250), // #F6F7FA
-                bg: rgb(246, 247, 250),      // #F6F7FA
-                surface: rgb(255, 255, 255),
+                rail: rgb(236, 240, 246),      // Level 0: subtle cool sidebar
+                list_bg: rgb(244, 246, 250),   // Level 1: list pane
+                bg: rgb(246, 248, 252),        // Level 1: canvas
+                surface: rgb(255, 255, 255),   // Level 2: crisp elevated white cards
                 surface_elevated: rgb(255, 255, 255),
-                surface_hover: rgb(232, 237, 245),
-                hairline: rgb(222, 228, 238),
-                border: rgb(198, 208, 222),
-                text: rgb(17, 19, 24),       // #111318
-                text_muted: rgb(98, 108, 126),
+                surface_hover: rgb(232, 237, 246),
+                hairline: rgb(220, 226, 236),
+                border: rgb(194, 204, 220),
+                text: rgb(15, 20, 30),         // High-contrast ink
+                text_muted: rgb(92, 103, 122),
                 accent: rgb(37, 99, 235),
                 accent_text: rgb(255, 255, 255),
+                pro_accent: rgb(180, 83, 9),
                 success: rgb(21, 128, 61),
                 warning: rgb(180, 83, 9),
-                danger: rgb(185, 28, 28),
+                danger: rgb(190, 28, 28),
             },
             Self::Monochrome => ThemeTokens {
                 is_glassy: false,
                 is_light: false,
-                rail: rgb(0, 0, 0),          // #000000
-                list_bg: rgb(8, 8, 8),       // #080808
-                bg: rgb(0, 0, 0),            // #000000
-                surface: rgb(14, 14, 14),    // #0E0E0E
-                surface_elevated: rgb(20, 20, 20),
-                surface_hover: rgb(28, 28, 28),
-                hairline: rgb(38, 38, 38),
-                border: rgb(62, 62, 62),
-                text: rgb(255, 255, 255),    // #FFFFFF
-                text_muted: rgb(146, 146, 146),
+                rail: rgb(0, 0, 0),
+                list_bg: rgb(8, 8, 8),
+                bg: rgb(4, 4, 4),
+                surface: rgb(15, 15, 15),
+                surface_elevated: rgb(22, 22, 22),
+                surface_hover: rgb(32, 32, 32),
+                hairline: rgb(40, 40, 40),
+                border: rgb(72, 72, 72),
+                text: rgb(255, 255, 255),
+                text_muted: rgb(154, 154, 154),
                 accent: rgb(255, 255, 255),
                 accent_text: rgb(0, 0, 0),
-                success: rgb(224, 224, 224),
-                warning: rgb(196, 196, 196),
-                danger: rgb(235, 112, 112),
+                pro_accent: rgb(226, 226, 226),
+                success: rgb(228, 228, 228),
+                warning: rgb(198, 198, 198),
+                danger: rgb(242, 114, 114),
             },
             Self::Glassy if backdrop_blur => ThemeTokens {
                 is_glassy: true,
                 is_light: false,
-                bg: rgba(14, 19, 30, alpha),                                          // default 0.78 canvas tint
-                rail: rgba(18, 24, 38, (alpha + 0.08).clamp(0.68, 0.96)),             // default 0.86 sidebar
-                list_bg: rgba(17, 23, 36, (alpha + 0.05).clamp(0.65, 0.95)),
-                surface: rgba(25, 33, 50, (alpha + 0.08).clamp(0.68, 0.96)),          // default 0.86 cards
-                surface_elevated: rgba(31, 40, 60, (alpha + 0.14).clamp(0.74, 0.98)), // default 0.92 inputs/modals
+                bg: rgba(13, 18, 30, alpha),
+                rail: rgba(17, 23, 38, (alpha + 0.08).clamp(0.68, 0.96)),
+                list_bg: rgba(16, 22, 36, (alpha + 0.05).clamp(0.65, 0.95)),
+                surface: rgba(24, 32, 50, (alpha + 0.09).clamp(0.69, 0.96)),
+                surface_elevated: rgba(31, 41, 63, (alpha + 0.14).clamp(0.74, 0.98)),
                 surface_hover: rgba(255, 255, 255, 0.12),
-                hairline: rgba(255, 255, 255, 0.16),
-                border: rgba(255, 255, 255, 0.24),
+                hairline: rgba(255, 255, 255, 0.15),
+                border: rgba(255, 255, 255, 0.25),
                 text: rgb(246, 249, 255),
-                text_muted: rgb(180, 193, 216),
-                accent: rgb(118, 186, 255),
+                text_muted: rgb(182, 196, 219),
+                accent: rgb(118, 188, 255),
                 accent_text: rgb(8, 12, 20),
-                success: rgb(86, 222, 138),
+                pro_accent: rgb(251, 197, 91),
+                success: rgb(86, 224, 140),
                 warning: rgb(248, 194, 82),
                 danger: rgb(250, 108, 108),
             },
@@ -132,19 +156,20 @@ impl AppTheme {
                 // Self-contained rich frosted slate glass (works without OS compositor blur)
                 is_glassy: true,
                 is_light: false,
-                bg: rgb(17, 23, 36),
-                rail: rgb(22, 30, 46),
-                list_bg: rgb(20, 27, 42),
-                surface: rgba(32, 42, 64, 0.95),
-                surface_elevated: rgba(40, 52, 78, 0.98),
+                bg: rgb(16, 22, 35),
+                rail: rgb(21, 29, 45),
+                list_bg: rgb(19, 26, 41),
+                surface: rgba(31, 42, 65, 0.95),
+                surface_elevated: rgba(39, 52, 79, 0.98),
                 surface_hover: rgba(255, 255, 255, 0.11),
-                hairline: rgba(255, 255, 255, 0.16),
-                border: rgba(255, 255, 255, 0.24),
+                hairline: rgba(255, 255, 255, 0.15),
+                border: rgba(255, 255, 255, 0.25),
                 text: rgb(246, 249, 255),
-                text_muted: rgb(180, 193, 216),
-                accent: rgb(118, 186, 255),
+                text_muted: rgb(182, 196, 219),
+                accent: rgb(118, 188, 255),
                 accent_text: rgb(8, 12, 20),
-                success: rgb(86, 222, 138),
+                pro_accent: rgb(251, 197, 91),
+                success: rgb(86, 224, 140),
                 warning: rgb(248, 194, 82),
                 danger: rgb(250, 108, 108),
             },
@@ -438,6 +463,7 @@ pub struct ThemeTokens {
     pub text_muted: Color,
     pub accent: Color,
     pub accent_text: Color,
+    pub pro_accent: Color,
     pub success: Color,
     pub warning: Color,
     pub danger: Color,
@@ -453,6 +479,36 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
 
 pub fn with_alpha(c: Color, a: f32) -> Color {
     Color { a, ..c }
+}
+
+/// Linearly interpolate between two colors in RGBA space.
+pub fn color_lerp(a: Color, b: Color, t: f32) -> Color {
+    let f = t.clamp(0.0, 1.0);
+    if f <= 0.0 {
+        return a;
+    }
+    if f >= 1.0 {
+        return b;
+    }
+    Color {
+        r: a.r + (b.r - a.r) * f,
+        g: a.g + (b.g - a.g) * f,
+        b: a.b + (b.b - a.b) * f,
+        a: a.a + (b.a - a.a) * f,
+    }
+}
+
+/// Smoothly shifts TOTP progress bar color: accent (>= 8s) -> warning (4..8s) -> danger (<= 4s).
+pub fn totp_countdown_color(remaining_secs: f32, tokens: ThemeTokens) -> Color {
+    if remaining_secs >= 8.0 {
+        tokens.accent
+    } else if remaining_secs >= 4.0 {
+        let t = (8.0 - remaining_secs) / 4.0;
+        color_lerp(tokens.accent, tokens.warning, t)
+    } else {
+        let t = (4.0 - remaining_secs.max(0.0)) / 4.0;
+        color_lerp(tokens.warning, tokens.danger, t)
+    }
 }
 
 fn frosted_background(base: Color, is_glassy: bool) -> Background {
@@ -505,49 +561,180 @@ pub fn topbar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style 
     }
 }
 
-pub fn sheet_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+/// Elevated hero sheet for Unlock / Create Vault screens with depth shadow.
+pub fn hero_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface_elevated, tokens.is_glassy)),
         border: Border {
-            color: tokens.hairline,
+            color: tokens.border,
             width: 1.0,
-            radius: 12.0.into(),
+            radius: radius::XL.into(),
         },
-        shadow: if tokens.is_glassy {
+        shadow: if tokens.is_light {
             Shadow {
-                color: with_alpha(Color::BLACK, 0.28),
-                offset: Vector::new(0.0, 6.0),
-                blur_radius: 18.0,
+                color: with_alpha(rgb(15, 23, 42), 0.09),
+                offset: Vector::new(0.0, 10.0),
+                blur_radius: 28.0,
             }
         } else {
-            Shadow::default()
+            Shadow {
+                color: with_alpha(Color::BLACK, if tokens.is_glassy { 0.36 } else { 0.42 }),
+                offset: Vector::new(0.0, 12.0),
+                blur_radius: 32.0,
+            }
         },
         text_color: Some(tokens.text),
         ..Default::default()
     }
 }
 
-/// Sleek hairline / frosted interactive card for grouped Detail & Editor sections.
+/// Sleek hairline / frosted interactive card for grouped Detail, Editor, Audit & Settings sections.
 pub fn glass_card_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
         border: Border {
             color: tokens.hairline,
             width: 1.0,
-            radius: 11.0.into(),
+            radius: radius::LG.into(),
         },
         shadow: if tokens.is_glassy {
             Shadow {
-                color: with_alpha(Color::BLACK, 0.20),
-                offset: Vector::new(0.0, 3.0),
-                blur_radius: 10.0,
+                color: with_alpha(Color::BLACK, 0.22),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            }
+        } else if tokens.is_light {
+            Shadow {
+                color: with_alpha(rgb(15, 23, 42), 0.05),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
             }
         } else {
-            Shadow::default()
+            Shadow {
+                color: with_alpha(Color::BLACK, 0.16),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 6.0,
+            }
         },
         text_color: Some(tokens.text),
         ..Default::default()
     }
+}
+
+/// Subtle tinted banner for inline errors, attempt warnings, and announcements.
+pub fn banner_style(tokens: ThemeTokens, color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            color,
+            if tokens.is_light { 0.09 } else { 0.13 },
+        ))),
+        border: Border {
+            color: with_alpha(color, 0.38),
+            width: 1.0,
+            radius: radius::MD.into(),
+        },
+        text_color: Some(color),
+        ..Default::default()
+    }
+}
+
+/// Floating bottom-right toast pill with depth shadow and smooth entrance opacity.
+pub fn floating_toast_style(
+    tokens: ThemeTokens,
+    is_error: bool,
+    enter_progress: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    let accent = if is_error {
+        tokens.danger
+    } else {
+        tokens.success
+    };
+    let alpha_scale = enter_progress.clamp(0.15, 1.0);
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            tokens.surface_elevated,
+            (tokens.surface_elevated.a * alpha_scale).clamp(0.2, 0.99),
+        ))),
+        border: Border {
+            color: with_alpha(accent, 0.65 * alpha_scale),
+            width: 1.0,
+            radius: radius::LG.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(
+                Color::BLACK,
+                (if tokens.is_light { 0.14 } else { 0.38 }) * alpha_scale,
+            ),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 18.0,
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Keyboard shortcut keycap badge (`Ctrl+K`, `Ctrl+L`).
+pub fn kbd_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if tokens.is_light {
+            with_alpha(tokens.text, 0.06)
+        } else {
+            with_alpha(Color::WHITE, 0.06)
+        })),
+        border: Border {
+            color: tokens.hairline,
+            width: 1.0,
+            radius: radius::SM.into(),
+        },
+        text_color: Some(tokens.text_muted),
+        ..Default::default()
+    }
+}
+
+/// Subtle icon squircle for centered empty states.
+pub fn empty_state_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(tokens.accent, 0.10))),
+        border: Border {
+            color: with_alpha(tokens.accent, 0.24),
+            width: 1.0,
+            radius: radius::XL.into(),
+        },
+        text_color: Some(tokens.accent),
+        ..Default::default()
+    }
+}
+
+/// Subtle field container inside Detail cards.
+pub fn detail_row_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if tokens.is_light {
+            with_alpha(tokens.bg, 0.65)
+        } else {
+            with_alpha(Color::WHITE, 0.025)
+        })),
+        border: Border {
+            color: tokens.hairline,
+            width: 1.0,
+            radius: radius::MD.into(),
+        },
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Crisp green-tinted feedback button while an item shows "Copied ✓".
+pub fn copied_btn(tokens: ThemeTokens) -> ButtonStyleFn {
+    Box::new(move |_, _status| button::Style {
+        background: Some(Background::Color(with_alpha(tokens.success, 0.16))),
+        text_color: tokens.success,
+        border: Border {
+            color: with_alpha(tokens.success, 0.45),
+            width: 1.0,
+            radius: radius::MD.into(),
+        },
+        ..Default::default()
+    })
 }
 
 pub fn subtle_tile_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
@@ -662,24 +849,6 @@ pub fn pill_btn(color: Color) -> ButtonStyleFn {
     })
 }
 
-pub fn toast_style(tokens: ThemeTokens, is_error: bool) -> impl Fn(&Theme) -> container::Style {
-    let accent = if is_error {
-        tokens.danger
-    } else {
-        tokens.success
-    };
-    move |_| container::Style {
-        background: Some(Background::Color(tokens.surface_elevated)),
-        border: Border {
-            color: with_alpha(accent, 0.7),
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        text_color: Some(accent),
-        ..Default::default()
-    }
-}
-
 pub type ButtonStyleFn = Box<dyn Fn(&Theme, button::Status) -> button::Style>;
 
 pub fn primary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
@@ -705,18 +874,19 @@ pub fn primary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
 
 pub fn secondary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
     Box::new(move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => tokens.surface_hover,
-            button::Status::Disabled => with_alpha(tokens.surface, 0.5),
-            button::Status::Active => tokens.surface,
+        let (bg, border_color) = match status {
+            button::Status::Hovered => (tokens.surface_hover, tokens.border),
+            button::Status::Pressed => (tokens.surface_hover, tokens.accent),
+            button::Status::Disabled => (with_alpha(tokens.surface, 0.5), tokens.hairline),
+            button::Status::Active => (tokens.surface, tokens.hairline),
         };
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: tokens.text,
             border: Border {
-                color: tokens.hairline,
+                color: border_color,
                 width: 1.0,
-                radius: 7.0.into(),
+                radius: radius::MD.into(),
             },
             ..Default::default()
         }
@@ -796,23 +966,30 @@ pub fn nav_rail_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
 
 pub fn flat_row_btn(tokens: ThemeTokens, selected: bool) -> ButtonStyleFn {
     Box::new(move |_, status| {
-        let bg = if selected {
-            Some(Background::Color(with_alpha(tokens.accent, 0.13)))
+        let (bg, border_color) = if selected {
+            (
+                Some(Background::Color(with_alpha(
+                    tokens.accent,
+                    if tokens.is_light { 0.12 } else { 0.15 },
+                ))),
+                with_alpha(tokens.accent, 0.34),
+            )
         } else {
             match status {
-                button::Status::Hovered | button::Status::Pressed => {
-                    Some(Background::Color(tokens.surface_hover))
-                }
-                _ => None,
+                button::Status::Hovered | button::Status::Pressed => (
+                    Some(Background::Color(tokens.surface_hover)),
+                    tokens.hairline,
+                ),
+                _ => (None, Color::TRANSPARENT),
             }
         };
         button::Style {
             background: bg,
             text_color: tokens.text,
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 7.0.into(),
+                color: border_color,
+                width: 1.0,
+                radius: radius::MD.into(),
             },
             ..Default::default()
         }
@@ -821,10 +998,10 @@ pub fn flat_row_btn(tokens: ThemeTokens, selected: bool) -> ButtonStyleFn {
 
 pub fn input_style(tokens: ThemeTokens) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
-        let border_color = match status {
-            text_input::Status::Focused { .. } => tokens.accent,
-            text_input::Status::Hovered => tokens.border,
-            _ => tokens.hairline,
+        let (border_color, border_width) = match status {
+            text_input::Status::Focused { .. } => (tokens.accent, 1.5),
+            text_input::Status::Hovered => (tokens.border, 1.0),
+            _ => (tokens.hairline, 1.0),
         };
         let bg = if tokens.is_glassy {
             tokens.surface_elevated
@@ -835,8 +1012,8 @@ pub fn input_style(tokens: ThemeTokens) -> impl Fn(&Theme, text_input::Status) -
             background: Background::Color(bg),
             border: Border {
                 color: border_color,
-                width: 1.0,
-                radius: 7.0.into(),
+                width: border_width,
+                radius: radius::MD.into(),
             },
             icon: tokens.text_muted,
             placeholder: tokens.text_muted,
@@ -850,10 +1027,10 @@ pub fn text_editor_style(
     tokens: ThemeTokens,
 ) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style {
     move |_, status| {
-        let border_color = match status {
-            text_editor::Status::Focused { .. } => tokens.accent,
-            text_editor::Status::Hovered => tokens.border,
-            _ => tokens.hairline,
+        let (border_color, border_width) = match status {
+            text_editor::Status::Focused { .. } => (tokens.accent, 1.5),
+            text_editor::Status::Hovered => (tokens.border, 1.0),
+            _ => (tokens.hairline, 1.0),
         };
         let bg = if tokens.is_glassy {
             tokens.surface_elevated
@@ -864,8 +1041,8 @@ pub fn text_editor_style(
             background: Background::Color(bg),
             border: Border {
                 color: border_color,
-                width: 1.0,
-                radius: 7.0.into(),
+                width: border_width,
+                radius: radius::MD.into(),
             },
             placeholder: tokens.text_muted,
             value: tokens.text,
@@ -997,5 +1174,22 @@ mod tests {
         let t = AppTheme::Dark.tokens(&custom);
         assert_eq!(parse_hex_color("#22D3EE"), Some(t.accent));
         assert_eq!(parse_hex_color("not-hex"), None);
+    }
+
+    #[test]
+    fn totp_countdown_color_transitions_smoothly_across_thresholds() {
+        let dark = AppTheme::Dark.tokens(&CustomColors::default());
+        assert_eq!(totp_countdown_color(20.0, dark), dark.accent);
+        assert_eq!(totp_countdown_color(8.0, dark), dark.accent);
+        assert_eq!(totp_countdown_color(4.0, dark), dark.warning);
+        assert_eq!(totp_countdown_color(0.0, dark), dark.danger);
+
+        // Midpoint between 8s and 4s blends accent and warning
+        let mid_warn = totp_countdown_color(6.0, dark);
+        assert!((mid_warn.r - (dark.accent.r + dark.warning.r) * 0.5).abs() < 0.01);
+
+        // Midpoint between 4s and 0s blends warning and danger
+        let mid_danger = totp_countdown_color(2.0, dark);
+        assert!((mid_danger.r - (dark.warning.r + dark.danger.r) * 0.5).abs() < 0.01);
     }
 }

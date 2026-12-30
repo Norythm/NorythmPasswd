@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anim;
 mod clipboard;
 mod i18n;
 mod icons;
@@ -13,7 +14,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use iced::widget::{button, column, container, mouse_area, row, space, text_editor, tooltip, Space};
+use iced::widget::{
+    button, column, container, mouse_area, progress_bar, row, space, stack, text_editor, tooltip,
+    Space,
+};
 use iced::{mouse, Alignment, Color, Element, Length, Padding, Size, Subscription, Task, Theme};
 use masterpasswd_core::audit::{self, AuditReport, BreachedEntry};
 use masterpasswd_core::backup::{self, BackupScope, MergeStats};
@@ -35,14 +39,17 @@ use masterpasswd_core::vault::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
-use crate::icons::{combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon};
+use crate::icons::{
+    brand_emblem, combine_phone_dial, handle_phone_digits_input, icon, split_phone_dial_opt, Icon,
+};
 use crate::paths::AppConfig;
 use crate::theme::{
-    accent_bar_style, ghost_btn, ghost_danger_btn, input_style, nav_rail_btn, primary_btn,
-    rail_style, resize_handle_style, secondary_btn, sheet_style, toast_style, tooltip_style,
-    topbar_style, workspace_bg_style, AppTheme, CustomColors, FontPreference,
+    accent_bar_style, banner_style, empty_state_badge_style, floating_toast_style, ghost_btn,
+    ghost_danger_btn, hero_card_style, input_style, nav_rail_btn, primary_btn, progress_style,
+    rail_style, resize_handle_style, secondary_btn, tooltip_style, topbar_style,
+    workspace_bg_style, AppTheme, CustomColors, FontPreference,
 };
-use crate::views::hairline;
+use crate::views::{hairline, kbd_hint};
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
@@ -52,8 +59,36 @@ const MAX_CSV_IMPORT_BYTES: u64 = 8 * 1_048_576;
 const SIDEBAR_MIN_W: f32 = 58.0;
 const SIDEBAR_MAX_W: f32 = 230.0;
 const SIDEBAR_LABEL_THRESHOLD: f32 = 115.0;
+pub const SPLIT_PANE_MIN_WIDTH: f32 = 1050.0;
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 pub const LOGINS_SEARCH_ID: &str = "logins_search_input";
+pub const TOTP_SEARCH_ID: &str = "totp_search_input";
+pub const WALLETS_SEARCH_ID: &str = "wallets_search_input";
+pub const SAFE_SEARCH_ID: &str = "safe_search_input";
+
+pub fn is_split_pane_width(width: f32) -> bool {
+    width >= SPLIT_PANE_MIN_WIDTH
+}
+
+/// Pure selection stepper for ↑/↓ keyboard list navigation.
+pub fn step_selection_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    match current {
+        None => {
+            if delta >= 0 {
+                Some(0)
+            } else {
+                Some(len - 1)
+            }
+        }
+        Some(idx) => {
+            let next = (idx as isize + delta).clamp(0, (len - 1) as isize) as usize;
+            Some(next)
+        }
+    }
+}
 
 pub type LoadedVaultSlot = Arc<Mutex<Option<LoadedVault>>>;
 pub type UnlockPayload = (PathBuf, LoadedVaultSlot, bool);
@@ -461,12 +496,19 @@ pub enum Message {
     ShortcutSearch,
     ShortcutNew,
     ShortcutEscape,
+    ShortcutNavUp,
+    ShortcutNavDown,
+    ShortcutCopyPassword,
+    ShortcutCopyEmail,
+    ShortcutCopyTotp,
     RequestConfirm(PendingConfirm),
     CancelConfirm,
     TogglePasswordVisibility(PasswordField),
     ToggleWalletEditorFieldReveal(usize),
     ToggleRevealLicenseKey,
     Tick,
+    AnimTick,
+    WindowResized(f32),
     UserActivity,
     FileDropped(PathBuf),
     BackupCodesFileLoaded {
@@ -502,7 +544,11 @@ pub enum Message {
     OpenLoginFromAudit(String),
     BackToLoginsList,
     ToggleRevealPassword,
-    CopySecret { label: String, value: String },
+    CopySecret {
+        label: String,
+        value: String,
+        copy_id: Option<String>,
+    },
     StartAddEntry,
     StartEditEntry(String),
     CancelEdit,
@@ -611,6 +657,7 @@ pub enum Message {
 
     // Wallets
     SelectWallet(String),
+    BackToWalletsList,
     ToggleWalletFieldReveal(String, usize),
     StartAddWallet,
     StartEditWallet(String),
@@ -684,6 +731,8 @@ impl Message {
         !matches!(
             self,
             Message::Tick
+                | Message::AnimTick
+                | Message::WindowResized(_)
                 | Message::VaultUnlocked(_)
                 | Message::VaultSaved { .. }
                 | Message::HibpCompleted { .. }
@@ -937,8 +986,11 @@ struct App {
     update_installed_version: Option<String>,
     update_error: Option<String>,
 
-    // Timers
+    // Timers & Animations
+    window_width: f32,
+    anim: anim::AnimationState,
     now_unix: u64,
+    now_subsec: f64,
     last_activity: Instant,
     last_activity_unix: u64,
 }
@@ -1075,7 +1127,10 @@ impl App {
             update_installed_version: None,
             update_error: None,
 
+            window_width: 1180.0,
+            anim: anim::AnimationState::new(),
             now_unix: current_unix_secs(),
+            now_subsec: current_unix_secs_f64(),
             last_activity: Instant::now(),
             last_activity_unix: current_unix_secs(),
         };
@@ -1123,11 +1178,108 @@ impl App {
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.toast = Some((msg.into(), is_error, false, Instant::now()));
+        let now = Instant::now();
+        self.toast = Some((msg.into(), is_error, false, now));
+        self.anim.trigger_toast_enter(now);
     }
 
     fn show_undo_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), false, true, Instant::now()));
+        let now = Instant::now();
+        self.toast = Some((msg.into(), false, true, now));
+        self.anim.trigger_toast_enter(now);
+    }
+
+    fn has_live_totp_visible(&self) -> bool {
+        if !self.app_state.is_unlocked() {
+            return false;
+        }
+        let Some(ref payload) = self.vault_snapshot else {
+            return false;
+        };
+        match self.active_tab {
+            NavTab::Totp if self.totp_sub_tab == TotpSubTab::Live2fa => payload
+                .vault
+                .values()
+                .any(|e| !e.totp_secret.trim().is_empty()),
+            NavTab::Logins if self.editor.is_none() => self
+                .selected_service
+                .as_deref()
+                .and_then(|s| payload.vault.get(s))
+                .map(|e| !e.totp_secret.trim().is_empty())
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn filtered_login_names(&self) -> Vec<String> {
+        let Some(ref payload) = self.vault_snapshot else {
+            return Vec::new();
+        };
+        let uncat_label = tr(self.lang, Key::Uncategorized);
+        let q = self.search_query.trim().to_lowercase();
+        let mut entries: Vec<(&String, &VaultEntry)> = payload
+            .vault
+            .iter()
+            .filter(|(name, entry)| {
+                let entry_sec = if entry.section.trim().is_empty() {
+                    uncat_label
+                } else {
+                    entry.section.trim()
+                };
+                let matches_sec = self.selected_section.matches_entry_section(&entry.section);
+                let matches_q = q.is_empty()
+                    || name.to_lowercase().contains(&q)
+                    || entry.email.to_lowercase().contains(&q)
+                    || entry.username.to_lowercase().contains(&q)
+                    || entry.phone.to_lowercase().contains(&q)
+                    || entry.notes.to_lowercase().contains(&q)
+                    || entry_sec.to_lowercase().contains(&q);
+                matches_sec && matches_q
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.1.starred
+                .cmp(&a.1.starred)
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+        entries.into_iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    fn filtered_wallet_ids(&self) -> Vec<String> {
+        let Some(ref payload) = self.vault_snapshot else {
+            return Vec::new();
+        };
+        let q = self.wallets_search_query.trim().to_lowercase();
+        payload
+            .wallets
+            .iter()
+            .filter(|w| {
+                q.is_empty()
+                    || w.name.to_lowercase().contains(&q)
+                    || w.wallet_type.to_lowercase().contains(&q)
+                    || w.fields.iter().any(|f| {
+                        f.name.to_lowercase().contains(&q)
+                            || (!f.is_secret && f.value.to_lowercase().contains(&q))
+                    })
+            })
+            .map(|w| w.id.clone())
+            .collect()
+    }
+
+    fn sync_strength_target(&mut self, password: &str) {
+        if password.is_empty() {
+            self.anim.set_strength_target(0.0);
+        } else {
+            let s = passgen::evaluate_strength(password);
+            let target = match s.tier {
+                passgen::StrengthTier::VeryWeak => 0.18,
+                passgen::StrengthTier::Weak => 0.36,
+                passgen::StrengthTier::Fair => 0.58,
+                passgen::StrengthTier::Strong => 0.80,
+                passgen::StrengthTier::VeryStrong => 1.0,
+            };
+            self.anim.set_strength_target(target);
+        }
     }
 
     fn title(&self) -> String {
@@ -1139,38 +1291,68 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let ticker = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
-        let events = iced::event::listen_with(|event, _status, _id| match event {
-            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
-                Some(Message::FileDropped(path))
-            }
-            iced::Event::Mouse(
-                iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. },
-            ) => Some(Message::UserActivity),
-            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                key, modifiers, ..
-            }) => {
-                use iced::keyboard::key::Named;
-                use iced::keyboard::Key;
+        let mut subs: Vec<Subscription<Message>> = Vec::with_capacity(4);
+        subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
 
-                if modifiers.command() {
-                    if let Key::Character(ref ch) = key {
-                        match ch.as_str() {
-                            "l" | "L" => return Some(Message::ShortcutLock),
-                            "f" | "F" => return Some(Message::ShortcutSearch),
-                            "n" | "N" => return Some(Message::ShortcutNew),
-                            _ => {}
-                        }
-                    }
-                } else if key == Key::Named(Named::Escape) {
-                    return Some(Message::ShortcutEscape);
+        // Zero-idle-cost high-FPS subscription: ONLY active while an animation, clipboard
+        // countdown bar, or visible live TOTP countdown is actually in motion.
+        let now = Instant::now();
+        if self.anim.needs_high_fps(now) {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::AnimTick));
+        } else if self.has_live_totp_visible() {
+            subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::AnimTick));
+        }
+
+        subs.push(iced::event::listen_with(|event, status, _id| {
+            let not_captured = status == iced::event::Status::Ignored;
+            match event {
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                    Some(Message::FileDropped(path))
                 }
-                Some(Message::UserActivity)
+                iced::Event::Window(iced::window::Event::Resized(size)) => {
+                    Some(Message::WindowResized(size.width))
+                }
+                iced::Event::Mouse(
+                    iced::mouse::Event::ButtonPressed(_)
+                    | iced::mouse::Event::WheelScrolled { .. },
+                ) => Some(Message::UserActivity),
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) => {
+                    use iced::keyboard::key::Named;
+                    use iced::keyboard::Key;
+
+                    if modifiers.command() {
+                        if let Key::Character(ref ch) = key {
+                            match ch.as_str() {
+                                "l" | "L" => return Some(Message::ShortcutLock),
+                                "k" | "K" | "f" | "F" => return Some(Message::ShortcutSearch),
+                                "n" | "N" => return Some(Message::ShortcutNew),
+                                "t" | "T" => return Some(Message::ShortcutCopyTotp),
+                                "c" | "C" if modifiers.shift() => {
+                                    return Some(Message::ShortcutCopyEmail)
+                                }
+                                "c" | "C" if not_captured => {
+                                    return Some(Message::ShortcutCopyPassword)
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if key == Key::Named(Named::Escape) {
+                        return Some(Message::ShortcutEscape);
+                    } else if not_captured && key == Key::Named(Named::ArrowUp) {
+                        return Some(Message::ShortcutNavUp);
+                    } else if not_captured && key == Key::Named(Named::ArrowDown) {
+                        return Some(Message::ShortcutNavDown);
+                    }
+                    Some(Message::UserActivity)
+                }
+                _ => None,
             }
-            _ => None,
-        });
+        }));
+
         if self.resizing_sidebar {
-            let drag = iced::event::listen_with(|event, _status, _id| match event {
+            subs.push(iced::event::listen_with(|event, _status, _id| match event {
                 iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                     Some(Message::SidebarResizeMove(position.x))
                 }
@@ -1178,10 +1360,10 @@ impl App {
                     iced::mouse::Button::Left,
                 )) => Some(Message::EndSidebarResize),
                 _ => None,
-            });
-            return Subscription::batch([ticker, events, drag]);
+            }));
         }
-        Subscription::batch([ticker, events])
+
+        Subscription::batch(subs)
     }
 
     fn auto_lock_secs(&self) -> u64 {
@@ -1283,6 +1465,7 @@ impl App {
         self.safe_busy = false;
         self.restore_summary = None;
         self.toast = None;
+        self.anim.reset();
         self.unlock_error = reason;
         self.active_tab = NavTab::Logins;
     }
@@ -1389,10 +1572,14 @@ impl App {
 
             Message::Tick => {
                 self.now_unix = current_unix_secs();
+                self.now_subsec = current_unix_secs_f64();
+                let now = Instant::now();
+                self.anim.step(now);
                 if let Some((_, _, has_undo, shown_at)) = self.toast {
                     let ttl = if has_undo { 10 } else { TOAST_TTL_SECS };
                     if shown_at.elapsed() >= Duration::from_secs(ttl) {
                         self.toast = None;
+                        self.anim.clear_toast();
                         if let Some((_, mut code)) = self.undo_backup_code.take() {
                             code.zeroize();
                         }
@@ -1413,6 +1600,18 @@ impl App {
                 Task::none()
             }
 
+            Message::AnimTick => {
+                self.now_subsec = current_unix_secs_f64();
+                self.now_unix = self.now_subsec as u64;
+                self.anim.step(Instant::now());
+                Task::none()
+            }
+
+            Message::WindowResized(width) => {
+                self.window_width = width;
+                Task::none()
+            }
+
             Message::ShortcutLock => {
                 if self.app_state.is_unlocked() {
                     self.lock_and_clear(None);
@@ -1424,20 +1623,167 @@ impl App {
                 if !self.app_state.is_unlocked() {
                     return Task::none();
                 }
-                self.active_tab = NavTab::Logins;
-                if let Some(mut ed) = self.editor.take() {
-                    ed.zeroize_secrets();
+                match self.active_tab {
+                    NavTab::Totp => {
+                        iced::widget::operation::focus(iced::widget::Id::new(TOTP_SEARCH_ID))
+                    }
+                    NavTab::Wallets => {
+                        if !is_split_pane_width(self.window_width) {
+                            if let Some(mut ed) = self.wallet_editor.take() {
+                                ed.zeroize_secrets();
+                            }
+                            self.selected_wallet_id = None;
+                        }
+                        iced::widget::operation::focus(iced::widget::Id::new(WALLETS_SEARCH_ID))
+                    }
+                    NavTab::Safe => {
+                        iced::widget::operation::focus(iced::widget::Id::new(SAFE_SEARCH_ID))
+                    }
+                    _ => {
+                        self.active_tab = NavTab::Logins;
+                        if !is_split_pane_width(self.window_width) {
+                            if let Some(mut ed) = self.editor.take() {
+                                ed.zeroize_secrets();
+                            }
+                            self.pending_editor_save = None;
+                            self.selected_service = None;
+                        }
+                        iced::widget::operation::focus(iced::widget::Id::new(LOGINS_SEARCH_ID))
+                    }
                 }
-                self.pending_editor_save = None;
-                self.selected_service = None;
-                iced::widget::operation::focus(iced::widget::Id::new(LOGINS_SEARCH_ID))
             }
 
             Message::ShortcutNew => {
-                if !self.app_state.is_unlocked() || self.active_tab != NavTab::Logins {
+                if !self.app_state.is_unlocked() {
                     return Task::none();
                 }
-                self.update(Message::StartAddEntry)
+                match self.active_tab {
+                    NavTab::Logins => self.update(Message::StartAddEntry),
+                    NavTab::Wallets => self.update(Message::StartAddWallet),
+                    _ => Task::none(),
+                }
+            }
+
+            Message::ShortcutNavUp | Message::ShortcutNavDown => {
+                if !self.app_state.is_unlocked() {
+                    return Task::none();
+                }
+                let delta: isize = if matches!(message, Message::ShortcutNavUp) {
+                    -1
+                } else {
+                    1
+                };
+                match self.active_tab {
+                    NavTab::Logins if self.editor.is_none() => {
+                        let names = self.filtered_login_names();
+                        let cur = self
+                            .selected_service
+                            .as_deref()
+                            .and_then(|s| names.iter().position(|n| n == s));
+                        if let Some(next_idx) = step_selection_index(cur, names.len(), delta) {
+                            return self.update(Message::SelectService(names[next_idx].clone()));
+                        }
+                    }
+                    NavTab::Wallets if self.wallet_editor.is_none() => {
+                        let ids = self.filtered_wallet_ids();
+                        let cur = self
+                            .selected_wallet_id
+                            .as_deref()
+                            .and_then(|id| ids.iter().position(|x| x == id));
+                        if let Some(next_idx) = step_selection_index(cur, ids.len(), delta) {
+                            return self.update(Message::SelectWallet(ids[next_idx].clone()));
+                        }
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+
+            Message::ShortcutCopyPassword => {
+                if !self.app_state.is_unlocked()
+                    || self.active_tab != NavTab::Logins
+                    || self.editor.is_some()
+                {
+                    return Task::none();
+                }
+                let Some(svc) = self.selected_service.clone() else {
+                    return Task::none();
+                };
+                let pw = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.vault.get(&svc))
+                    .map(|e| e.password.clone())
+                    .unwrap_or_default();
+                if pw.is_empty() {
+                    return Task::none();
+                }
+                self.update(Message::CopySecret {
+                    label: format!("{svc} {}", tr(self.lang, Key::Password)),
+                    value: pw,
+                    copy_id: Some(format!("detail:pw:{svc}")),
+                })
+            }
+
+            Message::ShortcutCopyEmail => {
+                if !self.app_state.is_unlocked()
+                    || self.active_tab != NavTab::Logins
+                    || self.editor.is_some()
+                {
+                    return Task::none();
+                }
+                let Some(svc) = self.selected_service.clone() else {
+                    return Task::none();
+                };
+                let val = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.vault.get(&svc))
+                    .map(|e| {
+                        if !e.email.is_empty() {
+                            e.email.clone()
+                        } else {
+                            e.username.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                if val.is_empty() {
+                    return Task::none();
+                }
+                self.update(Message::CopySecret {
+                    label: format!("{svc} {}", tr(self.lang, Key::EmailLabel)),
+                    value: val,
+                    copy_id: Some(format!("detail:email:{svc}")),
+                })
+            }
+
+            Message::ShortcutCopyTotp => {
+                if !self.app_state.is_unlocked() || self.editor.is_some() {
+                    return Task::none();
+                }
+                let Some(svc) = self.selected_service.clone() else {
+                    return Task::none();
+                };
+                let secret = self
+                    .vault_snapshot
+                    .as_ref()
+                    .and_then(|v| v.vault.get(&svc))
+                    .map(|e| e.totp_secret.trim().to_string())
+                    .unwrap_or_default();
+                if secret.is_empty() {
+                    return Task::none();
+                }
+                match totp::generate_totp_at(&secret, self.now_unix) {
+                    Ok(code) => self.update(Message::CopySecret {
+                        label: format!("{svc} 2FA"),
+                        value: code.code,
+                        copy_id: Some(format!("detail:totp:{svc}")),
+                    }),
+                    Err(_) => {
+                        self.show_toast(tr(self.lang, Key::InvalidSecret), true);
+                        Task::none()
+                    }
+                }
             }
 
             Message::ShortcutEscape => {
@@ -1470,11 +1816,27 @@ impl App {
                     self.pending_safe_delete_id = None;
                     return Task::none();
                 }
+                match self.active_tab {
+                    NavTab::Logins if !self.search_query.is_empty() => {
+                        self.search_query.clear();
+                    }
+                    NavTab::Totp if !self.totp_search_query.is_empty() => {
+                        self.totp_search_query.clear();
+                    }
+                    NavTab::Wallets if !self.wallets_search_query.is_empty() => {
+                        self.wallets_search_query.clear();
+                    }
+                    NavTab::Safe if !self.safe_search_query.is_empty() => {
+                        self.safe_search_query.clear();
+                    }
+                    _ => {}
+                }
                 Task::none()
             }
 
             Message::RequestConfirm(confirm) => {
                 self.pending_confirm = Some(confirm);
+                self.anim.trigger_confirm_enter(Instant::now());
                 Task::none()
             }
 
@@ -1840,8 +2202,14 @@ impl App {
                 self.email_sync_error = None;
                 self.vault_snapshot = Some(loaded.payload);
                 self.refresh_audit();
-                self.last_activity = Instant::now();
+                let now = Instant::now();
+                self.last_activity = now;
                 self.last_activity_unix = current_unix_secs();
+                self.anim.trigger_view_transition(now);
+                // Pre-select first login in wide split-pane mode for an instant flagship workspace
+                if is_split_pane_width(self.window_width) && self.selected_service.is_none() {
+                    self.selected_service = self.filtered_login_names().into_iter().next();
+                }
                 let toast_key = if created {
                     Key::ToastVaultCreated
                 } else {
@@ -1870,6 +2238,7 @@ impl App {
             Message::SelectTab(tab) => {
                 self.active_tab = tab;
                 self.pending_confirm = None;
+                self.anim.trigger_view_transition(Instant::now());
                 if tab == NavTab::Audit {
                     self.refresh_audit();
                 }
@@ -2026,13 +2395,34 @@ impl App {
                 Task::none()
             }
 
-            Message::CopySecret { label: _, value } => {
+            Message::CopySecret {
+                label,
+                value,
+                copy_id,
+            } => {
                 if value.is_empty() {
                     return Task::none();
                 }
                 match clipboard::copy_sensitive(value) {
-                    Ok(()) => self.show_toast(tr(self.lang, Key::ToastCopied), false),
-                    Err(e) => self.show_toast(e, true),
+                    Ok(()) => {
+                        let now = Instant::now();
+                        let display_label = if label.trim().is_empty() {
+                            tr(self.lang, Key::CopiedShort).to_string()
+                        } else {
+                            label
+                        };
+                        self.anim.mark_copied(
+                            copy_id,
+                            display_label,
+                            clipboard::CLIPBOARD_CLEAR_SECS,
+                            now,
+                        );
+                        self.show_toast(tr(self.lang, Key::ToastCopied), false);
+                    }
+                    Err(e) => {
+                        self.anim.clear_clipboard_countdown();
+                        self.show_toast(e, true);
+                    }
                 }
                 Task::none()
             }
@@ -2055,10 +2445,12 @@ impl App {
                     .as_ref()
                     .and_then(|v| v.vault.get(&service))
                 {
+                    let pw_clone = entry.password.clone();
                     self.pending_editor_save = None;
                     self.pending_confirm = None;
                     self.pw_vis.login_editor = false;
                     self.editor = Some(EditorState::from_entry(&service, entry));
+                    self.sync_strength_target(&pw_clone);
                 }
                 Task::none()
             }
@@ -2092,6 +2484,7 @@ impl App {
                 Task::none()
             }
             Message::EditorPasswordChanged(v) => {
+                self.sync_strength_target(&v);
                 if let Some(ed) = self.editor.as_mut() {
                     ed.password = v;
                 }
@@ -2216,6 +2609,7 @@ impl App {
                     exclude_ambiguous: false,
                 };
                 if let Ok(pw) = passgen::generate_password(&opts) {
+                    self.sync_strength_target(&pw);
                     if for_master {
                         self.pw_new = pw.clone();
                         self.pw_confirm = pw;
@@ -2476,6 +2870,12 @@ impl App {
                     return Task::none();
                 };
                 self.undo_backup_code = Some((resolved_key, removed_code));
+                self.anim.mark_copied(
+                    Some(format!("bcode:{service}:{index}")),
+                    format!("{service} {}", tr(self.lang, Key::BackupCodes)),
+                    clipboard::CLIPBOARD_CLEAR_SECS,
+                    Instant::now(),
+                );
                 self.show_undo_toast(tr(self.lang, Key::ToastCodeUsed));
                 self.persist_payload(next_payload)
             }
@@ -3076,6 +3476,17 @@ impl App {
                 self.pw_vis.wallet_editor_fields.clear();
                 self.pending_confirm = None;
                 self.selected_wallet_id = Some(id);
+                self.anim.trigger_view_transition(Instant::now());
+                Task::none()
+            }
+
+            Message::BackToWalletsList => {
+                if let Some(mut ed) = self.wallet_editor.take() {
+                    ed.zeroize_secrets();
+                }
+                self.pw_vis.wallet_editor_fields.clear();
+                self.pending_confirm = None;
+                self.selected_wallet_id = None;
                 Task::none()
             }
 
@@ -3710,6 +4121,7 @@ impl App {
                 Task::none()
             }
             Message::PwNewChanged(v) => {
+                self.sync_strength_target(&v);
                 self.pw_new = v;
                 Task::none()
             }
@@ -4115,6 +4527,9 @@ impl App {
 
         let sidebar = self.sidebar_view(tokens);
         let topbar = self.topbar_view(tokens);
+        let now = Instant::now();
+        let active_copied = self.anim.copied_id(now);
+        let split_pane = is_split_pane_width(self.window_width);
 
         let main_content: Element<'_, Message> = match self.active_tab {
             NavTab::Logins => {
@@ -4138,6 +4553,10 @@ impl App {
                         self.pending_codes_import.as_ref(),
                         self.pending_confirm.as_ref(),
                         self.now_unix,
+                        self.now_subsec,
+                        self.anim.strength_displayed(),
+                        active_copied,
+                        split_pane,
                         self.saving,
                         self.lang,
                         tokens,
@@ -4153,6 +4572,8 @@ impl App {
                         self.totp_sub_tab,
                         &self.totp_search_query,
                         self.now_unix,
+                        self.now_subsec,
+                        active_copied,
                         &self.totp_codes_service,
                         &self.backup_codes_input,
                         &self.attach_targets,
@@ -4200,6 +4621,8 @@ impl App {
                         &self.pw_vis.wallet_editor_fields,
                         self.wallet_editor.as_ref(),
                         self.pending_confirm.as_ref(),
+                        active_copied,
+                        split_pane,
                         self.is_pro_enabled(ProFeature::Wallets),
                         self.saving,
                         self.lang,
@@ -4256,6 +4679,8 @@ impl App {
                 self.pw_change_busy,
                 self.pw_change_error.as_deref(),
                 &self.passgen,
+                self.anim.strength_displayed(),
+                active_copied,
                 views::settings::UpdatesViewData {
                     current_version: env!("CARGO_PKG_VERSION"),
                     auto_check: self.auto_check_updates,
@@ -4271,48 +4696,7 @@ impl App {
             ),
         };
 
-        let mut workspace = column![topbar, hairline(tokens)].height(Length::Fill);
-
-        if let Some((ref msg, is_err, has_undo, _)) = self.toast {
-            let mut toast_row = row![txt(msg).size(12).color(if is_err {
-                tokens.danger
-            } else {
-                tokens.success
-            })]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
-            if has_undo && self.undo_backup_code.is_some() {
-                toast_row = toast_row.push(
-                    button(
-                        row![
-                            icon(Icon::Undo, 12.0, tokens.accent),
-                            t(self.lang, Key::Undo).size(11).color(tokens.accent),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::UndoBackupCode)
-                    .padding(Padding::from([3, 8]))
-                    .style(ghost_btn(tokens)),
-                );
-            }
-
-            workspace = workspace.push(
-                container(
-                    row![
-                        space::horizontal(),
-                        container(toast_row)
-                            .padding(Padding::from([5, 12]))
-                            .style(toast_style(tokens, is_err)),
-                    ]
-                    .width(Length::Fill),
-                )
-                .padding(Padding::from([8, 16])),
-            );
-        }
-
-        workspace = workspace.push(main_content);
+        let workspace = column![topbar, hairline(tokens), main_content].height(Length::Fill);
 
         let resize_handle = mouse_area(
             container(
@@ -4328,7 +4712,7 @@ impl App {
         .on_press(Message::StartSidebarResize)
         .interaction(mouse::Interaction::ResizingHorizontally);
 
-        container(
+        let base_shell: Element<'_, Message> = container(
             row![
                 sidebar,
                 resize_handle,
@@ -4339,7 +4723,157 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(workspace_bg_style(tokens))
-        .into()
+        .into();
+
+        if let Some(toast_overlay) = self.floating_toast_overlay(tokens) {
+            stack([base_shell, toast_overlay])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            base_shell
+        }
+    }
+
+    /// Floating bottom-right toast pill with active draining 20s clipboard countdown bar.
+    fn floating_toast_overlay(&self, tokens: theme::ThemeTokens) -> Option<Element<'_, Message>> {
+        let now = Instant::now();
+        let countdown = self.anim.clipboard_countdown_state(now);
+
+        let (msg_text, is_err, has_undo) = match self.toast {
+            Some((ref msg, is_err, has_undo, _)) => (Some(msg.clone()), is_err, has_undo),
+            None => (None, false, false),
+        };
+
+        if msg_text.is_none() && countdown.is_none() {
+            return None;
+        }
+
+        let enter = self.anim.toast_progress(now);
+        let accent = if is_err {
+            tokens.danger
+        } else {
+            tokens.success
+        };
+        let leading_icon = if is_err {
+            Icon::AlertCircle
+        } else {
+            Icon::Check
+        };
+
+        let mut card_col = column![].spacing(7);
+
+        // Always surface error toasts (or non-copy status messages) on top so validation errors
+        // are never masked by an active 20s clipboard countdown.
+        if let Some(msg) = msg_text {
+            let is_copy_msg =
+                msg == tr(self.lang, Key::ToastCopied) || msg == tr(self.lang, Key::ToastCodeUsed);
+            if is_err || countdown.is_none() || !is_copy_msg {
+                let mut toast_row = row![
+                    icon(leading_icon, 14.0, accent),
+                    txt(msg).size(12).color(if is_err {
+                        tokens.danger
+                    } else {
+                        tokens.text
+                    }),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                if has_undo && countdown.is_none() && self.undo_backup_code.is_some() {
+                    toast_row = toast_row.push(
+                        button(
+                            row![
+                                icon(Icon::Undo, 12.0, tokens.accent),
+                                t(self.lang, Key::Undo).size(11).color(tokens.accent),
+                            ]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::UndoBackupCode)
+                        .padding(Padding::from([3, 8]))
+                        .style(ghost_btn(tokens)),
+                    );
+                }
+                card_col = card_col.push(toast_row);
+            }
+        }
+
+        if let Some((label, ratio, rem_secs)) = countdown {
+            let line = match self.lang {
+                Lang::En => format!(
+                    "{label} {} · {} {rem_secs}{}",
+                    tr(self.lang, Key::CopiedShort).to_lowercase(),
+                    tr(self.lang, Key::ClearsIn),
+                    tr(self.lang, Key::SecondsLeft),
+                ),
+                Lang::Ar => format!(
+                    "{} {label} · {} {rem_secs}{}",
+                    tr(self.lang, Key::CopiedShort),
+                    tr(self.lang, Key::ClearsIn),
+                    tr(self.lang, Key::SecondsLeft),
+                ),
+            };
+            let mut top_line = row![
+                icon(Icon::Check, 14.0, tokens.success),
+                txt(line).size(12).color(tokens.text),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if has_undo && self.undo_backup_code.is_some() {
+                top_line = top_line.push(
+                    button(
+                        row![
+                            icon(Icon::Undo, 12.0, tokens.accent),
+                            t(self.lang, Key::Undo).size(11).color(tokens.accent),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::UndoBackupCode)
+                    .padding(Padding::from([3, 8]))
+                    .style(ghost_btn(tokens)),
+                );
+            }
+
+            let bar_color = if rem_secs <= 4 {
+                tokens.warning
+            } else {
+                tokens.success
+            };
+
+            card_col = card_col.push(top_line).push(
+                progress_bar(0.0..=1.0, ratio)
+                    .girth(2.5)
+                    .style(progress_style(tokens, bar_color)),
+            );
+        }
+
+        let bottom_offset = ((1.0 - enter) * 10.0).round() as u16;
+        let toast_pill = container(card_col)
+            .padding(Padding::from([10, 14]))
+            .max_width(360.0)
+            .style(floating_toast_style(tokens, is_err, enter));
+
+        Some(
+            container(
+                column![
+                    space::vertical(),
+                    row![space::horizontal(), toast_pill].width(Length::Fill),
+                ]
+                .height(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 20.0,
+                bottom: (18 + bottom_offset) as f32,
+                left: 20.0,
+            })
+            .into(),
+        )
     }
 
     fn topbar_view(&self, tokens: theme::ThemeTokens) -> Element<'_, Message> {
@@ -4376,19 +4910,44 @@ impl App {
         }
 
         top_row = top_row
-            .push(txt(timer_text).size(11).color(tokens.text_muted))
             .push(
-                button(icon(Icon::Lock, 15.0, tokens.danger))
+                container(
+                    row![
+                        icon(Icon::ClockOtp, 12.0, tokens.text_muted),
+                        txt(timer_text).size(11).color(tokens.text_muted),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([4, 9]))
+                .style(theme::kbd_badge_style(tokens)),
+            )
+            .push(
+                tooltip(
+                    button(
+                        row![
+                            icon(Icon::Lock, 14.0, tokens.danger),
+                            kbd_hint("Ctrl+L", tokens),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
                     .on_press(Message::LockVault)
-                    .padding(Padding::from([6, 8]))
+                    .padding(Padding::from([5, 8]))
                     .style(ghost_danger_btn(tokens)),
+                    container(t(self.lang, Key::LockVault).size(12))
+                        .padding(Padding::from([5, 10]))
+                        .style(tooltip_style(tokens)),
+                    tooltip::Position::Bottom,
+                )
+                .gap(6),
             );
 
         container(top_row)
-            .height(Length::Fixed(46.0))
+            .height(Length::Fixed(48.0))
             .width(Length::Fill)
             .padding(Padding::from([0, 18]))
-            .center_y(Length::Fixed(46.0))
+            .center_y(Length::Fixed(48.0))
             .style(topbar_style(tokens))
             .into()
     }
@@ -4409,7 +4968,7 @@ impl App {
 
         let top_header: Element<'_, Message> = if show_labels {
             row![
-                icon(Icon::Lock, 15.0, tokens.accent),
+                brand_emblem(19.0, tokens.accent),
                 txt(tr(self.lang, Key::AppName)).size(14),
                 space::horizontal(),
                 button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
@@ -4422,9 +4981,9 @@ impl App {
             .into()
         } else {
             container(
-                button(icon(Icon::Sidebar, 16.0, tokens.text_muted))
+                button(brand_emblem(20.0, tokens.accent))
                     .on_press(Message::ToggleRail)
-                    .padding(Padding::from([6, 8]))
+                    .padding(Padding::from([5, 7]))
                     .style(ghost_btn(tokens)),
             )
             .width(Length::Fill)
@@ -4576,13 +5135,24 @@ impl App {
             .into()
         };
 
-        let footer = column![
+        let mut footer = column![
             hairline(tokens),
             Space::new().height(4),
             settings_btn,
             lock_btn,
         ]
         .spacing(4);
+
+        if show_labels {
+            footer = footer.push(
+                container(
+                    t(self.lang, Key::ShortcutsHint)
+                        .size(10)
+                        .color(tokens.text_muted),
+                )
+                .padding(Padding::from([6, 6])),
+            );
+        }
 
         container(
             column![nav, container(column![]).height(Length::Fill), footer].height(Length::Fill),
@@ -4609,21 +5179,32 @@ impl App {
             Key::Unlock
         };
 
+        let submit_content = row![
+            icon(
+                if is_create { Icon::ShieldCheck } else { Icon::Lock },
+                15.0,
+                tokens.accent_text,
+            ),
+            t(self.lang, action_key).size(14),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
         let submit_btn = if self.unlock_busy {
-            button(t(self.lang, action_key).size(14))
+            button(container(submit_content).width(Length::Fill).center_x(Length::Fill))
                 .width(Length::Fill)
-                .padding(Padding::from([10, 16]))
+                .padding(Padding::from([11, 16]))
                 .style(primary_btn(tokens))
         } else {
-            button(t(self.lang, action_key).size(14))
+            button(container(submit_content).width(Length::Fill).center_x(Length::Fill))
                 .on_press(Message::SubmitUnlockOrCreate)
                 .width(Length::Fill)
-                .padding(Padding::from([10, 16]))
+                .padding(Padding::from([11, 16]))
                 .style(primary_btn(tokens))
         };
 
         let lang_toggle = row![
-            icon(Icon::Globe, 14.0, tokens.text_muted),
+            icon(Icon::Globe, 13.0, tokens.text_muted),
             button(txt("EN").size(11))
                 .on_press(Message::SetLang(Lang::En))
                 .padding(Padding::from([4, 9]))
@@ -4644,45 +5225,72 @@ impl App {
         .spacing(5)
         .align_y(Alignment::Center);
 
+        let emblem_badge = container(brand_emblem(30.0, tokens.accent))
+            .width(Length::Fixed(56.0))
+            .height(Length::Fixed(56.0))
+            .center_x(Length::Fixed(56.0))
+            .center_y(Length::Fixed(56.0))
+            .style(empty_state_badge_style(tokens));
+
+        let hero_header = column![
+            row![space::horizontal(), lang_toggle].align_y(Alignment::Center),
+            column![
+                emblem_badge,
+                txt(tr(self.lang, Key::AppName)).size(22),
+                txt(tr(self.lang, Key::UnlockHeroSubtitle))
+                    .size(12)
+                    .color(tokens.text_muted)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
+        ]
+        .spacing(8);
+
+        let mode_switcher = row![
+            button(
+                container(t(self.lang, Key::OpenVault).size(12))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .on_press(Message::ToggleCreateMode(false))
+            .width(Length::Fill)
+            .padding(Padding::from([8, 12]))
+            .style(if !is_create {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+            button(
+                container(t(self.lang, Key::NewVault).size(12))
+                    .width(Length::Fill)
+                    .center_x(Length::Fill),
+            )
+            .on_press(Message::ToggleCreateMode(true))
+            .width(Length::Fill)
+            .padding(Padding::from([8, 12]))
+            .style(if is_create {
+                primary_btn(tokens)
+            } else {
+                secondary_btn(tokens)
+            }),
+        ]
+        .spacing(8)
+        .width(Length::Fill);
+
         let mut card = column![
-            row![
-                row![
-                    icon(Icon::Lock, 19.0, tokens.accent),
-                    txt(tr(self.lang, Key::AppName)).size(20),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                space::horizontal(),
-                lang_toggle,
-            ]
-            .align_y(Alignment::Center),
+            hero_header,
             hairline(tokens),
-            row![
-                button(t(self.lang, Key::OpenVault).size(12))
-                    .on_press(Message::ToggleCreateMode(false))
-                    .padding(Padding::from([6, 14]))
-                    .style(if !is_create {
-                        primary_btn(tokens)
-                    } else {
-                        secondary_btn(tokens)
-                    }),
-                button(t(self.lang, Key::NewVault).size(12))
-                    .on_press(Message::ToggleCreateMode(true))
-                    .padding(Padding::from([6, 14]))
-                    .style(if is_create {
-                        primary_btn(tokens)
-                    } else {
-                        secondary_btn(tokens)
-                    }),
-            ]
-            .spacing(8),
+            mode_switcher,
             t(self.lang, Key::VaultPath)
                 .size(11)
                 .color(tokens.text_muted),
             row![
                 input("/path/to/vault.enc", &self.vault_path_input, self.lang)
                     .on_input(Message::VaultPathChanged)
-                    .padding(9)
+                    .padding(Padding::from([9, 11]))
                     .style(input_style(tokens))
                     .width(Length::Fill),
                 button(t(self.lang, Key::Browse).size(12))
@@ -4691,10 +5299,11 @@ impl App {
                     } else {
                         Message::BrowseVaultFile
                     })
-                    .padding(Padding::from([9, 12]))
+                    .padding(Padding::from([9, 13]))
                     .style(secondary_btn(tokens)),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Alignment::Center),
             t(self.lang, Key::MasterPassword)
                 .size(11)
                 .color(tokens.text_muted),
@@ -4707,7 +5316,7 @@ impl App {
                 .on_input(Message::MasterPasswordChanged)
                 .on_submit(Message::SubmitUnlockOrCreate)
                 .secure(!self.pw_vis.unlock_master)
-                .padding(9)
+                .padding(Padding::from([9, 11]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
                 button(icon(
@@ -4723,7 +5332,7 @@ impl App {
                     PasswordField::UnlockMaster
                 ))
                 .padding(Padding::from([9, 10]))
-                .style(ghost_btn(tokens)),
+                .style(secondary_btn(tokens)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -4731,6 +5340,26 @@ impl App {
         .spacing(10);
 
         if is_create {
+            if !self.master_password.is_empty() {
+                let s = passgen::evaluate_strength(&self.master_password);
+                let (s_color, s_ratio) = views::logins::strength_visual(s.tier, tokens);
+                card = card.push(
+                    row![
+                        progress_bar(0.0..=1.0, s_ratio)
+                            .girth(3.0)
+                            .style(progress_style(tokens, s_color)),
+                        txt(format!(
+                            "{} · {:.0}b",
+                            views::logins::strength_tier_label(s.tier, self.lang),
+                            s.entropy_bits
+                        ))
+                        .size(11)
+                        .color(s_color),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
             card = card
                 .push(
                     t(self.lang, Key::ConfirmPassword)
@@ -4747,7 +5376,7 @@ impl App {
                         .on_input(Message::ConfirmPasswordChanged)
                         .on_submit(Message::SubmitUnlockOrCreate)
                         .secure(!self.pw_vis.unlock_confirm)
-                        .padding(9)
+                        .padding(Padding::from([9, 11]))
                         .style(input_style(tokens))
                         .width(Length::Fill),
                         button(icon(
@@ -4763,24 +5392,43 @@ impl App {
                             PasswordField::UnlockConfirm
                         ))
                         .padding(Padding::from([9, 10]))
-                        .style(ghost_btn(tokens)),
+                        .style(secondary_btn(tokens)),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
                 );
+            if !self.confirm_password.is_empty() && self.master_password != self.confirm_password {
+                card = card.push(
+                    t(self.lang, Key::ErrPasswordMismatch)
+                        .size(11)
+                        .color(tokens.danger),
+                );
+            }
         }
 
         if let Some(ref err) = self.unlock_error {
-            card = card.push(txt_block(err, self.lang).size(12).color(tokens.danger));
+            card = card.push(
+                container(
+                    row![
+                        icon(Icon::AlertCircle, 14.0, tokens.danger),
+                        txt_block(err, self.lang).size(12).color(tokens.danger),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([9, 12]))
+                .width(Length::Fill)
+                .style(banner_style(tokens, tokens.danger)),
+            );
         }
 
-        card = card.push(submit_btn);
+        card = card.push(Space::new().height(2)).push(submit_btn);
 
         container(
             container(card)
-                .width(Length::Fixed(460.0))
-                .padding(24)
-                .style(sheet_style(tokens)),
+                .width(Length::Fixed(480.0))
+                .padding(Padding::from([26, 28]))
+                .style(hero_card_style(tokens)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -4814,6 +5462,13 @@ fn current_unix_secs() -> u64 {
         .as_secs()
 }
 
+fn current_unix_secs_f64() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4837,8 +5492,10 @@ mod tests {
         // Auto-lock disabled ("Never")
         assert!(!should_auto_lock(0, 99_999, 1_700_000_000, 1_700_099_999));
 
-        // Background async completions and ticks MUST NOT reset idle timer
+        // Background async completions, animation ticks, and window resizes MUST NOT reset idle timer
         assert!(!Message::Tick.is_user_activity());
+        assert!(!Message::AnimTick.is_user_activity());
+        assert!(!Message::WindowResized(1280.0).is_user_activity());
         assert!(!Message::VaultSaved {
             session_id: 1,
             result: Err("err".into()),
@@ -5056,5 +5713,20 @@ mod tests {
         assert!(work.matches_entry_section("work"));
         assert!(!work.matches_entry_section(""));
         assert_eq!(work.prefill_section(), Some("Work"));
+    }
+
+    #[test]
+    fn split_pane_breakpoint_and_keyboard_navigation_stepper() {
+        assert!(!is_split_pane_width(900.0));
+        assert!(!is_split_pane_width(1049.5));
+        assert!(is_split_pane_width(1050.0));
+        assert!(is_split_pane_width(1920.0));
+
+        assert_eq!(step_selection_index(None, 0, 1), None);
+        assert_eq!(step_selection_index(None, 4, 1), Some(0));
+        assert_eq!(step_selection_index(None, 4, -1), Some(3));
+        assert_eq!(step_selection_index(Some(0), 4, -1), Some(0));
+        assert_eq!(step_selection_index(Some(0), 4, 1), Some(1));
+        assert_eq!(step_selection_index(Some(3), 4, 1), Some(3));
     }
 }

@@ -5,12 +5,16 @@ pub mod safe;
 pub mod settings;
 pub mod wallets;
 
-use iced::widget::{button, container, rule};
-use iced::{Color, Element, Length, Padding};
+use iced::widget::{button, column, container, row, rule};
+use iced::{Alignment, Color, Element, Length, Padding};
 use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 
-use crate::i18n::{tr, txt, Key, Lang};
-use crate::theme::{hairline_rule, pill_btn, pill_style, ThemeTokens};
+use crate::i18n::{t, tr, txt, Key, Lang};
+use crate::icons::{icon, Icon};
+use crate::theme::{
+    copied_btn, empty_state_badge_style, ghost_btn, hairline_rule, kbd_badge_style, pill_btn,
+    pill_style, secondary_btn, ThemeTokens,
+};
 use crate::{Message, NavTab};
 
 pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message> {
@@ -21,11 +25,165 @@ pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message>
 }
 
 pub fn pro_badge_btn<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message> {
-    button(txt(tr(lang, Key::ProRequired)).size(11).color(tokens.warning))
+    button(txt(tr(lang, Key::ProRequired)).size(11).color(tokens.pro_accent))
         .on_press(Message::SelectTab(NavTab::Settings))
         .padding(Padding::from([3, 9]))
-        .style(pill_btn(tokens.warning))
+        .style(pill_btn(tokens.pro_accent))
         .into()
+}
+
+/// Subtle muted keyboard shortcut keycap pill (`Ctrl+K`, `Ctrl+L`).
+pub fn kbd_hint<'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, Message> {
+    container(txt(label).size(10).color(tokens.text_muted))
+        .padding(Padding::from([2, 6]))
+        .style(kbd_badge_style(tokens))
+        .into()
+}
+
+/// Centered, calm empty state card with icon squircle, title, helper subtitle, and optional CTA.
+pub fn empty_state_card<'a>(
+    icon_kind: Icon,
+    title: &'a str,
+    subtitle: &'a str,
+    cta: Option<Element<'a, Message>>,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let icon_badge = container(icon(icon_kind, 24.0, tokens.accent))
+        .width(Length::Fixed(52.0))
+        .height(Length::Fixed(52.0))
+        .center_x(Length::Fixed(52.0))
+        .center_y(Length::Fixed(52.0))
+        .style(empty_state_badge_style(tokens));
+
+    let mut col = column![
+        icon_badge,
+        txt(title).size(15).color(tokens.text),
+        container(
+            txt(subtitle)
+                .size(12)
+                .color(tokens.text_muted)
+                .align_x(iced::alignment::Horizontal::Center)
+                .width(Length::Fill)
+        )
+        .max_width(360.0),
+    ]
+    .spacing(10)
+    .align_x(Alignment::Center);
+
+    if let Some(cta_el) = cta {
+        col = col.push(container(cta_el).padding(Padding::from([6, 0])));
+    }
+
+    container(col)
+        .width(Length::Fill)
+        .padding(Padding::from([56, 20]))
+        .center_x(Length::Fill)
+        .into()
+}
+
+/// Ghost-style copy button that briefly morphs into a green "Copied ✓" state for 1.5s.
+pub fn copy_btn_ghost<'a>(
+    copy_id: &str,
+    active_copied_id: Option<&str>,
+    show_label: bool,
+    msg: Message,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let is_copied = active_copied_id == Some(copy_id);
+    let content: Element<'a, Message> = if is_copied {
+        if show_label {
+            row![
+                icon(Icon::Check, 13.0, tokens.success),
+                t(lang, Key::CopiedShort).size(12).color(tokens.success),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            icon(Icon::Check, 14.0, tokens.success)
+        }
+    } else if show_label {
+        row![
+            icon(Icon::Copy, 13.0, tokens.accent),
+            t(lang, Key::Copy).size(12).color(tokens.accent),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        icon(Icon::Copy, 14.0, tokens.text_muted)
+    };
+
+    button(content)
+        .on_press(msg)
+        .padding(if show_label {
+            Padding::from([6, 10])
+        } else {
+            Padding::from([8, 9])
+        })
+        .style(if is_copied {
+            copied_btn(tokens)
+        } else {
+            ghost_btn(tokens)
+        })
+        .into()
+}
+
+/// Secondary-style copy button that briefly morphs into a green "Copied ✓" state for 1.5s.
+pub fn copy_btn_secondary<'a>(
+    copy_id: &str,
+    active_copied_id: Option<&str>,
+    show_label: bool,
+    msg: Message,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let is_copied = active_copied_id == Some(copy_id);
+    let content: Element<'a, Message> = if is_copied {
+        if show_label {
+            row![
+                icon(Icon::Check, 13.0, tokens.success),
+                t(lang, Key::CopiedShort).size(11).color(tokens.success),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            icon(Icon::Check, 13.0, tokens.success)
+        }
+    } else if show_label {
+        row![
+            icon(Icon::Copy, 13.0, tokens.text),
+            t(lang, Key::Copy).size(11),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        icon(Icon::Copy, 13.0, tokens.accent)
+    };
+
+    button(content)
+        .on_press(msg)
+        .padding(if show_label {
+            Padding::from([6, 11])
+        } else {
+            Padding::from([8, 10])
+        })
+        .style(if is_copied {
+            copied_btn(tokens)
+        } else {
+            secondary_btn(tokens)
+        })
+        .into()
+}
+
+/// Smooth sub-second remaining time within a TOTP period (e.g. 0.0..=30.0).
+pub fn totp_subsec_remaining(period: u64, now_subsec: f64) -> f32 {
+    let p = period.max(1) as f64;
+    let rem = p - now_subsec.rem_euclid(p);
+    (rem as f32).clamp(0.0, p as f32)
 }
 
 pub fn hairline<'a>(tokens: ThemeTokens) -> Element<'a, Message> {

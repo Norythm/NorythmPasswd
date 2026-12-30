@@ -14,11 +14,16 @@ use crate::icons::{
     country_by_code, filter_countries, flag_icon, icon, split_phone_dial_opt, Icon,
 };
 use crate::theme::{
-    active_mono_font, avatar_color_for_tokens, avatar_style, flat_row_btn, ghost_btn,
-    ghost_danger_btn, glass_card_style, input_style, menu_style, pick_list_style, primary_btn,
-    progress_style, secondary_btn, subtle_tile_style, text_editor_style, ThemeTokens,
+    accent_bar_style, active_mono_font, avatar_color_for_tokens, avatar_style, detail_row_style,
+    flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style, input_style, list_pane_style,
+    menu_style, pick_list_style, primary_btn, progress_style, secondary_btn, subtle_tile_style,
+    text_editor_style, totp_countdown_color, ThemeTokens,
 };
-use crate::views::{badge, centered_sheet, format_timestamp_pretty, format_totp_code, hairline};
+use crate::views::{
+    badge, centered_sheet, copy_btn_ghost, copy_btn_secondary, empty_state_card,
+    format_timestamp_pretty, format_totp_code, hairline, kbd_hint, totp_subsec_remaining,
+    v_hairline,
+};
 use crate::{
     EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
     SectionFilter, TotpSubTab,
@@ -46,47 +51,26 @@ pub fn logins_view<'a>(
     pending_import: Option<&'a PendingCodesImport>,
     pending_confirm: Option<&'a PendingConfirm>,
     now_unix: u64,
+    now_subsec: f64,
+    strength_fill: f32,
+    active_copied_id: Option<&'a str>,
+    is_split_pane: bool,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    // Focused Editor view
-    if let Some(ed) = editor {
-        return scrollable(centered_sheet(
-            editor_panel(
-                ed,
-                payload,
-                passgen,
-                reveal_editor_password,
-                now_unix,
-                saving,
-                lang,
-                tokens,
-            ),
-            740.0,
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
-    }
-
-    // Focused Detail view (with Back button + grouped cards)
-    if let Some(svc) = selected_service {
-        if let Some(entry) = payload.vault.get(svc) {
-            let resolved_codes = payload.get_backup_codes_for(svc);
-            let canonical_codes_key = payload.resolve_backup_codes_key(svc);
+    // Narrow single-pane fallback: full-width Editor or Detail with Back button
+    if !is_split_pane {
+        if let Some(ed) = editor {
             return scrollable(centered_sheet(
-                detail_panel(
-                    svc,
-                    entry,
-                    canonical_codes_key,
-                    resolved_codes,
-                    backup_codes_input,
-                    pending_import,
-                    pending_confirm,
+                editor_panel(
+                    ed,
                     payload,
-                    reveal_password,
+                    passgen,
+                    reveal_editor_password,
                     now_unix,
+                    strength_fill,
+                    saving,
                     lang,
                     tokens,
                 ),
@@ -96,9 +80,39 @@ pub fn logins_view<'a>(
             .height(Length::Fill)
             .into();
         }
+
+        if let Some(svc) = selected_service {
+            if let Some(entry) = payload.vault.get(svc) {
+                let resolved_codes = payload.get_backup_codes_for(svc);
+                let canonical_codes_key = payload.resolve_backup_codes_key(svc);
+                return scrollable(centered_sheet(
+                    detail_panel(
+                        svc,
+                        entry,
+                        canonical_codes_key,
+                        resolved_codes,
+                        backup_codes_input,
+                        pending_import,
+                        pending_confirm,
+                        payload,
+                        reveal_password,
+                        now_unix,
+                        now_subsec,
+                        active_copied_id,
+                        true,
+                        lang,
+                        tokens,
+                    ),
+                    740.0,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+            }
+        }
     }
 
-    // Focused List view (spacious single-column sheet)
+    // Build shared filter/search/list logic
     let all_cats = payload.all_categories();
     let all_label = tr(lang, Key::AllSections).to_string();
     let uncat_label = tr(lang, Key::Uncategorized).to_string();
@@ -127,7 +141,11 @@ pub fn logins_view<'a>(
     .text_size(12)
     .text_shaping(text::Shaping::Advanced)
     .padding(Padding::from([7, 10]))
-    .width(Length::Fixed(165.0))
+    .width(if is_split_pane {
+        Length::Fill
+    } else {
+        Length::Fixed(165.0)
+    })
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
@@ -136,23 +154,31 @@ pub fn logins_view<'a>(
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
             .id(iced::widget::Id::new(crate::LOGINS_SEARCH_ID))
             .on_input(Message::SearchChanged)
-            .padding(Padding::from([8, 10]))
+            .padding(Padding::from([7, 10]))
             .style(input_style(tokens))
             .width(Length::Fill),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     if !search_query.is_empty() {
         search_bar_row = search_bar_row.push(
             button(t(lang, Key::Clear).size(11))
                 .on_press(Message::SearchChanged(String::new()))
-                .padding(Padding::from([7, 10]))
+                .padding(Padding::from([6, 8]))
                 .style(ghost_btn(tokens)),
         );
+    } else {
+        search_bar_row = search_bar_row.push(kbd_hint("Ctrl+K", tokens));
     }
 
-    search_bar_row = search_bar_row.push(
+    let add_login_btn: Element<'a, Message> = if is_split_pane {
+        button(icon(Icon::Plus, 14.0, tokens.accent_text))
+            .on_press(Message::StartAddEntry)
+            .padding(Padding::from([8, 9]))
+            .style(primary_btn(tokens))
+            .into()
+    } else {
         button(
             row![
                 icon(Icon::Plus, 14.0, tokens.accent_text),
@@ -163,11 +189,39 @@ pub fn logins_view<'a>(
         )
         .on_press(Message::StartAddEntry)
         .padding(Padding::from([8, 14]))
-        .style(primary_btn(tokens)),
-    );
+        .style(primary_btn(tokens))
+        .into()
+    };
 
-    let toolbar = column![
-        search_bar_row,
+    search_bar_row = search_bar_row.push(add_login_btn);
+
+    let secondary_actions = if is_split_pane {
+        row![
+            section_picker,
+            button(icon(
+                Icon::Tag,
+                13.0,
+                if cat_mgr.open {
+                    tokens.accent
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .on_press(Message::ToggleCategoryManager)
+            .padding(Padding::from([7, 8]))
+            .style(secondary_btn(tokens)),
+            button(txt("CSV").size(10))
+                .on_press(Message::PickCsvImport)
+                .padding(Padding::from([7, 8]))
+                .style(secondary_btn(tokens)),
+            button(txt(".txt").size(10))
+                .on_press(Message::PickBackupCodesTxt)
+                .padding(Padding::from([7, 8]))
+                .style(secondary_btn(tokens)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    } else {
         row![
             section_picker,
             space::horizontal(),
@@ -214,9 +268,10 @@ pub fn logins_view<'a>(
             .style(secondary_btn(tokens)),
         ]
         .spacing(8)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(8);
+        .align_y(Alignment::Center)
+    };
+
+    let toolbar = column![search_bar_row, secondary_actions].spacing(8);
 
     let q = search_query.trim().to_lowercase();
     let mut entries: Vec<(&String, &VaultEntry)> = payload
@@ -246,33 +301,42 @@ pub fn logins_view<'a>(
             .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
     });
 
-    let mut sheet = column![toolbar].spacing(12);
-
-    if cat_mgr.open {
-        sheet = sheet.push(category_manager_card(
-            all_cats,
-            cat_mgr,
-            pending_confirm,
-            lang,
+    let mut rows_col = column![].spacing(3);
+    if entries.is_empty() {
+        let cta: Option<Element<'a, Message>> = if payload.vault.is_empty() {
+            Some(
+                button(
+                    row![
+                        icon(Icon::Plus, 13.0, tokens.accent_text),
+                        t(lang, Key::AddLogin).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::StartAddEntry)
+                .padding(Padding::from([8, 16]))
+                .style(primary_btn(tokens))
+                .into(),
+            )
+        } else {
+            None
+        };
+        let subtitle = if payload.vault.is_empty() {
+            tr(lang, Key::EmptyLoginsHint)
+        } else {
+            tr(lang, Key::NoMatches)
+        };
+        rows_col = rows_col.push(empty_state_card(
+            Icon::Key,
+            tr(lang, Key::NoMatches),
+            subtitle,
+            cta,
             tokens,
         ));
-    }
-
-    if let Some(imp) = pending_import {
-        sheet = sheet.push(import_preview_bar(imp, payload, lang, tokens));
-    }
-
-    sheet = sheet.push(hairline(tokens));
-
-    if entries.is_empty() {
-        sheet = sheet.push(
-            container(t(lang, Key::NoMatches).size(13).color(tokens.text_muted))
-                .padding(Padding::from([24, 4])),
-        );
     } else {
-        let total = entries.len();
-        let mut rows_col = column![].spacing(2);
-        for (idx, (name, entry)) in entries.into_iter().enumerate() {
+        for (name, entry) in entries {
+            let is_selected =
+                is_split_pane && editor.is_none() && selected_service == Some(name.as_str());
             let av_color = avatar_color_for_tokens(name, tokens);
             let initial = name
                 .chars()
@@ -280,10 +344,10 @@ pub fn logins_view<'a>(
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "?".to_string());
             let avatar = container(txt(initial).size(14).color(av_color))
-                .width(Length::Fixed(34.0))
-                .height(Length::Fixed(34.0))
-                .center_x(Length::Fixed(34.0))
-                .center_y(Length::Fixed(34.0))
+                .width(Length::Fixed(36.0))
+                .height(Length::Fixed(36.0))
+                .center_x(Length::Fixed(36.0))
+                .center_y(Length::Fixed(36.0))
                 .style(avatar_style(av_color));
 
             let subtitle = if !entry.email.is_empty() {
@@ -300,23 +364,67 @@ pub fn logins_view<'a>(
             };
             let has_totp = !entry.totp_secret.trim().is_empty();
 
-            let mut title_row = row![].spacing(6).align_y(Alignment::Center);
+            let mut title_row = row![].spacing(5).align_y(Alignment::Center);
             if entry.starred {
-                title_row = title_row.push(icon(Icon::StarFilled, 12.0, tokens.warning));
+                title_row = title_row.push(icon(Icon::StarFilled, 11.0, tokens.warning));
             }
-            title_row = title_row.push(txt_lang(name.as_str(), lang).size(14));
-
-            let mut meta_row = row![
-                txt_lang(sec_tag, lang).size(11).color(tokens.text_muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
+            title_row = title_row.push(txt_lang(name.as_str(), lang).size(13));
             if has_totp {
-                meta_row = meta_row.push(badge("2FA", tokens.success));
+                title_row = title_row.push(
+                    container(Space::new())
+                        .width(Length::Fixed(6.0))
+                        .height(Length::Fixed(6.0))
+                        .style(move |_| container::Style {
+                            background: Some(iced::Background::Color(tokens.success)),
+                            border: iced::Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                );
             }
 
-            let row_main = button(
+            let meta_line: Element<'a, Message> = if is_split_pane {
+                row![
+                    txt_lang(subtitle, lang)
+                        .size(11)
+                        .color(tokens.text_muted)
+                        .width(Length::Fill),
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                let mut m = row![txt_lang(sec_tag, lang).size(11).color(tokens.text_muted)]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                if has_totp {
+                    m = m.push(badge("2FA", tokens.success));
+                }
+                m.into()
+            };
+
+            let sel_bar = container(Space::new())
+                .width(Length::Fixed(2.5))
+                .height(Length::Fixed(24.0))
+                .style(accent_bar_style(if is_selected {
+                    tokens.accent
+                } else {
+                    Color::TRANSPARENT
+                }));
+
+            let row_inner = if is_split_pane {
+                row![
+                    sel_bar,
+                    avatar,
+                    column![title_row, meta_line]
+                        .spacing(2)
+                        .width(Length::Fill),
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center)
+            } else {
                 row![
                     avatar,
                     column![
@@ -325,36 +433,179 @@ pub fn logins_view<'a>(
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    meta_row,
+                    meta_line,
                 ]
                 .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::SelectService(name.clone()))
-            .width(Length::Fill)
-            .padding(Padding::from([10, 10]))
-            .style(flat_row_btn(tokens, false));
+                .align_y(Alignment::Center)
+            };
 
-            let quick_copy = button(icon(Icon::Copy, 14.0, tokens.text_muted))
-                .on_press(Message::CopySecret {
+            let row_main = button(row_inner)
+                .on_press(Message::SelectService(name.clone()))
+                .width(Length::Fill)
+                .padding(if is_split_pane {
+                    Padding::from([8, 8])
+                } else {
+                    Padding::from([10, 10])
+                })
+                .style(flat_row_btn(tokens, is_selected));
+
+            let copy_key = format!("row:{name}");
+            let quick_copy = copy_btn_ghost(
+                &copy_key,
+                active_copied_id,
+                false,
+                Message::CopySecret {
                     label: name.clone(),
                     value: entry.password.clone(),
-                })
-                .padding(Padding::from([10, 10]))
-                .style(ghost_btn(tokens));
+                    copy_id: Some(copy_key.clone()),
+                },
+                lang,
+                tokens,
+            );
 
             rows_col = rows_col.push(
                 row![row_main, quick_copy]
-                    .spacing(4)
+                    .spacing(3)
                     .align_y(Alignment::Center),
             );
-
-            if idx + 1 < total {
-                rows_col = rows_col.push(hairline(tokens));
-            }
         }
-        sheet = sheet.push(rows_col);
     }
+
+    if is_split_pane {
+        let mut left_top = column![toolbar].spacing(8);
+        if cat_mgr.open {
+            left_top = left_top.push(category_manager_card(
+                all_cats,
+                cat_mgr,
+                pending_confirm,
+                lang,
+                tokens,
+            ));
+        }
+        if let Some(imp) = pending_import {
+            left_top = left_top.push(import_preview_bar(imp, payload, lang, tokens));
+        }
+
+        let left_pane = container(
+            column![
+                container(left_top).padding(Padding::from([12, 12])),
+                hairline(tokens),
+                scrollable(container(rows_col).padding(Padding::from([8, 8]))).height(Length::Fill),
+            ]
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(340.0))
+        .height(Length::Fill)
+        .style(list_pane_style(tokens));
+
+        let right_content: Element<'a, Message> = if let Some(ed) = editor {
+            centered_sheet(
+                editor_panel(
+                    ed,
+                    payload,
+                    passgen,
+                    reveal_editor_password,
+                    now_unix,
+                    strength_fill,
+                    saving,
+                    lang,
+                    tokens,
+                ),
+                740.0,
+            )
+        } else if let Some(svc) = selected_service {
+            if let Some(entry) = payload.vault.get(svc) {
+                let resolved_codes = payload.get_backup_codes_for(svc);
+                let canonical_codes_key = payload.resolve_backup_codes_key(svc);
+                centered_sheet(
+                    detail_panel(
+                        svc,
+                        entry,
+                        canonical_codes_key,
+                        resolved_codes,
+                        backup_codes_input,
+                        None,
+                        pending_confirm,
+                        payload,
+                        reveal_password,
+                        now_unix,
+                        now_subsec,
+                        active_copied_id,
+                        false,
+                        lang,
+                        tokens,
+                    ),
+                    740.0,
+                )
+            } else {
+                empty_state_card(
+                    Icon::Key,
+                    tr(lang, Key::TabLogins),
+                    tr(lang, Key::SelectLoginHint),
+                    Some(
+                        button(
+                            row![
+                                icon(Icon::Plus, 13.0, tokens.accent_text),
+                                t(lang, Key::AddLogin).size(12),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        )
+                        .on_press(Message::StartAddEntry)
+                        .padding(Padding::from([8, 16]))
+                        .style(primary_btn(tokens))
+                        .into(),
+                    ),
+                    tokens,
+                )
+            }
+        } else {
+            empty_state_card(
+                Icon::Key,
+                tr(lang, Key::TabLogins),
+                tr(lang, Key::SelectLoginHint),
+                Some(
+                    button(
+                        row![
+                            icon(Icon::Plus, 13.0, tokens.accent_text),
+                            t(lang, Key::AddLogin).size(12),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::StartAddEntry)
+                    .padding(Padding::from([8, 16]))
+                    .style(primary_btn(tokens))
+                    .into(),
+                ),
+                tokens,
+            )
+        };
+
+        let right_pane = scrollable(right_content)
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        return row![left_pane, v_hairline(tokens), right_pane]
+            .height(Length::Fill)
+            .into();
+    }
+
+    // Narrow single-pane list view
+    let mut sheet = column![toolbar].spacing(12);
+    if cat_mgr.open {
+        sheet = sheet.push(category_manager_card(
+            all_cats,
+            cat_mgr,
+            pending_confirm,
+            lang,
+            tokens,
+        ));
+    }
+    if let Some(imp) = pending_import {
+        sheet = sheet.push(import_preview_bar(imp, payload, lang, tokens));
+    }
+    sheet = sheet.push(hairline(tokens)).push(rows_col);
 
     scrollable(centered_sheet(sheet, 880.0))
         .width(Length::Fill)
@@ -647,6 +898,9 @@ fn detail_panel<'a>(
     payload: &'a VaultPayload,
     reveal_password: bool,
     now_unix: u64,
+    now_subsec: f64,
+    active_copied_id: Option<&'a str>,
+    show_back_btn: bool,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -674,19 +928,8 @@ fn detail_panel<'a>(
         pending_confirm,
         Some(PendingConfirm::DeleteLogin(s)) if s == service
     );
-    let mut nav_row = row![
-        button(
-            row![
-                icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
-                t(lang, Key::Back).size(12),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::BackToLoginsList)
-        .padding(Padding::from([6, 10]))
-        .style(ghost_btn(tokens)),
-        space::horizontal(),
+
+    let mut actions = row![
         button(
             row![
                 icon(Icon::Edit, 13.0, tokens.text_muted),
@@ -703,7 +946,7 @@ fn detail_panel<'a>(
     .align_y(Alignment::Center);
 
     if is_confirming_login_delete {
-        nav_row = nav_row
+        actions = actions
             .push(
                 button(t(lang, Key::ConfirmDelete).size(12))
                     .on_press(Message::DeleteEntry(service.to_string()))
@@ -717,7 +960,7 @@ fn detail_panel<'a>(
                     .style(ghost_btn(tokens)),
             );
     } else {
-        nav_row = nav_row.push(
+        actions = actions.push(
             button(icon(Icon::Trash, 14.0, tokens.danger))
                 .on_press(Message::RequestConfirm(PendingConfirm::DeleteLogin(
                     service.to_string(),
@@ -765,6 +1008,7 @@ fn detail_panel<'a>(
             column![hero_title_row, hero_meta]
                 .spacing(6)
                 .width(Length::Fill),
+            actions,
         ]
         .spacing(14)
         .align_y(Alignment::Center),
@@ -796,140 +1040,187 @@ fn detail_panel<'a>(
             t(lang, Key::CredentialsSection)
                 .size(12)
                 .color(tokens.text_muted),
+            space::horizontal(),
+            kbd_hint("Ctrl+C", tokens),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
     ]
-    .spacing(10);
+    .spacing(8);
 
     if !entry.email.is_empty() {
-        creds_col = creds_col.push(hairline(tokens)).push(
-            row![
-                icon(Icon::Mail, 14.0, tokens.text_muted),
-                column![
-                    t(lang, Key::EmailLabel).size(11).color(tokens.text_muted),
-                    txt_lang(&entry.email, lang).size(14),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                button(
-                    row![
-                        icon(Icon::Copy, 13.0, tokens.text_muted),
-                        t(lang, Key::Copy).size(11),
+        let copy_id = format!("detail:email:{service}");
+        creds_col = creds_col.push(
+            container(
+                row![
+                    icon(Icon::Mail, 14.0, tokens.text_muted),
+                    column![
+                        t(lang, Key::EmailLabel).size(11).color(tokens.text_muted),
+                        txt_lang(&entry.email, lang).size(14),
                     ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::CopySecret {
-                    label: format!("{service} email"),
-                    value: entry.email.clone(),
-                })
-                .padding(Padding::from([5, 9]))
-                .style(ghost_btn(tokens)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+                    .spacing(2)
+                    .width(Length::Fill),
+                    copy_btn_ghost(
+                        &copy_id,
+                        active_copied_id,
+                        true,
+                        Message::CopySecret {
+                            label: format!("{service} email"),
+                            value: entry.email.clone(),
+                            copy_id: Some(copy_id.clone()),
+                        },
+                        lang,
+                        tokens,
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([10, 12]))
+            .width(Length::Fill)
+            .style(detail_row_style(tokens)),
         );
     }
 
     if !entry.username.is_empty() {
-        creds_col = creds_col.push(hairline(tokens)).push(
-            row![
-                icon(Icon::User, 14.0, tokens.text_muted),
-                column![
-                    t(lang, Key::UsernameLabel)
-                        .size(11)
-                        .color(tokens.text_muted),
-                    txt_lang(&entry.username, lang).size(14),
-                ]
-                .spacing(2)
-                .width(Length::Fill),
-                button(
-                    row![
-                        icon(Icon::Copy, 13.0, tokens.text_muted),
-                        t(lang, Key::Copy).size(11),
+        let copy_id = format!("detail:user:{service}");
+        creds_col = creds_col.push(
+            container(
+                row![
+                    icon(Icon::User, 14.0, tokens.text_muted),
+                    column![
+                        t(lang, Key::UsernameLabel)
+                            .size(11)
+                            .color(tokens.text_muted),
+                        txt_lang(&entry.username, lang).size(14),
                     ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::CopySecret {
-                    label: format!("{service} username"),
-                    value: entry.username.clone(),
-                })
-                .padding(Padding::from([5, 9]))
-                .style(ghost_btn(tokens)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+                    .spacing(2)
+                    .width(Length::Fill),
+                    copy_btn_ghost(
+                        &copy_id,
+                        active_copied_id,
+                        true,
+                        Message::CopySecret {
+                            label: format!("{service} username"),
+                            value: entry.username.clone(),
+                            copy_id: Some(copy_id.clone()),
+                        },
+                        lang,
+                        tokens,
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([10, 12]))
+            .width(Length::Fill)
+            .style(detail_row_style(tokens)),
         );
     }
 
-    creds_col = creds_col.push(hairline(tokens)).push(
-        column![
-            row![
-                icon(Icon::Lock, 14.0, tokens.text_muted),
-                column![
-                    t(lang, Key::Password).size(11).color(tokens.text_muted),
-                    pw_text,
+    let pw_copy_id = format!("detail:pw:{service}");
+    let pw_copied = active_copied_id == Some(pw_copy_id.as_str());
+    creds_col = creds_col.push(
+        container(
+            column![
+                row![
+                    icon(Icon::Lock, 14.0, tokens.text_muted),
+                    column![
+                        t(lang, Key::Password).size(11).color(tokens.text_muted),
+                        pw_text,
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(
+                        row![
+                            icon(
+                                if reveal_password {
+                                    Icon::EyeOff
+                                } else {
+                                    Icon::Eye
+                                },
+                                13.0,
+                                tokens.text_muted,
+                            ),
+                            t(
+                                lang,
+                                if reveal_password {
+                                    Key::Hide
+                                } else {
+                                    Key::Reveal
+                                },
+                            )
+                            .size(11),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::ToggleRevealPassword)
+                    .padding(Padding::from([6, 9]))
+                    .style(ghost_btn(tokens)),
+                    button(
+                        row![
+                            icon(
+                                if pw_copied { Icon::Check } else { Icon::Copy },
+                                13.0,
+                                if pw_copied {
+                                    tokens.success
+                                } else {
+                                    tokens.accent_text
+                                },
+                            ),
+                            t(
+                                lang,
+                                if pw_copied {
+                                    Key::CopiedShort
+                                } else {
+                                    Key::Copy
+                                },
+                            )
+                            .size(11)
+                            .color(if pw_copied {
+                                tokens.success
+                            } else {
+                                tokens.accent_text
+                            }),
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::CopySecret {
+                        label: format!("{service} password"),
+                        value: entry.password.clone(),
+                        copy_id: Some(pw_copy_id),
+                    })
+                    .padding(Padding::from([6, 12]))
+                    .style(if pw_copied {
+                        crate::theme::copied_btn(tokens)
+                    } else {
+                        primary_btn(tokens)
+                    }),
                 ]
-                .spacing(2)
-                .width(Length::Fill),
-                button(
-                    row![
-                        icon(
-                            if reveal_password {
-                                Icon::EyeOff
-                            } else {
-                                Icon::Eye
-                            },
-                            13.0,
-                            tokens.text_muted,
-                        ),
-                        t(
-                            lang,
-                            if reveal_password {
-                                Key::Hide
-                            } else {
-                                Key::Reveal
-                            },
-                        )
-                        .size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::ToggleRevealPassword)
-                .padding(Padding::from([5, 9]))
-                .style(ghost_btn(tokens)),
-                button(
-                    row![
-                        icon(Icon::Copy, 13.0, tokens.accent_text),
-                        t(lang, Key::Copy).size(11),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .on_press(Message::CopySecret {
-                    label: format!("{service} password"),
-                    value: entry.password.clone(),
-                })
-                .padding(Padding::from([5, 11]))
-                .style(primary_btn(tokens)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            row![
-                progress_bar(0.0..=1.0, strength_ratio)
-                    .girth(3.0)
-                    .style(progress_style(tokens, strength_color)),
-                txt(format!("{} · {:.0}b", pw_strength.tier, pw_strength.entropy_bits))
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    progress_bar(0.0..=1.0, strength_ratio)
+                        .girth(3.0)
+                        .style(progress_style(tokens, strength_color)),
+                    txt(format!(
+                        "{} · {:.0}b",
+                        strength_tier_label(pw_strength.tier, lang),
+                        pw_strength.entropy_bits
+                    ))
                     .size(11)
                     .color(strength_color),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(8),
+            .spacing(8),
+        )
+        .padding(Padding::from([10, 12]))
+        .width(Length::Fill)
+        .style(detail_row_style(tokens)),
     );
 
     let creds_card = container(creds_col)
@@ -944,6 +1235,8 @@ fn detail_panel<'a>(
             t(lang, Key::Security2faSection)
                 .size(12)
                 .color(tokens.text_muted),
+            space::horizontal(),
+            kbd_hint("Ctrl+T", tokens),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -954,44 +1247,44 @@ fn detail_panel<'a>(
         let totp_block: Element<'a, Message> =
             match totp::generate_totp_at(&entry.totp_secret, now_unix) {
                 Ok(code) => {
-                    let ratio =
-                        (code.remaining_secs as f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
-                    let bar_color = if code.remaining_secs <= 5 {
-                        tokens.danger
-                    } else {
-                        tokens.success
-                    };
+                    let rem_f32 = totp_subsec_remaining(code.period, now_subsec);
+                    let ratio = (rem_f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
+                    let bar_color = totp_countdown_color(rem_f32, tokens);
                     let formatted = format_totp_code(&code.code);
-                    column![
-                        row![
-                            txt(formatted).size(24).font(mono).color(tokens.text),
-                            badge(
-                                format!("{}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)),
-                                bar_color,
-                            ),
-                            space::horizontal(),
-                            button(
-                                row![
-                                    icon(Icon::Copy, 13.0, tokens.text),
-                                    t(lang, Key::Copy).size(11),
-                                ]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
-                            )
-                            .on_press(Message::CopySecret {
-                                label: format!("{service} 2FA"),
-                                value: code.code,
-                            })
-                            .padding(Padding::from([5, 10]))
-                            .style(secondary_btn(tokens)),
+                    let copy_id = format!("detail:totp:{service}");
+                    container(
+                        column![
+                            row![
+                                txt(formatted).size(26).font(mono).color(tokens.text),
+                                badge(
+                                    format!("{}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)),
+                                    bar_color,
+                                ),
+                                space::horizontal(),
+                                copy_btn_secondary(
+                                    &copy_id,
+                                    active_copied_id,
+                                    true,
+                                    Message::CopySecret {
+                                        label: format!("{service} 2FA"),
+                                        value: code.code,
+                                        copy_id: Some(copy_id.clone()),
+                                    },
+                                    lang,
+                                    tokens,
+                                ),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                            progress_bar(0.0..=1.0, ratio)
+                                .girth(3.5)
+                                .style(progress_style(tokens, bar_color)),
                         ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                        progress_bar(0.0..=1.0, ratio)
-                            .girth(2.5)
-                            .style(progress_style(tokens, bar_color)),
-                    ]
-                    .spacing(6)
+                        .spacing(8),
+                    )
+                    .padding(Padding::from([12, 14]))
+                    .width(Length::Fill)
+                    .style(detail_row_style(tokens))
                     .into()
                 }
                 Err(_) => t(lang, Key::InvalidSecret)
@@ -999,7 +1292,7 @@ fn detail_panel<'a>(
                     .color(tokens.danger)
                     .into(),
             };
-        sec_col = sec_col.push(hairline(tokens)).push(totp_block);
+        sec_col = sec_col.push(totp_block);
     }
 
     sec_col = sec_col.push(hairline(tokens)).push(backup_codes_panel(
@@ -1007,6 +1300,7 @@ fn detail_panel<'a>(
         backup_codes,
         backup_codes_input,
         pending_confirm,
+        active_copied_id,
         lang,
         tokens,
     ));
@@ -1016,7 +1310,26 @@ fn detail_panel<'a>(
         .width(Length::Fill)
         .style(glass_card_style(tokens));
 
-    let mut body = column![nav_row].spacing(12);
+    let mut body = column![].spacing(12);
+    if show_back_btn {
+        body = body.push(
+            row![
+                button(
+                    row![
+                        icon(Icon::ArrowLeft, 14.0, tokens.text_muted),
+                        t(lang, Key::Back).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::BackToLoginsList)
+                .padding(Padding::from([6, 10]))
+                .style(ghost_btn(tokens)),
+                space::horizontal(),
+            ]
+            .align_y(Alignment::Center),
+        );
+    }
     if let Some(imp) = pending_import {
         body = body.push(import_preview_bar(imp, payload, lang, tokens));
     }
@@ -1034,7 +1347,7 @@ fn detail_panel<'a>(
             .spacing(6)
             .align_y(Alignment::Center),
         ]
-        .spacing(10);
+        .spacing(8);
 
         if !entry.phone.is_empty() {
             let (country_opt, digits) = split_phone_dial_opt(&entry.phone);
@@ -1049,42 +1362,51 @@ fn detail_panel<'a>(
                         entry.phone.clone(),
                     ),
                 };
-            contact_col = contact_col.push(hairline(tokens)).push(
-                row![
-                    leading_icon,
-                    column![
-                        t(lang, Key::Phone).size(11).color(tokens.text_muted),
-                        txt(display_phone).size(14).font(mono),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    button(
-                        row![
-                            icon(Icon::Copy, 13.0, tokens.text_muted),
-                            t(lang, Key::Copy).size(11),
+            let copy_id = format!("detail:phone:{service}");
+            contact_col = contact_col.push(
+                container(
+                    row![
+                        leading_icon,
+                        column![
+                            t(lang, Key::Phone).size(11).color(tokens.text_muted),
+                            txt(display_phone).size(14).font(mono),
                         ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::CopySecret {
-                        label: format!("{service} phone"),
-                        value: entry.phone.clone(),
-                    })
-                    .padding(Padding::from([5, 9]))
-                    .style(ghost_btn(tokens)),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
+                        .spacing(2)
+                        .width(Length::Fill),
+                        copy_btn_ghost(
+                            &copy_id,
+                            active_copied_id,
+                            true,
+                            Message::CopySecret {
+                                label: format!("{service} phone"),
+                                value: entry.phone.clone(),
+                                copy_id: Some(copy_id.clone()),
+                            },
+                            lang,
+                            tokens,
+                        ),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([10, 12]))
+                .width(Length::Fill)
+                .style(detail_row_style(tokens)),
             );
         }
 
         if !entry.notes.is_empty() {
-            contact_col = contact_col.push(hairline(tokens)).push(
-                column![
-                    t(lang, Key::Notes).size(11).color(tokens.text_muted),
-                    txt_lang(entry.notes.as_str(), lang).size(13),
-                ]
-                .spacing(4),
+            contact_col = contact_col.push(
+                container(
+                    column![
+                        t(lang, Key::Notes).size(11).color(tokens.text_muted),
+                        txt_lang(entry.notes.as_str(), lang).size(13),
+                    ]
+                    .spacing(4),
+                )
+                .padding(Padding::from([10, 12]))
+                .width(Length::Fill)
+                .style(detail_row_style(tokens)),
             );
         }
 
@@ -1104,6 +1426,7 @@ fn backup_code_row<'a>(
     idx: usize,
     code: String,
     pending_confirm: Option<&'a PendingConfirm>,
+    active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -1119,28 +1442,27 @@ fn backup_code_row<'a>(
         pending_confirm,
         Some(PendingConfirm::DeleteBackupCode(s, i)) if s == service && *i == idx
     );
+    let copy_id = format!("bcode:{service}:{idx}");
     let mut r = row![
         code_txt,
-        button(
-            row![
-                icon(Icon::Copy, 12.0, tokens.text_muted),
-                t(lang, Key::Copy).size(11),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .on_press(Message::CopySecret {
-            label: format!("{service} code"),
-            value: code,
-        })
-        .padding(Padding::from([4, 8]))
-        .style(ghost_btn(tokens)),
+        copy_btn_ghost(
+            &copy_id,
+            active_copied_id,
+            true,
+            Message::CopySecret {
+                label: format!("{service} code"),
+                value: code,
+                copy_id: Some(copy_id.clone()),
+            },
+            lang,
+            tokens,
+        ),
         button(t(lang, Key::MarkUsed).size(11))
             .on_press(Message::UseBackupCode {
                 service: service.to_string(),
                 index: idx,
             })
-            .padding(Padding::from([4, 8]))
+            .padding(Padding::from([5, 9]))
             .style(secondary_btn(tokens)),
     ]
     .spacing(6)
@@ -1183,6 +1505,7 @@ fn backup_codes_panel<'a>(
     codes: Vec<String>,
     codes_input: &'a str,
     pending_confirm: Option<&'a PendingConfirm>,
+    active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
@@ -1216,6 +1539,7 @@ fn backup_codes_panel<'a>(
                 idx,
                 code,
                 pending_confirm,
+                active_copied_id,
                 lang,
                 tokens,
             ));
@@ -1249,6 +1573,7 @@ fn editor_panel<'a>(
     passgen: &'a PasswordGenConfig,
     reveal_editor_password: bool,
     now_unix: u64,
+    strength_fill: f32,
     saving: bool,
     lang: Lang,
     tokens: ThemeTokens,
@@ -1495,10 +1820,15 @@ fn editor_panel<'a>(
     .align_x(lang.col_align());
 
     if !ed.password.is_empty() {
+        let smooth_ratio = if strength_fill > 0.01 {
+            strength_fill
+        } else {
+            strength_ratio
+        };
         creds_col = creds_col.push(
             row![
-                progress_bar(0.0..=1.0, strength_ratio)
-                    .girth(3.0)
+                progress_bar(0.0..=1.0, smooth_ratio)
+                    .girth(3.5)
                     .style(progress_style(tokens, strength_color)),
                 txt(format!(
                     "{} · {:.0}b",
@@ -1751,6 +2081,8 @@ pub fn totp_view<'a>(
     sub_tab: TotpSubTab,
     search_query: &'a str,
     now_unix: u64,
+    now_subsec: f64,
+    active_copied_id: Option<&'a str>,
     backup_codes_service: &'a str,
     backup_codes_input: &'a str,
     attach_targets: &'a HashMap<String, String>,
@@ -1833,6 +2165,7 @@ pub fn totp_view<'a>(
     let mut totp_search_row = row![
         icon(Icon::Search, 13.0, tokens.text_muted),
         input(tr(lang, Key::SearchPlaceholder), search_query, lang)
+            .id(iced::widget::Id::new(crate::TOTP_SEARCH_ID))
             .on_input(Message::TotpSearchChanged)
             .padding(Padding::from([7, 10]))
             .style(input_style(tokens))
@@ -1847,6 +2180,8 @@ pub fn totp_view<'a>(
                 .padding(Padding::from([6, 9]))
                 .style(ghost_btn(tokens)),
         );
+    } else {
+        totp_search_row = totp_search_row.push(kbd_hint("Ctrl+K", tokens));
     }
 
     let mut content = column![
@@ -1881,15 +2216,34 @@ pub fn totp_view<'a>(
     match sub_tab {
         TotpSubTab::Live2fa => {
             if totp_entries.is_empty() {
-                content = content.push(
-                    container(t(lang, Key::NoTotpEntries).size(13).color(tokens.text_muted))
-                        .padding(Padding::from([16, 0])),
-                );
+                content = content.push(empty_state_card(
+                    Icon::ClockOtp,
+                    tr(lang, Key::NoTotpEntries),
+                    tr(lang, Key::EmptyTotpHint),
+                    None,
+                    tokens,
+                ));
             } else {
                 for pair in totp_entries.chunks(2) {
-                    let left_cell = totp_tile(pair[0].0, pair[0].1, now_unix, lang, tokens);
+                    let left_cell = totp_tile(
+                        pair[0].0,
+                        pair[0].1,
+                        now_unix,
+                        now_subsec,
+                        active_copied_id,
+                        lang,
+                        tokens,
+                    );
                     let right_cell: Element<'a, Message> = if pair.len() == 2 {
-                        totp_tile(pair[1].0, pair[1].1, now_unix, lang, tokens)
+                        totp_tile(
+                            pair[1].0,
+                            pair[1].1,
+                            now_unix,
+                            now_subsec,
+                            active_copied_id,
+                            lang,
+                            tokens,
+                        )
                     } else {
                         Space::new().width(Length::Fill).into()
                     };
@@ -2001,6 +2355,7 @@ pub fn totp_view<'a>(
                             idx,
                             code,
                             pending_confirm,
+                            active_copied_id,
                             lang,
                             tokens,
                         ));
@@ -2027,18 +2382,17 @@ fn totp_tile<'a>(
     service: &'a str,
     entry: &'a VaultEntry,
     now_unix: u64,
+    now_subsec: f64,
+    active_copied_id: Option<&'a str>,
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let mono = active_mono_font();
     match totp::generate_totp_at(&entry.totp_secret, now_unix) {
         Ok(code) => {
-            let ratio = (code.remaining_secs as f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
-            let bar_color = if code.remaining_secs <= 5 {
-                tokens.danger
-            } else {
-                tokens.success
-            };
+            let rem_f32 = totp_subsec_remaining(code.period, now_subsec);
+            let ratio = (rem_f32 / code.period.max(1) as f32).clamp(0.0, 1.0);
+            let bar_color = totp_countdown_color(rem_f32, tokens);
             let formatted = format_totp_code(&code.code);
             let email = if !entry.email.is_empty() {
                 entry.email.as_str()
@@ -2047,6 +2401,7 @@ fn totp_tile<'a>(
             } else {
                 "—"
             };
+            let copy_id = format!("totp:{service}");
 
             container(
                 column![
@@ -2065,32 +2420,30 @@ fn totp_tile<'a>(
                     .spacing(8)
                     .align_y(Alignment::Center),
                     row![
-                        txt(formatted).size(22).font(mono).color(tokens.text),
+                        txt(formatted).size(24).font(mono).color(tokens.text),
                         space::horizontal(),
-                        button(
-                            row![
-                                icon(Icon::Copy, 13.0, tokens.text),
-                                t(lang, Key::Copy).size(11),
-                            ]
-                            .spacing(4)
-                            .align_y(Alignment::Center),
-                        )
-                        .on_press(Message::CopySecret {
-                            label: format!("{service} 2FA"),
-                            value: code.code,
-                        })
-                        .padding(Padding::from([5, 10]))
-                        .style(secondary_btn(tokens)),
+                        copy_btn_secondary(
+                            &copy_id,
+                            active_copied_id,
+                            true,
+                            Message::CopySecret {
+                                label: format!("{service} 2FA"),
+                                value: code.code,
+                                copy_id: Some(copy_id.clone()),
+                            },
+                            lang,
+                            tokens,
+                        ),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
                     progress_bar(0.0..=1.0, ratio)
-                        .girth(2.5)
+                        .girth(3.5)
                         .style(progress_style(tokens, bar_color)),
                 ]
-                .spacing(8),
+                .spacing(9),
             )
-            .padding(Padding::from([12, 14]))
+            .padding(Padding::from([14, 16]))
             .width(Length::Fill)
             .style(glass_card_style(tokens))
             .into()

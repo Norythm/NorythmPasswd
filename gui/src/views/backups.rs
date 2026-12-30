@@ -1,12 +1,15 @@
 use std::path::PathBuf;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, Space};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Length, Padding};
 use masterpasswd_core::email_sync::EmailBackupInfo;
 
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
-use crate::theme::{ghost_btn, input_style, primary_btn, secondary_btn, ThemeTokens};
+use crate::theme::{
+    banner_style, detail_row_style, ghost_btn, glass_card_style, input_style, primary_btn,
+    secondary_btn, ThemeTokens,
+};
 use crate::views::{badge, centered_sheet, format_bytes, hairline, pro_badge_btn};
 use crate::{Message, NavTab, PasswordField, PasswordVisibility};
 
@@ -91,6 +94,13 @@ pub fn backups_sections<'a>(
     };
 
     let mut export_section = column![
+        row![
+            icon(Icon::Backup, 15.0, tokens.accent),
+            t(lang, Key::LocalBackupTitle).size(15),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(tokens),
         t(lang, Key::TargetFolder).size(11).color(tokens.text_muted),
         row![
             input(tr(lang, Key::TargetFolder), backup_dir, lang)
@@ -164,7 +174,13 @@ pub fn backups_sections<'a>(
     };
 
     let mut restore_section = column![
-        t(lang, Key::RestoreBackup).size(15),
+        row![
+            icon(Icon::Upload, 15.0, tokens.accent),
+            t(lang, Key::RestoreBackup).size(15),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(tokens),
         t(lang, Key::BackupFile).size(11).color(tokens.text_muted),
         row![
             input(tr(lang, Key::BackupFile), restore_file, lang)
@@ -209,21 +225,31 @@ pub fn backups_sections<'a>(
     .spacing(9);
 
     if let Some(summary) = restore_summary {
-        restore_section = restore_section.push(txt_block(summary, lang).size(12).color(tokens.accent));
+        restore_section = restore_section.push(
+            container(txt_block(summary, lang).size(12).color(tokens.accent))
+                .padding(Padding::from([9, 12]))
+                .width(Length::Fill)
+                .style(banner_style(tokens, tokens.accent)),
+        );
     }
 
     let email_section = email_sync_section(email_sync, pw_vis, lang, tokens);
 
     column![
-        export_section,
-        Space::new().height(8),
-        hairline(tokens),
-        restore_section,
-        Space::new().height(8),
-        hairline(tokens),
-        email_section,
+        container(export_section)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
+        container(restore_section)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
+        container(email_section)
+            .padding(Padding::from([16, 18]))
+            .width(Length::Fill)
+            .style(glass_card_style(tokens)),
     ]
-    .spacing(12)
+    .spacing(16)
     .into()
 }
 
@@ -264,6 +290,7 @@ fn email_sync_section<'a>(
 
     let mut sec = column![
         row![
+            icon(Icon::Mail, 15.0, tokens.accent),
             t(lang, Key::EmailSyncTitle).size(15),
             space::horizontal(),
             button(t(lang, Key::GmailPreset).size(11))
@@ -273,6 +300,7 @@ fn email_sync_section<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
+        hairline(tokens),
         row![
             column![
                 t(lang, Key::ImapHost).size(11).color(tokens.text_muted),
@@ -380,7 +408,19 @@ fn email_sync_section<'a>(
     .spacing(9);
 
     if let Some(err) = es.error {
-        sec = sec.push(txt_block(err, lang).size(12).color(tokens.danger));
+        sec = sec.push(
+            container(
+                row![
+                    icon(Icon::AlertCircle, 14.0, tokens.danger),
+                    txt_block(err, lang).size(12).color(tokens.danger),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([9, 12]))
+            .width(Length::Fill)
+            .style(banner_style(tokens, tokens.danger)),
+        );
     }
 
     if es.list.is_empty() {
@@ -405,25 +445,30 @@ fn email_sync_section<'a>(
                     .padding(Padding::from([5, 10]))
                     .style(secondary_btn(tokens))
             };
-            list_col = list_col.push(hairline(tokens)).push(
-                row![
-                    column![
-                        txt(&item.filename).size(13),
-                        txt(format!(
-                            "UID {} · {} · {}",
-                            item.uid,
-                            format_bytes(item.size_bytes as u64),
-                            item.date
-                        ))
-                        .size(11)
-                        .color(tokens.text_muted),
+            list_col = list_col.push(
+                container(
+                    row![
+                        column![
+                            txt(&item.filename).size(13),
+                            txt(format!(
+                                "UID {} · {} · {}",
+                                item.uid,
+                                format_bytes(item.size_bytes as u64),
+                                item.date
+                            ))
+                            .size(11)
+                            .color(tokens.text_muted),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        restore_item_btn,
                     ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    restore_item_btn,
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([9, 12]))
+                .width(Length::Fill)
+                .style(detail_row_style(tokens)),
             );
         }
         sec = sec.push(list_col);
