@@ -18,9 +18,9 @@ use crate::theme::{
     accent_bar_style, account_card_btn, active_mono_font, active_ui_font_semibold,
     avatar_color_for_tokens, avatar_style, detail_row_style, docked_inspector_style, flat_row_btn,
     ghost_btn, ghost_danger_btn, glass_card_style, hero_avatar_style, input_style, menu_style,
-    pick_list_style, popover_card_style, primary_btn, progress_style, resize_handle_style,
-    resolved_category_color, secondary_btn, subtle_tile_style, sz, text_editor_style,
-    totp_countdown_color, with_alpha, ThemeTokens,
+    parse_hex_color, pick_list_style, pill_btn, popover_card_style, primary_btn, progress_style,
+    resize_handle_style, resolved_category_color, secondary_btn, subtle_tile_style, sz,
+    text_editor_style, totp_countdown_color, with_alpha, ThemeTokens, CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
     badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
@@ -42,6 +42,34 @@ pub struct ImportDrawerView<'a> {
 pub struct BulkSelectView<'a> {
     pub active: bool,
     pub selected: &'a HashSet<String>,
+}
+
+pub struct WorkspaceCategoryEditorView<'a> {
+    pub open: bool,
+    pub rename_input: &'a str,
+    pub custom_hex_input: &'a str,
+    pub popover_slide: f32,
+}
+
+pub type LoginEntryRef<'a> = (&'a String, &'a VaultEntry);
+
+/// Split entries into `(favorites, non_favorites)`, each sorted naturally/alphanumerically
+/// (`0-9`, then `A-Z`, case-insensitive).
+pub fn split_favorite_entries<'a>(
+    entries: Vec<LoginEntryRef<'a>>,
+) -> (Vec<LoginEntryRef<'a>>, Vec<LoginEntryRef<'a>>) {
+    let mut favs = Vec::new();
+    let mut others = Vec::new();
+    for pair in entries {
+        if pair.1.starred {
+            favs.push(pair);
+        } else {
+            others.push(pair);
+        }
+    }
+    favs.sort_by(|a, b| vault::natural_cmp_ignore_ascii_case(a.0, b.0));
+    others.sort_by(|a, b| vault::natural_cmp_ignore_ascii_case(a.0, b.0));
+    (favs, others)
 }
 
 /// Compute responsive card grid column count from available workspace browse width.
@@ -83,7 +111,9 @@ pub fn logins_view<'a>(
     editor: Option<&'a EditorState>,
     passgen: &'a PasswordGenConfig,
     import_drawer: ImportDrawerView<'a>,
+    cat_editor: WorkspaceCategoryEditorView<'a>,
     bulk: BulkSelectView<'a>,
+    favorites_collapsed: bool,
     backup_codes_input: &'a str,
     pending_import: Option<&'a PendingCodesImport>,
     pending_confirm: Option<&'a PendingConfirm>,
@@ -162,7 +192,7 @@ pub fn logins_view<'a>(
     entries.sort_by(|a, b| {
         b.1.starred
             .cmp(&a.1.starred)
-            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+            .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
     });
 
     let effective_inspector_w = if show_inspector {
@@ -172,48 +202,87 @@ pub fn logins_view<'a>(
     };
     let browse_avail_w = (workspace_width - effective_inspector_w - 48.0).max(320.0);
 
-    // Subtle filter context header row
+    // Subtle filter context header row (clickable for Named categories + direct ★ Star button)
     let bold = active_ui_font_semibold();
-    let filter_heading: Element<'a, Message> = match selected_section {
-        SectionFilter::All => row![
-            icon(Icon::Key, 15.0, tokens.accent),
-            t(lang, Key::AllLogins).size(sz(15.0)).font(bold),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
-        SectionFilter::Favorites => row![
-            icon(Icon::StarFilled, 15.0, tokens.warning),
-            t(lang, Key::FavoritesFilter).size(sz(15.0)).font(bold),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
-        SectionFilter::Uncategorized => row![
-            icon(Icon::Folder, 15.0, tokens.text_muted),
-            t(lang, Key::Uncategorized).size(sz(15.0)).font(bold),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .into(),
+    let mut context_row = row![].spacing(8).align_y(Alignment::Center);
+
+    match selected_section {
+        SectionFilter::All => {
+            context_row = context_row
+                .push(icon(Icon::Key, 15.0, tokens.accent))
+                .push(t(lang, Key::AllLogins).size(sz(15.0)).font(bold))
+                .push(badge(entries.len().to_string(), tokens.text_muted));
+        }
+        SectionFilter::Favorites => {
+            context_row = context_row
+                .push(icon(Icon::StarFilled, 15.0, tokens.warning))
+                .push(t(lang, Key::FavoritesFilter).size(sz(15.0)).font(bold))
+                .push(badge(entries.len().to_string(), tokens.warning));
+        }
+        SectionFilter::Uncategorized => {
+            context_row = context_row
+                .push(icon(Icon::Folder, 15.0, tokens.text_muted))
+                .push(t(lang, Key::Uncategorized).size(sz(15.0)).font(bold))
+                .push(badge(entries.len().to_string(), tokens.text_muted));
+        }
         SectionFilter::Named(cat) => {
             let cat_color =
                 resolved_category_color(cat, payload.category_color(cat), tokens.accent);
             let pinned = payload.is_category_pinned(cat);
-            row![category_pill(cat.clone(), cat_color, pinned)]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .into()
-        }
-    };
+            let dot = container(Space::new())
+                .width(Length::Fixed(8.0))
+                .height(Length::Fixed(8.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(cat_color)),
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: 999.0.into(),
+                    },
+                    ..Default::default()
+                });
 
-    let mut context_row = row![
-        filter_heading,
-        badge(entries.len().to_string(), tokens.text_muted),
-        space::horizontal(),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+            let header_pill_btn = button(
+                row![
+                    dot,
+                    txt_lang(cat.clone(), lang)
+                        .size(sz(13.5))
+                        .font(bold)
+                        .color(cat_color),
+                    txt(entries.len().to_string())
+                        .size(sz(11.5))
+                        .color(with_alpha(cat_color, 0.85)),
+                    icon(Icon::Edit, 12.0, with_alpha(cat_color, 0.90)),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::ToggleWorkspaceCategoryEditor(cat.clone()))
+            .padding(Padding::from([5, 12]))
+            .style(pill_btn(cat_color));
+
+            let quick_star_btn = button(icon(
+                if pinned { Icon::StarFilled } else { Icon::Star },
+                15.0,
+                if pinned {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                },
+            ))
+            .on_press(Message::ToggleCategoryPinned(cat.clone()))
+            .padding(Padding::from([6, 8]))
+            .style(if pinned {
+                pill_btn(tokens.warning)
+            } else {
+                ghost_btn(tokens)
+            });
+
+            context_row = context_row.push(header_pill_btn).push(quick_star_btn);
+        }
+    }
+
+    context_row = context_row.push(space::horizontal());
 
     if bulk.active {
         context_row = context_row
@@ -232,6 +301,22 @@ pub fn logins_view<'a>(
     }
 
     let mut browse_col = column![context_row].spacing(14).width(Length::Fill);
+
+    if let SectionFilter::Named(cat) = selected_section {
+        if cat_editor.open {
+            let cat_c = resolved_category_color(cat, payload.category_color(cat), tokens.accent);
+            let pinned = payload.is_category_pinned(cat);
+            browse_col = browse_col.push(workspace_category_editor_card(
+                cat,
+                pinned,
+                cat_c,
+                &cat_editor,
+                pending_confirm,
+                lang,
+                tokens,
+            ));
+        }
+    }
 
     if import_drawer.open {
         let popover = container(import_drawer_card(import_drawer, saving, lang, tokens))
@@ -280,40 +365,70 @@ pub fn logins_view<'a>(
             cta,
             tokens,
         ));
-    } else {
-        match view_mode {
-            ViewMode::Grid => {
-                let cols = grid_columns_for_width(browse_avail_w);
-                let mut grid = column![].spacing(12).width(Length::Fill);
-                for chunk in entries.chunks(cols) {
-                    let mut grid_row = row![].spacing(12).width(Length::Fill);
-                    for (name, entry) in chunk {
-                        grid_row = grid_row.push(account_grid_card(
-                            name,
-                            entry,
-                            payload,
-                            selected_service,
-                            editor.is_some(),
-                            &bulk,
-                            active_copied_id,
-                            lang,
-                            tokens,
-                        ));
-                    }
-                    // Pad trailing cells in incomplete final row so cards keep uniform width
-                    for _ in chunk.len()..cols {
-                        grid_row = grid_row.push(Space::new().width(Length::Fill));
-                    }
-                    grid = grid.push(grid_row);
-                }
-                browse_col = browse_col.push(grid);
+    } else if *selected_section == SectionFilter::All {
+        let (favorites, others) = split_favorite_entries(entries);
+        if !favorites.is_empty() {
+            let fav_header = button(
+                row![
+                    icon(Icon::StarFilled, 14.0, tokens.warning),
+                    t(lang, Key::FavoritesFilter)
+                        .size(sz(13.0))
+                        .font(bold)
+                        .color(tokens.text),
+                    badge(favorites.len().to_string(), tokens.warning),
+                    space::horizontal(),
+                    icon(
+                        if favorites_collapsed {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        14.0,
+                        tokens.text_muted,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::ToggleFavoritesSectionCollapsed)
+            .width(Length::Fill)
+            .padding(Padding::from([4, 6]))
+            .style(ghost_btn(tokens));
+
+            browse_col = browse_col.push(fav_header);
+            if !favorites_collapsed {
+                browse_col = browse_col.push(render_entries_collection(
+                    &favorites,
+                    view_mode,
+                    browse_avail_w,
+                    payload,
+                    selected_service,
+                    editor.is_some(),
+                    &bulk,
+                    active_copied_id,
+                    lang,
+                    tokens,
+                ));
             }
-            ViewMode::List => {
-                let mut list = column![].spacing(6).width(Length::Fill);
-                for (name, entry) in entries {
-                    list = list.push(account_list_row(
-                        name,
-                        entry,
+
+            if !others.is_empty() {
+                browse_col = browse_col
+                    .push(hairline(tokens))
+                    .push(
+                        row![
+                            t(lang, Key::OtherAccounts)
+                                .size(sz(13.0))
+                                .font(bold)
+                                .color(tokens.text_muted),
+                            badge(others.len().to_string(), tokens.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .push(render_entries_collection(
+                        &others,
+                        view_mode,
+                        browse_avail_w,
                         payload,
                         selected_service,
                         editor.is_some(),
@@ -322,10 +437,34 @@ pub fn logins_view<'a>(
                         lang,
                         tokens,
                     ));
-                }
-                browse_col = browse_col.push(list);
             }
+        } else {
+            browse_col = browse_col.push(render_entries_collection(
+                &others,
+                view_mode,
+                browse_avail_w,
+                payload,
+                selected_service,
+                editor.is_some(),
+                &bulk,
+                active_copied_id,
+                lang,
+                tokens,
+            ));
         }
+    } else {
+        browse_col = browse_col.push(render_entries_collection(
+            &entries,
+            view_mode,
+            browse_avail_w,
+            payload,
+            selected_service,
+            editor.is_some(),
+            &bulk,
+            active_copied_id,
+            lang,
+            tokens,
+        ));
     }
 
     let browse_pane = scrollable(full_width_sheet(browse_col, slide_offset))
@@ -391,6 +530,268 @@ pub fn logins_view<'a>(
             .height(Length::Fill)
             .into()
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_entries_collection<'a>(
+    entries: &[(&'a String, &'a VaultEntry)],
+    view_mode: ViewMode,
+    browse_avail_w: f32,
+    payload: &'a VaultPayload,
+    selected_service: Option<&'a str>,
+    editor_open: bool,
+    bulk: &BulkSelectView<'a>,
+    active_copied_id: Option<&'a str>,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    match view_mode {
+        ViewMode::Grid => {
+            let cols = grid_columns_for_width(browse_avail_w);
+            let mut grid = column![].spacing(12).width(Length::Fill);
+            for chunk in entries.chunks(cols) {
+                let mut grid_row = row![].spacing(12).width(Length::Fill);
+                for (name, entry) in chunk {
+                    grid_row = grid_row.push(account_grid_card(
+                        name,
+                        entry,
+                        payload,
+                        selected_service,
+                        editor_open,
+                        bulk,
+                        active_copied_id,
+                        lang,
+                        tokens,
+                    ));
+                }
+                for _ in chunk.len()..cols {
+                    grid_row = grid_row.push(Space::new().width(Length::Fill));
+                }
+                grid = grid.push(grid_row);
+            }
+            grid.into()
+        }
+        ViewMode::List => {
+            let mut list = column![].spacing(6).width(Length::Fill);
+            for (name, entry) in entries {
+                list = list.push(account_list_row(
+                    name,
+                    entry,
+                    payload,
+                    selected_service,
+                    editor_open,
+                    bulk,
+                    active_copied_id,
+                    lang,
+                    tokens,
+                ));
+            }
+            list.into()
+        }
+    }
+}
+
+/// Interactive inline Category Editor popover anchored directly under the workspace Category header.
+/// Works identically whether the left sidebar is expanded or collapsed.
+#[allow(clippy::too_many_arguments)]
+fn workspace_category_editor_card<'a>(
+    cat: &str,
+    pinned: bool,
+    active_color: Color,
+    editor: &WorkspaceCategoryEditorView<'a>,
+    pending_confirm: Option<&'a PendingConfirm>,
+    lang: Lang,
+    tokens: ThemeTokens,
+) -> Element<'a, Message> {
+    let bold = active_ui_font_semibold();
+    let cat_owned = cat.to_string();
+    let is_confirming_del = matches!(
+        pending_confirm,
+        Some(PendingConfirm::DeleteCategory(c)) if c.eq_ignore_ascii_case(cat)
+    );
+
+    let star_btn = button(
+        row![
+            icon(
+                if pinned { Icon::StarFilled } else { Icon::Star },
+                13.0,
+                if pinned {
+                    tokens.warning
+                } else {
+                    tokens.text_muted
+                },
+            ),
+            t(
+                lang,
+                if pinned {
+                    Key::UnstarCategory
+                } else {
+                    Key::StarCategory
+                },
+            )
+            .size(11.5),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ToggleCategoryPinned(cat_owned.clone()))
+    .padding(Padding::from([6, 10]))
+    .style(if pinned {
+        pill_btn(tokens.warning)
+    } else {
+        secondary_btn(tokens)
+    });
+
+    let header = row![
+        icon(Icon::Tag, 14.0, active_color),
+        t(lang, Key::EditCategoryTitle).size(sz(13.0)).font(bold),
+        space::horizontal(),
+        star_btn,
+        button(icon(Icon::Close, 13.0, tokens.text_muted))
+            .on_press(Message::ToggleWorkspaceCategoryEditor(cat_owned.clone()))
+            .padding(Padding::from([5, 6]))
+            .style(ghost_btn(tokens)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let rename_row = row![
+        input(tr(lang, Key::RenameCategory), editor.rename_input, lang)
+            .on_input(Message::CategoryRenameInputChanged)
+            .on_submit(Message::CommitRenameCategory)
+            .size(sz(12.5))
+            .padding(Padding::from([7, 10]))
+            .style(input_style(tokens))
+            .width(Length::Fill),
+        button(t(lang, Key::Save).size(12))
+            .on_press(Message::CommitRenameCategory)
+            .padding(Padding::from([7, 14]))
+            .style(primary_btn(tokens)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    // 12 vibrant preset swatches + compact live hex color input
+    let mut swatches_row = row![].spacing(6).align_y(Alignment::Center);
+    for hex_str in CATEGORY_COLOR_SWATCHES {
+        let sw_c = parse_hex_color(hex_str).unwrap_or(tokens.accent);
+        let is_this = (sw_c.r - active_color.r).abs() < 0.02
+            && (sw_c.g - active_color.g).abs() < 0.02
+            && (sw_c.b - active_color.b).abs() < 0.02;
+        let dot = container(Space::new())
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(sw_c)),
+                border: Border {
+                    color: if is_this {
+                        Color::WHITE
+                    } else {
+                        with_alpha(Color::WHITE, 0.25)
+                    },
+                    width: if is_this { 2.0 } else { 1.0 },
+                    radius: 999.0.into(),
+                },
+                ..Default::default()
+            });
+        swatches_row = swatches_row.push(
+            button(dot)
+                .on_press(Message::SetCategoryColor(
+                    cat_owned.clone(),
+                    hex_str.to_string(),
+                ))
+                .padding(Padding::from([2, 2]))
+                .style(ghost_btn(tokens)),
+        );
+    }
+
+    let preview_c = parse_hex_color(editor.custom_hex_input).unwrap_or(active_color);
+    let custom_hex_row = row![
+        container(Space::new())
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(preview_c)),
+                border: Border {
+                    color: tokens.border,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }),
+        input(
+            tr(lang, Key::CustomHexPlaceholder),
+            editor.custom_hex_input,
+            lang
+        )
+        .on_input(Message::CategoryCustomHexChanged)
+        .on_submit(Message::ApplyCategoryCustomHex(cat_owned.clone()))
+        .font(active_mono_font())
+        .size(12)
+        .padding(Padding::from([6, 10]))
+        .style(input_style(tokens))
+        .width(Length::Fixed(130.0)),
+        button(t(lang, Key::ApplyColor).size(11.5))
+            .on_press(Message::ApplyCategoryCustomHex(cat_owned.clone()))
+            .padding(Padding::from([6, 12]))
+            .style(secondary_btn(tokens)),
+        space::horizontal(),
+        if is_confirming_del {
+            Element::from(
+                row![
+                    button(t(lang, Key::ConfirmDelete).size(11.5))
+                        .on_press(Message::DeleteCategory(cat_owned.clone()))
+                        .padding(Padding::from([6, 12]))
+                        .style(ghost_danger_btn(tokens)),
+                    button(t(lang, Key::Cancel).size(11.5))
+                        .on_press(Message::CancelConfirm)
+                        .padding(Padding::from([6, 10]))
+                        .style(ghost_btn(tokens)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+        } else {
+            Element::from(
+                button(
+                    row![
+                        icon(Icon::Trash, 13.0, tokens.danger),
+                        t(lang, Key::DeleteSelected).size(11.5),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::RequestConfirm(PendingConfirm::DeleteCategory(
+                    cat_owned,
+                )))
+                .padding(Padding::from([6, 10]))
+                .style(ghost_danger_btn(tokens)),
+            )
+        },
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    container(
+        column![
+            header,
+            rename_row,
+            swatches_row,
+            hairline(tokens),
+            custom_hex_row,
+        ]
+        .spacing(10),
+    )
+    .max_width(580.0)
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 12.0 + editor.popover_slide,
+        right: 16.0,
+        bottom: 12.0,
+        left: 16.0,
+    })
+    .style(popover_card_style(tokens))
+    .into()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1767,7 +2168,7 @@ fn editor_inspector<'a>(
         .style(avatar_style(av_color));
 
     let uncat_label = tr(lang, Key::Uncategorized).to_string();
-    let mut cat_options: Vec<String> = vec![uncat_label.clone()];
+    let mut cat_options: Vec<String> = Vec::new();
     for c in payload.all_categories() {
         if !cat_options.iter().any(|x| x.eq_ignore_ascii_case(&c)) {
             cat_options.push(c);
@@ -1780,6 +2181,8 @@ fn editor_inspector<'a>(
     {
         cat_options.push(ed.section.trim().to_string());
     }
+    // Keep Uncategorized at the very bottom, matching Sidebar & Bulk Move ordering
+    cat_options.push(uncat_label.clone());
     let selected_cat = if ed.section.trim().is_empty() {
         uncat_label.clone()
     } else {

@@ -331,6 +331,10 @@ pub enum Key {
     HyprlandBlurTitle,
     HyprlandBlurHint,
     SettingsUpdatesTab,
+    ExpandSidebar,
+    CollapseSidebar,
+    EditCategoryTitle,
+    OtherAccounts,
 }
 
 impl Key {
@@ -615,6 +619,10 @@ impl Key {
         Key::HyprlandBlurTitle,
         Key::HyprlandBlurHint,
         Key::SettingsUpdatesTab,
+        Key::ExpandSidebar,
+        Key::CollapseSidebar,
+        Key::EditCategoryTitle,
+        Key::OtherAccounts,
     ];
 }
 
@@ -1234,6 +1242,14 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::HyprlandBlurHint) => "أضف إلى hyprland.conf لتفعيل ضبابية Wayland:",
         (Lang::En, Key::SettingsUpdatesTab) => "Updates",
         (Lang::Ar, Key::SettingsUpdatesTab) => "التحديثات",
+        (Lang::En, Key::ExpandSidebar) => "Expand Sidebar",
+        (Lang::Ar, Key::ExpandSidebar) => "توسيع الشريط الجانبي",
+        (Lang::En, Key::CollapseSidebar) => "Collapse Sidebar",
+        (Lang::Ar, Key::CollapseSidebar) => "طي الشريط الجانبي",
+        (Lang::En, Key::EditCategoryTitle) => "Edit Category",
+        (Lang::Ar, Key::EditCategoryTitle) => "تعديل التصنيف",
+        (Lang::En, Key::OtherAccounts) => "Other Accounts",
+        (Lang::Ar, Key::OtherAccounts) => "الحسابات الأخرى",
     }
 }
 

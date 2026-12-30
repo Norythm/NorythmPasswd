@@ -521,8 +521,8 @@ impl VaultPayload {
     }
 
     /// Return all unique category names (persisted `self.categories` merged with existing
-    /// account `entry.section` values), deduplicated case-insensitively with pinned/starred
-    /// categories sorted first, then alphabetically.
+    /// account `entry.section` values), deduplicated case-insensitively with pinned/favorited
+    /// categories first, then naturally/alphanumerically (`0-9`, `A-Z`, case-insensitive).
     pub fn all_categories(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for cat in &self.categories {
@@ -541,7 +541,7 @@ impl VaultPayload {
             let ap = self.is_category_pinned(a);
             let bp = self.is_category_pinned(b);
             bp.cmp(&ap)
-                .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+                .then_with(|| natural_cmp_ignore_ascii_case(a, b))
         });
         out
     }
@@ -809,6 +809,58 @@ impl VaultPayload {
         }
         changed
     }
+}
+
+/// Natural/alphanumeric case-insensitive comparison (`0-9` before `A-Z`, numeric chunks
+/// compared by value so `"2FA"` < `"10Apps"` and `"Cat 2"` < `"Cat 10"`).
+pub fn natural_cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let (mut i, mut j) = (0usize, 0usize);
+
+    while i < ab.len() && j < bb.len() {
+        let ca = ab[i];
+        let cb = bb[j];
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let a_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let b_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let a_slice = &ab[a_start..i];
+            let b_slice = &bb[b_start..j];
+            let a_trim = &a_slice[a_slice
+                .iter()
+                .position(|&d| d != b'0')
+                .unwrap_or(a_slice.len())..];
+            let b_trim = &b_slice[b_slice
+                .iter()
+                .position(|&d| d != b'0')
+                .unwrap_or(b_slice.len())..];
+            let ord = a_trim
+                .len()
+                .cmp(&b_trim.len())
+                .then_with(|| a_trim.cmp(b_trim))
+                .then_with(|| a_slice.len().cmp(&b_slice.len()));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let la = ca.to_ascii_lowercase();
+            let lb = cb.to_ascii_lowercase();
+            if la != lb {
+                return la.cmp(&lb);
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+
+    ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
 }
 
 /// Parse multi-line bulk quick-add input accepting either `service | email | password` or
@@ -2385,5 +2437,47 @@ mod tests {
         let legacy_empty: SectionConfig = serde_json::from_str(r#"{}"#).expect("empty config");
         assert!(legacy_empty.color.is_empty());
         assert!(!legacy_empty.is_pinned());
+    }
+
+    #[test]
+    fn natural_alphanumeric_category_ordering_and_rename_updates_accounts_preserving_meta() {
+        let mut payload = VaultPayload::default();
+        for name in ["zebra", "10Cloud", "2FA", "Alpha", "beta", "Item 10", "Item 2"] {
+            payload.add_category(name);
+        }
+        // Without any pinned categories: digits 0-9 (natural numeric) first, then A-Z case-insensitive
+        assert_eq!(
+            payload.all_categories(),
+            vec!["2FA", "10Cloud", "Alpha", "beta", "Item 2", "Item 10", "zebra"]
+        );
+
+        // Pin two categories: pinned group sorts first in natural alphanumeric order, then unpinned
+        assert!(payload.toggle_category_pinned("zebra"));
+        assert!(payload.toggle_category_pinned("10Cloud"));
+        assert!(payload.toggle_category_pinned("2FA"));
+        assert_eq!(
+            payload.all_categories(),
+            vec!["2FA", "10Cloud", "zebra", "Alpha", "beta", "Item 2", "Item 10"]
+        );
+
+        // Attach accounts to "zebra", set custom color, rename -> preserves pinned + color + updates all accounts
+        assert!(payload.set_category_color("zebra", "#10B981"));
+        let mut e1 = VaultEntry::default();
+        e1.section = "zebra".to_string();
+        let mut e2 = VaultEntry::default();
+        e2.section = "Zebra".to_string();
+        payload.vault.insert("Acc1".to_string(), e1);
+        payload.vault.insert("Acc2".to_string(), e2);
+
+        assert!(payload.rename_category("zebra", "Chess"));
+        assert!(payload.is_category_pinned("Chess"));
+        assert_eq!(payload.category_color("Chess"), Some("#10B981"));
+        assert_eq!(payload.vault["Acc1"].section, "Chess");
+        assert_eq!(payload.vault["Acc2"].section, "Chess");
+        assert_eq!(payload.category_count("Chess"), 2);
+        assert_eq!(
+            payload.all_categories(),
+            vec!["2FA", "10Cloud", "Chess", "Alpha", "beta", "Item 2", "Item 10"]
+        );
     }
 }

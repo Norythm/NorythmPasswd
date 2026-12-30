@@ -607,6 +607,8 @@ pub enum Message {
     BulkConfirmDelete,
     ToggleCategoryPinned(String),
     ToggleEditCategoryPopover(String),
+    ToggleWorkspaceCategoryEditor(String),
+    ToggleFavoritesSectionCollapsed,
     ToggleSidebarAddCategory,
     CategoryCustomHexChanged(String),
     ApplyCategoryCustomHex(String),
@@ -1004,7 +1006,9 @@ struct App {
     cat_mgr_rename_target: Option<String>,
     cat_mgr_rename_input: String,
     editing_category: Option<String>,
+    workspace_cat_editor_open: bool,
     cat_custom_hex_input: String,
+    favorites_section_collapsed: bool,
     import_drawer_open: bool,
     bulk_quick_add_open: bool,
     bulk_quick_add_content: text_editor::Content,
@@ -1175,7 +1179,9 @@ impl App {
             cat_mgr_rename_target: None,
             cat_mgr_rename_input: String::new(),
             editing_category: None,
+            workspace_cat_editor_open: false,
             cat_custom_hex_input: String::new(),
+            favorites_section_collapsed: false,
             import_drawer_open: false,
             bulk_quick_add_open: false,
             bulk_quick_add_content: text_editor::Content::new(),
@@ -1422,7 +1428,7 @@ impl App {
         entries.sort_by(|a, b| {
             b.1.starred
                 .cmp(&a.1.starred)
-                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+                .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
         });
         entries.into_iter().map(|(k, _)| k.clone()).collect()
     }
@@ -1632,7 +1638,9 @@ impl App {
         self.cat_mgr_rename_target = None;
         self.cat_mgr_rename_input.clear();
         self.editing_category = None;
+        self.workspace_cat_editor_open = false;
         self.cat_custom_hex_input.clear();
+        self.favorites_section_collapsed = false;
         self.import_drawer_open = false;
         self.bulk_quick_add_open = false;
         self.bulk_quick_add_content = text_editor::Content::new();
@@ -2034,6 +2042,13 @@ impl App {
                     self.import_drawer_open = false;
                     self.bulk_quick_add_open = false;
                     self.bulk_quick_add_content = text_editor::Content::new();
+                    return Task::none();
+                }
+                if self.workspace_cat_editor_open {
+                    self.workspace_cat_editor_open = false;
+                    self.cat_mgr_rename_target = None;
+                    self.cat_mgr_rename_input.clear();
+                    self.cat_custom_hex_input.clear();
                     return Task::none();
                 }
                 if self.editing_category.is_some() {
@@ -2653,6 +2668,7 @@ impl App {
             Message::SelectTab(tab) => {
                 let now = Instant::now();
                 self.active_tab = tab;
+                self.workspace_cat_editor_open = false;
                 self.pending_confirm = None;
                 self.anim.trigger_view_transition(now);
                 if let Some(slot) = vault_nav_slot(tab, &self.selected_section) {
@@ -2774,6 +2790,7 @@ impl App {
                 let tab_changed = self.active_tab != NavTab::Logins;
                 self.active_tab = NavTab::Logins;
                 self.selected_section = sec;
+                self.workspace_cat_editor_open = false;
                 self.pending_confirm = None;
                 if let Some(slot) = vault_nav_slot(self.active_tab, &self.selected_section) {
                     self.anim.slide_nav_to(slot, now);
@@ -3032,6 +3049,7 @@ impl App {
                     self.cat_custom_hex_input.clear();
                 } else {
                     self.sidebar_add_cat_open = false;
+                    self.workspace_cat_editor_open = false;
                     self.cat_mgr_rename_target = Some(cat.clone());
                     self.cat_mgr_rename_input = cat.clone();
                     self.cat_custom_hex_input = self
@@ -3043,6 +3061,35 @@ impl App {
                     self.editing_category = Some(cat);
                     self.anim.trigger_popover_enter(Instant::now());
                 }
+                Task::none()
+            }
+
+            Message::ToggleWorkspaceCategoryEditor(cat) => {
+                if self.workspace_cat_editor_open {
+                    self.workspace_cat_editor_open = false;
+                    self.cat_mgr_rename_target = None;
+                    self.cat_mgr_rename_input.clear();
+                    self.cat_custom_hex_input.clear();
+                } else {
+                    self.editing_category = None;
+                    self.sidebar_add_cat_open = false;
+                    self.import_drawer_open = false;
+                    self.cat_mgr_rename_target = Some(cat.clone());
+                    self.cat_mgr_rename_input = cat.clone();
+                    self.cat_custom_hex_input = self
+                        .vault_snapshot
+                        .as_ref()
+                        .and_then(|v| v.category_color(&cat))
+                        .unwrap_or("")
+                        .to_string();
+                    self.workspace_cat_editor_open = true;
+                    self.anim.trigger_popover_enter(Instant::now());
+                }
+                Task::none()
+            }
+
+            Message::ToggleFavoritesSectionCollapsed => {
+                self.favorites_section_collapsed = !self.favorites_section_collapsed;
                 Task::none()
             }
 
@@ -3413,7 +3460,12 @@ impl App {
                     {
                         self.editing_category = Some(trimmed.clone());
                         self.cat_mgr_rename_target = Some(trimmed.clone());
+                        self.cat_mgr_rename_input = trimmed.clone();
+                    }
+                    if self.workspace_cat_editor_open {
+                        self.cat_mgr_rename_target = Some(trimmed.clone());
                         self.cat_mgr_rename_input = trimmed;
+                        self.workspace_cat_editor_open = false;
                     }
                     return self.persist_payload(next_payload);
                 }
@@ -3450,6 +3502,7 @@ impl App {
                         self.cat_mgr_rename_target = None;
                         self.cat_mgr_rename_input.clear();
                     }
+                    self.workspace_cat_editor_open = false;
                     return self.persist_payload(next_payload);
                 }
                 Task::none()
@@ -5325,10 +5378,17 @@ impl App {
                             bulk_add_content: &self.bulk_quick_add_content,
                             popover_slide: self.anim.popover_slide_offset(now),
                         },
+                        views::logins::WorkspaceCategoryEditorView {
+                            open: self.workspace_cat_editor_open,
+                            rename_input: &self.cat_mgr_rename_input,
+                            custom_hex_input: &self.cat_custom_hex_input,
+                            popover_slide: self.anim.popover_slide_offset(now),
+                        },
                         views::logins::BulkSelectView {
                             active: self.bulk_select_mode,
                             selected: &self.bulk_selected,
                         },
+                        self.favorites_section_collapsed,
                         &self.backup_codes_input,
                         self.pending_codes_import.as_ref(),
                         self.pending_confirm.as_ref(),
@@ -6326,12 +6386,21 @@ impl App {
         let bold = active_ui_font_semibold();
 
         let top_header: Element<'_, Message> = if show_labels {
+            let collapse_btn = tooltip(
+                button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
+                    .on_press(Message::ToggleRail)
+                    .padding(Padding::from([5, 6]))
+                    .style(ghost_btn(tokens)),
+                container(t(self.lang, Key::CollapseSidebar).size(11.5))
+                    .padding(Padding::from([4, 9]))
+                    .style(tooltip_style(tokens)),
+                tip_pos,
+            )
+            .gap(6);
+
             if is_rtl {
                 row![
-                    button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
-                        .on_press(Message::ToggleRail)
-                        .padding(Padding::from([5, 6]))
-                        .style(ghost_btn(tokens)),
+                    collapse_btn,
                     space::horizontal(),
                     txt(tr(self.lang, Key::AppName)).size(sz(14.0)).font(bold),
                     brand_emblem(19.0, tokens.accent),
@@ -6344,24 +6413,44 @@ impl App {
                     brand_emblem(19.0, tokens.accent),
                     txt(tr(self.lang, Key::AppName)).size(sz(14.0)).font(bold),
                     space::horizontal(),
-                    button(icon(Icon::Sidebar, 15.0, tokens.text_muted))
-                        .on_press(Message::ToggleRail)
-                        .padding(Padding::from([5, 6]))
-                        .style(ghost_btn(tokens)),
+                    collapse_btn,
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into()
             }
         } else {
-            container(
-                button(brand_emblem(20.0, tokens.accent))
-                    .on_press(Message::ToggleRail)
-                    .padding(Padding::from([5, 7]))
-                    .style(ghost_btn(tokens)),
+            // Collapsed icon-rail ALWAYS shows a clear, visible Expand Sidebar button at the top
+            let expand_btn = tooltip(
+                button(
+                    container(icon(Icon::Sidebar, 16.0, tokens.accent))
+                        .width(Length::Fill)
+                        .center_x(Length::Fill),
+                )
+                .on_press(Message::ToggleRail)
+                .width(Length::Fill)
+                .padding(Padding::from([7, 6]))
+                .style(secondary_btn(tokens)),
+                container(t(self.lang, Key::ExpandSidebar).size(12))
+                    .padding(Padding::from([5, 10]))
+                    .style(tooltip_style(tokens)),
+                tip_pos,
             )
+            .gap(8);
+
+            column![
+                container(
+                    button(brand_emblem(20.0, tokens.accent))
+                        .on_press(Message::ToggleRail)
+                        .padding(Padding::from([4, 6]))
+                        .style(ghost_btn(tokens)),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill),
+                expand_btn,
+            ]
+            .spacing(6)
             .width(Length::Fill)
-            .center_x(Length::Fill)
             .into()
         };
 
@@ -6632,23 +6721,22 @@ impl App {
                     .map(|c| c.eq_ignore_ascii_case(&cat))
                     .unwrap_or(false);
 
-                let dot_or_star: Element<'_, Message> = if pinned {
-                    icon(Icon::StarFilled, 11.5, cat_c)
-                } else {
-                    container(Space::new())
-                        .width(Length::Fixed(8.0))
-                        .height(Length::Fixed(8.0))
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(cat_c)),
-                            border: Border {
-                                color: Color::TRANSPARENT,
-                                width: 0.0,
-                                radius: 999.0.into(),
+                let color_dot = container(Space::new())
+                    .width(Length::Fixed(8.0))
+                    .height(Length::Fixed(8.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(cat_c)),
+                        border: Border {
+                            color: if pinned {
+                                tokens.warning
+                            } else {
+                                Color::TRANSPARENT
                             },
-                            ..Default::default()
-                        })
-                        .into()
-                };
+                            width: if pinned { 1.5 } else { 0.0 },
+                            radius: 999.0.into(),
+                        },
+                        ..Default::default()
+                    });
 
                 if show_labels {
                     let active_bar = container(Space::new())
@@ -6661,29 +6749,32 @@ impl App {
                         }));
 
                     let cat_btn_inner = if is_rtl {
-                        row![
+                        let mut r = row![
                             txt(count.to_string())
                                 .size(sz(10.5))
                                 .color(if is_active { tokens.text } else { tokens.text_muted }),
                             space::horizontal(),
-                            txt(cat.clone()).size(sz(12.5)),
-                            dot_or_star,
-                            active_bar,
                         ]
-                        .spacing(7)
-                        .align_y(Alignment::Center)
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                        if pinned {
+                            r = r.push(icon(Icon::StarFilled, 11.0, tokens.warning));
+                        }
+                        r.push(txt(cat.clone()).size(sz(12.5)))
+                            .push(color_dot)
+                            .push(active_bar)
                     } else {
-                        row![
-                            active_bar,
-                            dot_or_star,
-                            txt(cat.clone()).size(sz(12.5)),
-                            space::horizontal(),
+                        let mut r = row![active_bar, color_dot, txt(cat.clone()).size(sz(12.5))]
+                            .spacing(6)
+                            .align_y(Alignment::Center);
+                        if pinned {
+                            r = r.push(icon(Icon::StarFilled, 11.0, tokens.warning));
+                        }
+                        r.push(space::horizontal()).push(
                             txt(count.to_string())
                                 .size(sz(10.5))
                                 .color(if is_active { tokens.text } else { tokens.text_muted }),
-                        ]
-                        .spacing(7)
-                        .align_y(Alignment::Center)
+                        )
                     };
 
                     let select_btn = button(cat_btn_inner)
@@ -6726,8 +6817,16 @@ impl App {
                         ));
                     }
                 } else {
+                    let rail_marker: Element<'_, Message> = if pinned {
+                        row![color_dot, icon(Icon::StarFilled, 9.5, tokens.warning)]
+                            .spacing(3)
+                            .align_y(Alignment::Center)
+                            .into()
+                    } else {
+                        color_dot.into()
+                    };
                     let dot_btn = button(
-                        container(dot_or_star)
+                        container(rail_marker)
                             .width(Length::Fill)
                             .center_x(Length::Fill),
                     )
@@ -6736,10 +6835,15 @@ impl App {
                     .padding(Padding::from([7, 4]))
                     .style(sidebar_category_btn(tokens, cat_c, is_active));
 
+                    let tip_label = if pinned {
+                        format!("★ {cat} ({count})")
+                    } else {
+                        format!("{cat} ({count})")
+                    };
                     cat_list = cat_list.push(
                         tooltip(
                             dot_btn,
-                            container(txt(format!("{cat} ({count})")).size(12))
+                            container(txt(tip_label).size(12))
                                 .padding(Padding::from([5, 10]))
                                 .style(tooltip_style(tokens)),
                             tip_pos,
@@ -7753,5 +7857,31 @@ mod tests {
         let auto2 = resolved_category_color("finance", None, fallback);
         assert_eq!(auto1, auto2);
         assert_ne!(auto1, fallback);
+    }
+
+    #[test]
+    fn cross_category_favorites_split_sorts_both_sections_naturally() {
+        let mut vault_map: HashMap<String, VaultEntry> = HashMap::new();
+        let make = |sec: &str, starred: bool| {
+            let mut e = VaultEntry::default();
+            e.section = sec.to_string();
+            e.starred = starred;
+            e
+        };
+        vault_map.insert("Zebra".into(), make("Work", true));
+        vault_map.insert("1Password".into(), make("Personal", true));
+        vault_map.insert("alpha".into(), make("Chess", true));
+        vault_map.insert("10Mail".into(), make("Work", false));
+        vault_map.insert("2Bank".into(), make("Finance", false));
+        vault_map.insert("Discord".into(), make("Social", false));
+        vault_map.insert("bitbucket".into(), make("Work", false));
+
+        let all_refs: Vec<(&String, &VaultEntry)> = vault_map.iter().collect();
+        let (favs, others) = views::logins::split_favorite_entries(all_refs);
+
+        let fav_names: Vec<&str> = favs.iter().map(|(k, _)| k.as_str()).collect();
+        let other_names: Vec<&str> = others.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(fav_names, vec!["1Password", "alpha", "Zebra"]);
+        assert_eq!(other_names, vec!["2Bank", "10Mail", "bitbucket", "Discord"]);
     }
 }
