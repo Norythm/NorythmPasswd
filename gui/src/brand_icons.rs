@@ -2,29 +2,36 @@ use iced::widget::{container, svg};
 use iced::{Background, Border, Color, Element, Length, Shadow};
 
 use crate::i18n::txt;
-use crate::theme::{
-    active_ui_font_semibold, color_lerp, parse_hex_color, relative_luma, sz, with_alpha,
-    ThemeTokens,
-};
+use crate::theme::{active_ui_font_semibold, sz, with_alpha, ThemeTokens};
 
-/// An offline, zero-network bundled brand icon with its official accent hex color,
-/// matching aliases, and real official SVG bytes embedded via `include_bytes!`.
+/// An offline, zero-network bundled brand icon with its authentic native full-color official SVG
+/// embedded via `include_bytes!`, plus an optional `-light.svg` variant for dark themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BrandIcon {
     pub id: &'static str,
     pub label: &'static str,
     pub color_hex: &'static str,
-    /// Normalized alphanumeric substrings (len >= 3) that match anywhere in the normalized name.
+    /// Normalized alphanumeric substrings (len >= 4) that match anywhere in the normalized name.
     /// Longest alias match wins so e.g. `amazonaws` always beats `amazon`.
     pub aliases: &'static [&'static str],
     /// Short or ambiguous tokens that only match as whole words (split on non-alphanumeric).
     pub exact_tokens: &'static [&'static str],
+    /// Native full-color SVG bytes (used on light themes and for all colorful brands).
     pub svg_bytes: &'static [u8],
+    /// Optional light-ink SVG variant (`<id>-light.svg`) used on dark themes so dark/monochrome
+    /// marks (GitHub, Apple, X, AWS, Amazon, TikTok, Notion, OpenAI, etc.) stay razor-sharp.
+    pub dark_theme_svg_bytes: Option<&'static [u8]>,
 }
 
 impl BrandIcon {
-    pub fn brand_color(&self, fallback: Color) -> Color {
-        parse_hex_color(self.color_hex).unwrap_or(fallback)
+    /// Pick the theme-appropriate native full-color SVG without overriding its internal colors.
+    pub fn svg_for_theme(&self, tokens: ThemeTokens) -> &'static [u8] {
+        if !tokens.is_light {
+            if let Some(light_variant) = self.dark_theme_svg_bytes {
+                return light_variant;
+            }
+        }
+        self.svg_bytes
     }
 }
 
@@ -37,23 +44,39 @@ macro_rules! brand {
             aliases: $aliases,
             exact_tokens: $exact,
             svg_bytes: include_bytes!(concat!("../assets/brands/", $id, ".svg")),
+            dark_theme_svg_bytes: None,
+        }
+    };
+    ($id:literal, $label:literal, $hex:literal, $aliases:expr, $exact:expr, light) => {
+        BrandIcon {
+            id: $id,
+            label: $label,
+            color_hex: $hex,
+            aliases: $aliases,
+            exact_tokens: $exact,
+            svg_bytes: include_bytes!(concat!("../assets/brands/", $id, ".svg")),
+            dark_theme_svg_bytes: Some(include_bytes!(concat!(
+                "../assets/brands/",
+                $id,
+                "-light.svg"
+            ))),
         }
     };
 }
 
-/// 116 official offline brand icons sourced from Simple Icons (and official monochrome icon sets)
-/// embedded via `include_bytes!` for zero-network rendering in Dark & Light themes.
+/// 117 official full-color offline brand logos sourced from `dashboard-icons` and official brand
+/// SVG sets, embedded via `include_bytes!` for zero-network native-color rendering in Dark & Light themes.
 pub const BRAND_ICONS: &[BrandIcon] = &[
     // ============================ Tech, Cloud & Dev (40) ============================
-    brand!("github", "GitHub", "#6E7681", &["github", "ghcr"], &["gh"]),
+    brand!("github", "GitHub", "#6E7681", &["github", "ghcr"], &["gh"], light),
     brand!("gitlab", "GitLab", "#FC6D26", &["gitlab"], &["gl"]),
     brand!("bitbucket", "Bitbucket", "#0052CC", &["bitbucket"], &[]),
     brand!(
         "google",
         "Google",
         "#4285F4",
-        &["google", "googledrive", "gcp", "googlecloud"],
-        &[]
+        &["google", "googledrive", "googlecloud"],
+        &["gcp"]
     ),
     brand!("gmail", "Gmail", "#EA4335", &["gmail", "googlemail"], &[]),
     brand!(
@@ -67,7 +90,7 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
         "outlook",
         "Outlook",
         "#0078D4",
-        &["outlook", "hotmail", "livecom", "msmail"],
+        &["outlook", "hotmail", "msmail"],
         &[]
     ),
     brand!(
@@ -75,7 +98,8 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
         "Apple",
         "#A1A1AA",
         &["apple", "appleid", "macbook", "appstore"],
-        &[]
+        &[],
+        light
     ),
     brand!("icloud", "iCloud", "#3693F3", &["icloud"], &[]),
     brand!(
@@ -83,12 +107,13 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
         "AWS",
         "#FF9900",
         &["amazonaws", "awscloud", "awsconsole", "amazonwebservices"],
-        &["aws"]
+        &["aws"],
+        light
     ),
     brand!("cloudflare", "Cloudflare", "#F38020", &["cloudflare"], &["cf"]),
     brand!("docker", "Docker", "#2496ED", &["docker", "dockerhub"], &[]),
     brand!("digitalocean", "DigitalOcean", "#0080FF", &["digitalocean"], &["do"]),
-    brand!("vercel", "Vercel", "#8B949E", &["vercel", "zeit"], &[]),
+    brand!("vercel", "Vercel", "#8B949E", &["vercel", "zeit"], &[], light),
     brand!("netlify", "Netlify", "#00C7B7", &["netlify"], &[]),
     brand!("heroku", "Heroku", "#79589F", &["heroku"], &[]),
     brand!("supabase", "Supabase", "#3ECF8E", &["supabase"], &[]),
@@ -99,7 +124,7 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("namecheap", "Namecheap", "#DE3723", &["namecheap"], &[]),
     brand!("godaddy", "GoDaddy", "#1BDBDB", &["godaddy"], &[]),
     brand!("npm", "npm", "#CB3837", &["npmjs"], &["npm"]),
-    brand!("openai", "OpenAI", "#10A37F", &["openai", "chatgpt"], &["gpt"]),
+    brand!("openai", "OpenAI", "#10A37F", &["openai", "chatgpt"], &["gpt"], light),
     brand!("deepseek", "DeepSeek", "#4D6BFE", &["deepseek"], &[]),
     brand!("anthropic", "Anthropic", "#D97757", &["anthropic", "claude"], &[]),
     brand!("gemini", "Gemini", "#8E75B2", &["googlegemini", "gemini"], &[]),
@@ -119,15 +144,15 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
         &[]
     ),
     brand!("yahoo", "Yahoo", "#6001D2", &["yahoo", "ymail"], &[]),
-    brand!("tailscale", "Tailscale", "#94A3B8", &["tailscale"], &[]),
+    brand!("tailscale", "Tailscale", "#94A3B8", &["tailscale"], &[], light),
     brand!("nordvpn", "NordVPN", "#4687FF", &["nordvpn", "nordpass"], &[]),
 
     // ============================ Social & Chat (19) ============================
     brand!("discord", "Discord", "#5865F2", &["discord", "discordapp"], &[]),
     brand!("instagram", "Instagram", "#E4405F", &["instagram", "insta"], &["ig"]),
     brand!("facebook", "Facebook", "#1877F2", &["facebook", "messenger"], &["fb"]),
-    brand!("x", "X / Twitter", "#8B949E", &["twitter", "xcom"], &["x"]),
-    brand!("tiktok", "TikTok", "#EE1D52", &["tiktok"], &["tt"]),
+    brand!("x", "X / Twitter", "#8B949E", &["twitter", "xcom"], &["x"], light),
+    brand!("tiktok", "TikTok", "#EE1D52", &["tiktok"], &["tt"], light),
     brand!("reddit", "Reddit", "#FF4500", &["reddit"], &[]),
     brand!("telegram", "Telegram", "#26A5E4", &["telegram"], &["tg"]),
     brand!("whatsapp", "WhatsApp", "#25D366", &["whatsapp"], &["wa"]),
@@ -136,22 +161,23 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("twitch", "Twitch", "#9146FF", &["twitch"], &[]),
     brand!("youtube", "YouTube", "#FF0000", &["youtube", "youtu"], &["yt"]),
     brand!("pinterest", "Pinterest", "#E60023", &["pinterest"], &[]),
-    brand!("threads", "Threads", "#9CA3AF", &["threads"], &[]),
+    brand!("threads", "Threads", "#9CA3AF", &["threads"], &[], light),
     brand!("signal", "Signal", "#3A76F0", &["signalapp"], &["signal"]),
     brand!("bluesky", "Bluesky", "#0285FF", &["bluesky", "bsky"], &[]),
     brand!("mastodon", "Mastodon", "#6364FF", &["mastodon"], &[]),
-    brand!("medium", "Medium", "#94A3B8", &["medium"], &[]),
-    brand!("patreon", "Patreon", "#FF424D", &["patreon"], &[]),
+    brand!("medium", "Medium", "#94A3B8", &["medium"], &[], light),
+    brand!("patreon", "Patreon", "#FF424D", &["patreon"], &[], light),
 
-    // ============================ Gaming (13) ============================
+    // ============================ Gaming (14) ============================
     brand!("steam", "Steam", "#1B8AE6", &["steam", "steampowered", "valve"], &[]),
-    brand!("roblox", "Roblox", "#E2231A", &["roblox"], &[]),
+    brand!("roblox", "Roblox", "#E2231A", &["roblox"], &[], light),
     brand!(
         "epicgames",
         "Epic Games",
         "#94A3B8",
         &["epicgames", "fortnite", "unrealengine"],
-        &["epic"]
+        &["epic"],
+        light
     ),
     brand!(
         "playstation",
@@ -166,9 +192,10 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
         "riotgames",
         "Riot Games",
         "#EB0029",
-        &["riotgames", "valorant", "leagueoflegends"],
-        &["riot", "lol"]
+        &["riotgames", "leagueoflegends", "valorant"],
+        &["riot"]
     ),
+    brand!("valorant", "Valorant", "#FF4655", &["valorant"], &[]),
     brand!("ea", "EA", "#FF4747", &["electronicarts", "easports", "origin"], &["ea"]),
     brand!("ubisoft", "Ubisoft", "#0070FF", &["ubisoft", "uplay"], &[]),
     brand!("minecraft", "Minecraft", "#52A535", &["minecraft", "mojang"], &[]),
@@ -183,7 +210,7 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("gog", "GOG.com", "#86328A", &["gogcom", "goggalaxy"], &["gog"]),
 
     // ============================ Finance, Crypto & Commerce (22) ============================
-    brand!("amazon", "Amazon", "#FF9900", &["amazon", "primevideo"], &[]),
+    brand!("amazon", "Amazon", "#FF9900", &["amazon", "primevideo"], &[], light),
     brand!("paypal", "PayPal", "#0070BA", &["paypal"], &[]),
     brand!("stripe", "Stripe", "#635BFF", &["stripe"], &[]),
     brand!("visa", "Visa", "#2563EB", &["visacard"], &["visa"]),
@@ -198,12 +225,12 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("bitcoin", "Bitcoin", "#F7931A", &["bitcoin"], &["btc"]),
     brand!("ethereum", "Ethereum", "#627EEA", &["ethereum"], &["eth"]),
     brand!("solana", "Solana", "#9945FF", &["solana"], &["sol"]),
-    brand!("okx", "OKX", "#94A3B8", &["okex"], &["okx"]),
+    brand!("okx", "OKX", "#94A3B8", &["okex"], &["okx"], light),
     brand!("kraken", "Kraken", "#5741D9", &["kraken"], &[]),
     brand!("cashapp", "Cash App", "#00D632", &["cashapp"], &[]),
     brand!("shopify", "Shopify", "#7AB55C", &["shopify"], &[]),
     brand!("ebay", "eBay", "#E53238", &["ebay"], &[]),
-    brand!("uber", "Uber", "#94A3B8", &["ubereats"], &["uber"]),
+    brand!("uber", "Uber", "#94A3B8", &["ubereats"], &["uber"], light),
     brand!("airbnb", "Airbnb", "#FF5A5F", &["airbnb"], &[]),
 
     // ============================ Media, Learning & Productivity (22) ============================
@@ -212,8 +239,8 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("disneyplus", "Disney+", "#2563EB", &["disneyplus", "disney"], &[]),
     brand!("soundcloud", "SoundCloud", "#FF5500", &["soundcloud"], &[]),
     brand!("crunchyroll", "Crunchyroll", "#F47521", &["crunchyroll"], &[]),
-    brand!("plex", "Plex", "#E5A00D", &["plextv"], &["plex"]),
-    brand!("notion", "Notion", "#9CA3AF", &["notion"], &[]),
+    brand!("plex", "Plex", "#E5A00D", &["plextv"], &["plex"], light),
+    brand!("notion", "Notion", "#9CA3AF", &["notion"], &[], light),
     brand!("figma", "Figma", "#A259FF", &["figma"], &[]),
     brand!("slack", "Slack", "#E01E5A", &["slack"], &[]),
     brand!("zoom", "Zoom", "#0B5CFF", &["zoomus", "zoomvideo"], &["zoom"]),
@@ -224,10 +251,10 @@ pub const BRAND_ICONS: &[BrandIcon] = &[
     brand!("trello", "Trello", "#0079BF", &["trello"], &[]),
     brand!("jira", "Jira", "#0052CC", &["jira", "atlassian"], &[]),
     brand!("obsidian", "Obsidian", "#7C3AED", &["obsidian"], &[]),
-    brand!("linear", "Linear", "#5E6AD2", &["linearapp"], &["linear"]),
+    brand!("linear", "Linear", "#5E6AD2", &["linearapp"], &["linear"], light),
     brand!("asana", "Asana", "#F06A6A", &["asana"], &[]),
     brand!("duolingo", "Duolingo", "#58CC02", &["duolingo"], &[]),
-    brand!("udemy", "Udemy", "#A435F0", &["udemy"], &[]),
+    brand!("udemy", "Udemy", "#A435F0", &["udemy"], &[], light),
     brand!("coursera", "Coursera", "#0056D2", &["coursera"], &[]),
 ];
 
@@ -261,12 +288,42 @@ pub fn search_brand_icons(query: &str) -> Vec<&'static BrandIcon> {
         .collect()
 }
 
+/// Common domain TLDs stripped before brand matching so domain suffixes never trigger
+/// false-positive matches (e.g. `Guns.lol` -> `guns`, never matching Riot Games).
+const IGNORED_DOMAIN_TLDS: &[&str] = &[
+    "com", "net", "org", "io", "gg", "lol", "dev", "app", "co", "ai",
+];
+
+fn strip_domain_tlds(lower: &str) -> String {
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(lower.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'.' && i > 0 && bytes[i - 1].is_ascii_alphanumeric() {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                end += 1;
+            }
+            let ext = &lower[start..end];
+            if IGNORED_DOMAIN_TLDS.contains(&ext) {
+                i = end;
+                continue;
+            }
+        }
+        let ch = lower[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Smart, 100% offline brand icon matcher.
 /// 1. If `custom_icon` is set and matches a bundled brand ID, returns it immediately.
-/// 2. Otherwise normalizes `service` (lowercasing, stripping punctuation/spaces/parens) and
-///    picks the most specific alias/token match so e.g. `amazonAWS` resolves to AWS while
-///    `amazon` resolves to Amazon, and short tokens like `x`/`ea` never falsely match inside words.
-/// 3. Returns `None` when no brand matches so callers fall back to a plain letter monogram.
+/// 2. Strips common domain TLDs (`.com`, `.net`, `.org`, `.io`, `.gg`, `.lol`, `.dev`, `.app`, `.co`, `.ai`),
+///    normalizes `service`, and picks the most specific alias/token match so e.g. `amazonAWS`
+///    resolves to AWS while `amazon` resolves to Amazon, and `Guns.lol` never falsely matches.
+/// 3. Returns `None` when no brand matches so callers fall back to a clean neutral monogram.
 pub fn resolve_brand_icon(
     service: &str,
     custom_icon: Option<&str>,
@@ -282,7 +339,7 @@ pub fn resolve_brand_icon(
         return None;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = strip_domain_tlds(&trimmed.to_ascii_lowercase());
     let compact: String = lower
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -305,14 +362,16 @@ pub fn resolve_brand_icon(
             score = score.max(1000 + brand.id.len());
         }
 
-        // Substring match against canonical aliases (longer alias = strictly higher specificity)
+        // Substring match against canonical aliases (len >= 4 required for substring matching;
+        // shorter tokens require whole-word match so unrelated words never trigger false matches)
         for &alias in brand.aliases {
             if compact == alias {
                 score = score.max(900 + alias.len());
-            } else if compact.contains(alias) {
-                // Slight bonus when the alias aligns with a whole word token
+            } else if alias.len() >= 4 && compact.contains(alias) {
                 let token_bonus = if tokens.contains(&alias) { 50 } else { 0 };
                 score = score.max(100 + token_bonus + alias.len() * 10);
+            } else if tokens.contains(&alias) {
+                score = score.max(120 + alias.len() * 10);
             }
         }
 
@@ -333,52 +392,18 @@ pub fn resolve_brand_icon(
     best.map(|(_, b)| b)
 }
 
-/// Render a crisp SVG glyph for a bundled brand icon tinted to `color`.
+/// Render a bundled brand logo in its authentic native full colors (zero tint override).
+/// Automatically selects the `-light.svg` variant on dark themes for dark/monochrome logos.
 pub fn brand_svg<'a, Message: 'a>(
     brand: &'static BrandIcon,
     size: f32,
-    color: Color,
+    tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    svg(svg::Handle::from_memory(brand.svg_bytes))
+    svg(svg::Handle::from_memory(brand.svg_for_theme(tokens)))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
-        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .style(|_theme, _status| svg::Style { color: None })
         .into()
-}
-
-/// Resolve the crisp display color for a bare brand SVG logo:
-/// - Monochrome / neutral logos (GitHub, Apple, X, Notion, Vercel, etc.) adapt to theme text ink
-///   so dark logos stay bright on dark themes and light logos stay sharp on light themes.
-/// - Vivid official brand colors render untouched, only lifting very dark hues on dark themes
-///   or gently darkening near-white / bright-yellow hues on light themes.
-pub fn brand_icon_color(raw: Color, tokens: ThemeTokens) -> Color {
-    let luma = relative_luma(raw);
-    let max_c = raw.r.max(raw.g).max(raw.b);
-    let min_c = raw.r.min(raw.g).min(raw.b);
-    let chroma = max_c - min_c;
-
-    if chroma < 0.16 {
-        return color_lerp(raw, tokens.text, 0.78);
-    }
-
-    if tokens.is_light {
-        if luma > 0.72 {
-            let factor = (0.64 / luma).clamp(0.55, 0.90);
-            Color {
-                r: (raw.r * factor).clamp(0.0, 1.0),
-                g: (raw.g * factor).clamp(0.0, 1.0),
-                b: (raw.b * factor).clamp(0.0, 1.0),
-                a: raw.a,
-            }
-        } else {
-            raw
-        }
-    } else if luma < 0.24 {
-        let lift = ((0.30 - luma) / (1.0 - luma).max(0.1)).clamp(0.15, 0.45);
-        color_lerp(raw, Color::WHITE, lift)
-    } else {
-        raw
-    }
 }
 
 /// Transparent, borderless container so bare brand SVG logos render with zero box or halo.
@@ -413,22 +438,20 @@ fn neutral_monogram_container_style(
 }
 
 /// Unified account avatar widget:
-/// - Renders the matched/overridden official offline vector brand logo directly with zero box,
-///   background fill, or border.
+/// - Renders the matched/overridden official offline full-color vector brand logo directly with
+///   zero box, background fill, border, or single-color tint override.
 /// - Falls back to a clean, minimal neutral monogram when no brand matches.
 pub fn service_avatar<'a, Message: 'a>(
     service: &str,
     custom_icon: Option<&str>,
     size: f32,
-    fallback_ink: Color,
+    _fallback_ink: Color,
     hero: bool,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     if let Some(brand) = resolve_brand_icon(service, custom_icon) {
-        let raw_color = brand.brand_color(fallback_ink);
-        let ink = brand_icon_color(raw_color, tokens);
         let glyph_size = (size * 0.78).clamp(12.0, size);
-        return container(brand_svg(brand, glyph_size, ink))
+        return container(brand_svg(brand, glyph_size, tokens))
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .center_x(Length::Fixed(size))
@@ -468,6 +491,7 @@ pub fn service_avatar<'a, Message: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::parse_hex_color;
 
     #[test]
     fn brand_registry_has_at_least_80_unique_valid_svgs() {
@@ -487,10 +511,18 @@ mod tests {
             );
             let s = std::str::from_utf8(b.svg_bytes).expect("utf8 svg");
             assert!(
-                s.starts_with("<svg ") && s.ends_with("</svg>"),
+                s.starts_with("<svg") && s.ends_with("</svg>"),
                 "malformed svg wrapper for {}",
                 b.id
             );
+            if let Some(dark_bytes) = b.dark_theme_svg_bytes {
+                let ds = std::str::from_utf8(dark_bytes).expect("utf8 dark svg");
+                assert!(
+                    ds.starts_with("<svg") && ds.ends_with("</svg>"),
+                    "malformed dark-theme svg wrapper for {}",
+                    b.id
+                );
+            }
         }
     }
 
@@ -504,6 +536,7 @@ mod tests {
         assert_eq!(resolve_brand_icon("chess.com(S)", None).map(|b| b.id), Some("chess"));
         assert_eq!(resolve_brand_icon("chess no.rythm", None).map(|b| b.id), Some("chess"));
         assert_eq!(resolve_brand_icon("Discord (Legacy)", None).map(|b| b.id), Some("discord"));
+        assert_eq!(resolve_brand_icon("discord.gg", None).map(|b| b.id), Some("discord"));
         assert_eq!(resolve_brand_icon("ByBit", None).map(|b| b.id), Some("bybit"));
         assert_eq!(resolve_brand_icon("Vodafone", None).map(|b| b.id), Some("vodafone"));
         assert_eq!(resolve_brand_icon("Ana Vodafone", None).map(|b| b.id), Some("vodafone"));
@@ -512,11 +545,37 @@ mod tests {
         assert_eq!(resolve_brand_icon("Gmail Personal", None).map(|b| b.id), Some("gmail"));
         assert_eq!(resolve_brand_icon("Google Workspace", None).map(|b| b.id), Some("google"));
         assert_eq!(resolve_brand_icon("X (Twitter)", None).map(|b| b.id), Some("x"));
+        assert_eq!(resolve_brand_icon("x.com", None).map(|b| b.id), Some("x"));
         assert_eq!(resolve_brand_icon("EA Sports", None).map(|b| b.id), Some("ea"));
+        assert_eq!(resolve_brand_icon("claude.ai", None).map(|b| b.id), Some("anthropic"));
     }
 
     #[test]
     fn resolve_brand_icon_avoids_false_positives_and_respects_custom_override() {
+        // Domain TLDs (.lol, .gg, .io, .dev, .app, .co, .ai, .com, .net, .org) must never
+        // trigger false brand matches (e.g. Guns.lol must NEVER match Riot Games)
+        assert_eq!(resolve_brand_icon("Guns.lol", None), None);
+        assert_eq!(resolve_brand_icon("guns.gg", None), None);
+        assert_eq!(resolve_brand_icon("myapp.io", None), None);
+        assert_eq!(resolve_brand_icon("cool.ai", None), None);
+        assert_eq!(resolve_brand_icon("portal.dev", None), None);
+        assert_eq!(resolve_brand_icon("notes.app", None), None);
+        assert_eq!(resolve_brand_icon("brand.co", None), None);
+
+        // Riot Games, League of Legends, and Valorant still match cleanly
+        assert_eq!(
+            resolve_brand_icon("League of Legends", None).map(|b| b.id),
+            Some("riotgames")
+        );
+        assert_eq!(
+            resolve_brand_icon("Riot Games", None).map(|b| b.id),
+            Some("riotgames")
+        );
+        assert_eq!(
+            resolve_brand_icon("Valorant", None).map(|b| b.id),
+            Some("valorant")
+        );
+
         // Short tokens ("x", "ea", "mega", "wise") must not match inside unrelated words
         assert_eq!(resolve_brand_icon("FullMeta", None), None);
         assert_eq!(resolve_brand_icon("No.rythm", None), None);
@@ -544,33 +603,32 @@ mod tests {
     #[test]
     fn search_brand_icons_filters_by_label_and_alias() {
         let res = search_brand_icons("valorant");
+        assert!(res.iter().any(|b| b.id == "valorant"));
         assert!(res.iter().any(|b| b.id == "riotgames"));
         let res_empty = search_brand_icons("");
         assert_eq!(res_empty.len(), BRAND_ICONS.len());
     }
 
     #[test]
-    fn brand_icon_color_preserves_official_hues_and_adapts_monochrome() {
+    fn svg_for_theme_uses_light_variant_on_dark_themes_and_native_color_on_light() {
         let dark = crate::theme::AppTheme::Obsidian.solid_tokens();
         let light = crate::theme::AppTheme::AlabasterLight.solid_tokens();
 
-        // Vivid official brand hues stay untouched on dark and light themes
-        let youtube = parse_hex_color("#FF0000").unwrap();
-        assert_eq!(brand_icon_color(youtube, dark), youtube);
-        assert_eq!(brand_icon_color(youtube, light), youtube);
+        // Monochrome/dark-ink logos switch to their `-light.svg` variant on dark themes
+        for id in ["github", "apple", "x", "aws", "amazon", "tiktok", "openai"] {
+            let b = find_brand_by_id(id).expect("brand exists");
+            assert!(
+                b.dark_theme_svg_bytes.is_some(),
+                "{id} should bundle a -light.svg variant for dark themes"
+            );
+            assert_ne!(b.svg_for_theme(dark), b.svg_for_theme(light));
+        }
 
-        let discord = parse_hex_color("#5865F2").unwrap();
-        assert_eq!(brand_icon_color(discord, dark), discord);
-        assert_eq!(brand_icon_color(discord, light), discord);
-
-        // Monochrome logos (GitHub, Apple, X) brighten on dark themes and darken on light themes
-        let github = parse_hex_color("#6E7681").unwrap();
-        assert!(relative_luma(brand_icon_color(github, dark)) > 0.70);
-        assert!(relative_luma(brand_icon_color(github, light)) < 0.25);
-
-        // Bright yellow (Snapchat) stays pure on dark, darkens for contrast on light
-        let snapchat = parse_hex_color("#FFFC00").unwrap();
-        assert_eq!(brand_icon_color(snapchat, dark), snapchat);
-        assert!(relative_luma(brand_icon_color(snapchat, light)) < 0.70);
+        // Native full-color logos render identically in full color on both themes
+        for id in ["instagram", "google", "gmail", "gemini", "discord", "valorant"] {
+            let b = find_brand_by_id(id).expect("brand exists");
+            assert_eq!(b.svg_for_theme(dark), b.svg_bytes);
+            assert_eq!(b.svg_for_theme(light), b.svg_bytes);
+        }
     }
 }
