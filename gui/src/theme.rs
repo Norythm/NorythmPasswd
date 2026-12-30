@@ -151,7 +151,13 @@ pub mod radius {
 #[serde(rename_all = "snake_case")]
 pub enum AppTheme {
     #[default]
-    #[serde(alias = "dark", alias = "obsidian_dark", alias = "obsidian_luxury")]
+    #[serde(
+        alias = "dark",
+        alias = "obsidian_dark",
+        alias = "obsidian_luxury",
+        alias = "noir_studio",
+        alias = "noir"
+    )]
     Obsidian,
     #[serde(alias = "glassy")]
     FrostedGlass,
@@ -190,7 +196,7 @@ impl AppTheme {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Obsidian => "Obsidian Luxury",
+            Self::Obsidian => "Noir Studio",
             Self::FrostedGlass => "Frosted Glass",
             Self::PitchOled => "Pitch OLED",
             Self::TokyoNight => "Tokyo Night",
@@ -216,31 +222,31 @@ impl AppTheme {
     /// Solid base palette + structural personality tokens for each of the 12 crafted themes.
     pub fn solid_tokens(self) -> ThemeTokens {
         match self {
-            // 1. Obsidian Luxury — deep charcoal + warm champagne gold + crisp refined borders
+            // 1. Noir Studio (Flagship Default) — matte #09090B obsidian canvas + pure #FFFFFF CTAs + hairline borders
             Self::Obsidian => ThemeTokens {
                 is_glassy: false,
                 is_light: false,
-                rail: rgb(11, 11, 14),
-                list_bg: rgb(16, 16, 20),
-                bg: rgb(15, 15, 19),
-                surface: rgb(25, 25, 31),
-                surface_elevated: rgb(34, 34, 42),
-                surface_hover: rgb(44, 43, 53),
-                hairline: rgba(245, 224, 178, 0.11),
-                border: rgba(245, 224, 178, 0.24),
-                text: rgb(248, 246, 241),
-                text_muted: rgb(172, 168, 158),
-                accent: rgb(234, 179, 8),
-                accent_text: rgb(18, 13, 3),
-                pro_accent: rgb(245, 158, 11),
+                rail: rgb(9, 9, 11),
+                list_bg: rgb(9, 9, 11),
+                bg: rgb(9, 9, 11),
+                surface: rgb(17, 17, 19),
+                surface_elevated: rgb(20, 20, 23),
+                surface_hover: rgb(24, 24, 27),
+                hairline: rgb(36, 36, 40),
+                border: rgb(58, 58, 66),
+                text: rgb(250, 250, 250),
+                text_muted: rgb(142, 142, 147),
+                accent: rgb(255, 255, 255),
+                accent_text: rgb(9, 9, 11),
+                pro_accent: rgb(228, 228, 231),
                 success: rgb(52, 211, 153),
                 warning: rgb(245, 158, 11),
                 danger: rgb(248, 113, 113),
                 card_radius: 12.0,
-                input_radius: 9.0,
+                input_radius: 12.0,
                 border_width: 1.0,
-                card_elevation_contrast: 0.22,
-                accent_glow: 0.14,
+                card_elevation_contrast: 0.16,
+                accent_glow: 0.0,
             },
             // 2. Cyberpunk Neon — deep indigo-void #090616 + electric magenta/cyan + sharp 6px corners
             Self::CyberpunkNeon => ThemeTokens {
@@ -1232,7 +1238,7 @@ pub fn docked_inspector_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> contain
     }
 }
 
-/// Wide pill-shaped command bar search container with luminous focus/hover framing.
+/// Architectural command bar search container with crisp 1px border and clean rounded geometry.
 pub fn pill_search_container_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_glassy {
@@ -1246,8 +1252,8 @@ pub fn pill_search_container_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> co
             } else {
                 tokens.hairline
             },
-            width: 1.0,
-            radius: radius::PILL.into(),
+            width: tokens.border_width,
+            radius: tokens.input_radius.into(),
         },
         text_color: Some(tokens.text),
         ..Default::default()
@@ -1272,7 +1278,7 @@ pub fn borderless_input_style(
     }
 }
 
-/// Crisp segmented bar backing (for Grid/List toggle and Settings 4-tab bar).
+/// Crisp segmented bar backing (for Unlock/New tabs, Grid/List toggle, and Settings 4-tab bar).
 pub fn segmented_bar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(if tokens.is_glassy {
@@ -1286,8 +1292,8 @@ pub fn segmented_bar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container:
             } else {
                 tokens.hairline
             },
-            width: 1.0,
-            radius: radius::MD.into(),
+            width: tokens.border_width,
+            radius: tokens.input_radius.into(),
         },
         text_color: Some(tokens.text),
         ..Default::default()
@@ -1296,6 +1302,7 @@ pub fn segmented_bar_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container:
 
 /// Individual tab button inside a segmented bar.
 pub fn segmented_tab_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
+    let inner_r = (tokens.input_radius - 3.0).max(2.0);
     Box::new(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, border, txt_c) = if active {
@@ -1319,7 +1326,7 @@ pub fn segmented_tab_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
             border: Border {
                 color: border,
                 width: 0.0,
-                radius: radius::SM.into(),
+                radius: inner_r.into(),
             },
             ..Default::default()
         }
@@ -1339,25 +1346,28 @@ pub fn account_card_btn(
         let elev = tokens.card_elevation_contrast;
         let (bg, border_color, border_w, shadow) = if selected {
             (
-                with_alpha(
-                    color_lerp(
-                        tokens.surface_elevated,
-                        tokens.accent,
-                        if tokens.is_light { 0.04 } else { 0.06 },
-                    ),
-                    tokens.surface_elevated.a.max(0.90),
-                ),
-                with_alpha(
-                    tokens.accent,
-                    if tokens.accent_glow > 0.25 {
-                        0.85
-                    } else if tokens.is_light {
-                        0.64
-                    } else {
-                        0.58
-                    },
-                ),
-                (base_bw + 0.35).min(2.0),
+                if tokens.accent_glow <= 0.01 && !tokens.is_glassy {
+                    tokens.surface_hover
+                } else {
+                    with_alpha(
+                        color_lerp(
+                            tokens.surface_elevated,
+                            tokens.accent,
+                            if tokens.is_light { 0.04 } else { 0.06 },
+                        ),
+                        tokens.surface_elevated.a.max(0.90),
+                    )
+                },
+                if tokens.accent_glow <= 0.01 {
+                    tokens.accent
+                } else if tokens.accent_glow > 0.25 {
+                    with_alpha(tokens.accent, 0.88)
+                } else if tokens.is_light {
+                    with_alpha(tokens.accent, 0.72)
+                } else {
+                    with_alpha(tokens.accent, 0.68)
+                },
+                (base_bw + 0.5).min(2.0),
                 if tokens.accent_glow > 0.01 {
                     Shadow {
                         color: with_alpha(tokens.accent, tokens.accent_glow),
@@ -1648,21 +1658,37 @@ pub fn kbd_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Sty
     }
 }
 
-/// Subtle icon squircle for centered empty states & brand emblem.
+/// Architectural 48px rounded-square icon tile for empty states & brand emblem.
 pub fn empty_state_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    let tile_border = color_lerp(tokens.hairline, tokens.border, 0.30);
     move |_| container::Style {
-        background: Some(Background::Color(with_alpha(tokens.accent, 0.12))),
+        background: Some(Background::Color(tokens.surface_hover)),
         border: Border {
-            color: with_alpha(tokens.accent, 0.28),
+            color: tile_border,
             width: 1.0,
-            radius: radius::XL.into(),
+            radius: radius::LG.into(),
         },
-        shadow: Shadow {
-            color: with_alpha(tokens.accent, 0.18),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 16.0,
+        shadow: Shadow::default(),
+        text_color: Some(tokens.text),
+        ..Default::default()
+    }
+}
+
+/// Recessed bordered panel framing centered empty states cleanly on the canvas.
+pub fn empty_state_panel_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(frosted_background(tokens.surface, tokens.is_glassy)),
+        border: Border {
+            color: if tokens.is_glassy {
+                tokens.border
+            } else {
+                tokens.hairline
+            },
+            width: tokens.border_width,
+            radius: tokens.card_radius.into(),
         },
-        text_color: Some(tokens.accent),
+        shadow: Shadow::default(),
+        text_color: Some(tokens.text),
         ..Default::default()
     }
 }
@@ -2011,12 +2037,18 @@ pub fn primary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
 }
 
 pub fn secondary_btn(tokens: ThemeTokens) -> ButtonStyleFn {
+    let active_border = color_lerp(tokens.hairline, tokens.border, 0.65);
+    let hover_border = if tokens.accent_glow <= 0.01 {
+        tokens.accent
+    } else {
+        tokens.border
+    };
     Box::new(move |_, status| {
         let (bg, border_color) = match status {
-            button::Status::Hovered => (tokens.surface_hover, tokens.border),
-            button::Status::Pressed => (tokens.surface_hover, tokens.accent),
+            button::Status::Hovered => (tokens.surface_hover, hover_border),
+            button::Status::Pressed => (tokens.surface_elevated, tokens.accent),
             button::Status::Disabled => (with_alpha(tokens.surface, 0.5), tokens.hairline),
-            button::Status::Active => (tokens.surface, tokens.hairline),
+            button::Status::Active => (tokens.surface, active_border),
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -2221,8 +2253,8 @@ pub fn pick_list_style(
             background: Background::Color(bg),
             border: Border {
                 color: border_color,
-                width: 1.0,
-                radius: radius::MD.into(),
+                width: tokens.border_width,
+                radius: tokens.input_radius.into(),
             },
         }
     }
@@ -2236,8 +2268,8 @@ pub fn menu_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> menu::Style {
         )),
         border: Border {
             color: tokens.border,
-            width: 1.0,
-            radius: 8.0.into(),
+            width: tokens.border_width,
+            radius: tokens.card_radius.into(),
         },
         text_color: tokens.text,
         selected_text_color: tokens.accent,
@@ -2307,6 +2339,19 @@ mod tests {
         assert!(
             relative_luma(avatar_color_for_tokens("GitHub", light))
                 < relative_luma(avatar_color_for_tokens("GitHub", dark))
+        );
+
+        // Flagship default theme is Noir Studio with matte #09090B canvas & crisp #FFFFFF CTAs
+        let noir = AppTheme::default();
+        assert_eq!(noir.display_name(), "Noir Studio");
+        let noir_tokens = noir.solid_tokens();
+        assert_eq!(noir_tokens.bg, rgb(9, 9, 11));
+        assert_eq!(noir_tokens.surface, rgb(17, 17, 19));
+        assert_eq!(noir_tokens.accent, rgb(255, 255, 255));
+        assert_eq!(noir_tokens.accent_text, rgb(9, 9, 11));
+        assert_eq!(
+            serde_json::from_str::<AppTheme>("\"noir_studio\"").unwrap(),
+            AppTheme::Obsidian
         );
 
         // Legacy serde aliases deserialize seamlessly

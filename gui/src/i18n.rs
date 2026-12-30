@@ -656,9 +656,9 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::En, Key::Never) => "Never",
         (Lang::Ar, Key::Never) => "أبداً",
 
-        (Lang::En, Key::OpenVault) => "Open",
-        (Lang::Ar, Key::OpenVault) => "فتح خزنة",
-        (Lang::En, Key::NewVault) => "Create",
+        (Lang::En, Key::OpenVault) => "Unlock Vault",
+        (Lang::Ar, Key::OpenVault) => "فتح الخزنة",
+        (Lang::En, Key::NewVault) => "New Vault",
         (Lang::Ar, Key::NewVault) => "خزنة جديدة",
         (Lang::En, Key::VaultPath) => "Vault File",
         (Lang::Ar, Key::VaultPath) => "ملف الخزنة",

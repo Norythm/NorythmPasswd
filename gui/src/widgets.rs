@@ -186,6 +186,161 @@ impl<Message> canvas::Program<Message> for NavIndicatorProgram {
     }
 }
 
+/// Subtle architectural hairline grid + minimal corner frame brackets for the Unlock / Create
+/// canvas (~5% opacity, pure vector `Canvas` with 0% idle CPU).
+pub fn architectural_backdrop<'a, Message: 'a>(tokens: ThemeTokens) -> Element<'a, Message> {
+    Canvas::new(ArchitecturalBackdropProgram { tokens })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+struct ArchitecturalBackdropProgram {
+    tokens: ThemeTokens,
+}
+
+impl<Message> canvas::Program<Message> for ArchitecturalBackdropProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        if w < 16.0 || h < 16.0 {
+            return vec![frame.into_geometry()];
+        }
+
+        let grid_alpha = if self.tokens.is_light { 0.045 } else { 0.04 };
+        let bracket_alpha = if self.tokens.is_light { 0.11 } else { 0.085 };
+        let grid_stroke = Stroke::default()
+            .with_color(with_alpha(self.tokens.text, grid_alpha))
+            .with_width(1.0);
+        let bracket_stroke = Stroke::default()
+            .with_color(with_alpha(self.tokens.text, bracket_alpha))
+            .with_width(1.0);
+
+        // Centered hairline grid at 48px intervals
+        let step = 48.0_f32;
+        let cx = (w * 0.5).floor();
+        let cy = (h * 0.5).floor();
+        let x_start = cx - (cx / step).ceil() * step;
+        let mut x = x_start;
+        while x <= w {
+            if x >= 0.0 {
+                let px = x + 0.5;
+                frame.stroke(
+                    &Path::line(Point::new(px, 0.0), Point::new(px, h)),
+                    grid_stroke,
+                );
+            }
+            x += step;
+        }
+        let y_start = cy - (cy / step).ceil() * step;
+        let mut y = y_start;
+        while y <= h {
+            if y >= 0.0 {
+                let py = y + 0.5;
+                frame.stroke(
+                    &Path::line(Point::new(0.0, py), Point::new(w, py)),
+                    grid_stroke,
+                );
+            }
+            y += step;
+        }
+
+        // Minimal architectural corner brackets inset from window edges
+        let inset = 28.0_f32.min(w * 0.12).min(h * 0.12);
+        let arm = 22.0_f32;
+        let l = inset + 0.5;
+        let r = (w - inset) - 0.5;
+        let t = inset + 0.5;
+        let b = (h - inset) - 0.5;
+
+        let corners = [
+            // Top-left
+            (Point::new(l, t + arm), Point::new(l, t), Point::new(l + arm, t)),
+            // Top-right
+            (Point::new(r - arm, t), Point::new(r, t), Point::new(r, t + arm)),
+            // Bottom-left
+            (Point::new(l, b - arm), Point::new(l, b), Point::new(l + arm, b)),
+            // Bottom-right
+            (Point::new(r - arm, b), Point::new(r, b), Point::new(r, b - arm)),
+        ];
+        for (p0, p1, p2) in corners {
+            let path = Path::new(|builder| {
+                builder.move_to(p0);
+                builder.line_to(p1);
+                builder.line_to(p2);
+            });
+            frame.stroke(&path, bracket_stroke);
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Minimalist horizontal hairline divider with a tiny geometric center diamond (`── ◆ ──`).
+pub fn diamond_divider<'a, Message: 'a>(tokens: ThemeTokens) -> Element<'a, Message> {
+    Canvas::new(DiamondDividerProgram { tokens })
+        .width(Length::Fixed(164.0))
+        .height(Length::Fixed(12.0))
+        .into()
+}
+
+struct DiamondDividerProgram {
+    tokens: ThemeTokens,
+}
+
+impl<Message> canvas::Program<Message> for DiamondDividerProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let cy = bounds.height * 0.5;
+        let cx = w * 0.5;
+        let half_d = 3.2;
+        let gap = 10.0;
+
+        let line_stroke = Stroke::default()
+            .with_color(self.tokens.border)
+            .with_width(1.0);
+        frame.stroke(
+            &Path::line(Point::new(0.0, cy), Point::new((cx - gap).max(0.0), cy)),
+            line_stroke,
+        );
+        frame.stroke(
+            &Path::line(Point::new((cx + gap).min(w), cy), Point::new(w, cy)),
+            line_stroke,
+        );
+
+        let diamond = Path::new(|builder| {
+            builder.move_to(Point::new(cx, cy - half_d));
+            builder.line_to(Point::new(cx + half_d, cy));
+            builder.line_to(Point::new(cx, cy + half_d));
+            builder.line_to(Point::new(cx - half_d, cy));
+            builder.close();
+        });
+        frame.fill(&diamond, with_alpha(self.tokens.text, 0.72));
+
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Single-line text widget that measures its exact pixel budget at layout time and truncates
 /// overflowing text with trailing `...`, strictly clipped to its own layout bounds.
 pub fn ellipsis_text<Message>(content: impl AsRef<str>) -> EllipsisText<Message> {

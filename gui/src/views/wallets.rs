@@ -139,14 +139,14 @@ pub fn wallets_view<'a>(
             Some(
                 button(
                     row![
-                        icon(Icon::Plus, 13.0, tokens.accent_text),
-                        t(lang, Key::AddWallet).size(12),
+                        icon(Icon::Plus, 13.5, tokens.accent_text),
+                        t(lang, Key::AddWallet).size(12.5).font(bold),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::StartAddWallet)
-                .padding(Padding::from([8, 16]))
+                .padding(Padding::from([10, 18]))
                 .style(primary_btn(tokens))
                 .into(),
             )
@@ -329,7 +329,7 @@ fn wallet_grid_card<'a>(
     button(card_inner)
         .on_press(Message::SelectWallet(w.id.clone()))
         .width(Length::Fill)
-        .padding(Padding::from([12, 14]))
+        .padding(Padding::from([14, 16]))
         .style(account_card_btn(tokens, wcolor, selected))
         .into()
 }
@@ -620,9 +620,9 @@ fn wallet_editor_inspector<'a>(
     for (type_id, label_key) in WALLET_TYPES {
         let active = ed.wallet_type == type_id;
         type_row = type_row.push(
-            button(t(lang, label_key).size(11.5))
+            button(t(lang, label_key).size(12.0).font(bold))
                 .on_press(Message::WalletEditorTypeChanged(type_id.to_string()))
-                .padding(Padding::from([6, 10]))
+                .padding(Padding::from([8, 12]))
                 .style(if active {
                     primary_btn(tokens)
                 } else {
@@ -631,14 +631,14 @@ fn wallet_editor_inspector<'a>(
         );
     }
 
-    let mut fields_col = column![].spacing(8);
+    let mut fields_col = column![].spacing(10);
     for (idx, f) in ed.fields.iter().enumerate() {
         let field_revealed = revealed_editor_fields.contains(&idx);
         let mut val_row = row![
             input(tr(lang, Key::FieldValue), &f.value, lang)
                 .on_input(move |v| Message::WalletEditorFieldValueChanged(idx, v))
                 .secure(f.is_secret && !field_revealed)
-                .padding(7)
+                .padding(Padding::from([10, 12]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
         ]
@@ -657,7 +657,7 @@ fn wallet_editor_inspector<'a>(
                     tokens.text_muted,
                 ))
                 .on_press(Message::ToggleWalletEditorFieldReveal(idx))
-                .padding(Padding::from([6, 8]))
+                .padding(Padding::from([8, 10]))
                 .style(ghost_btn(tokens)),
             );
         }
@@ -667,7 +667,7 @@ fn wallet_editor_inspector<'a>(
                 row![
                     input(tr(lang, Key::FieldName), &f.name, lang)
                         .on_input(move |v| Message::WalletEditorFieldNameChanged(idx, v))
-                        .padding(7)
+                        .padding(Padding::from([10, 12]))
                         .style(input_style(tokens))
                         .width(Length::Fill),
                     checkbox(f.is_secret)
@@ -676,16 +676,16 @@ fn wallet_editor_inspector<'a>(
                         .on_toggle(move |v| Message::WalletEditorFieldSecretChanged(idx, v)),
                     button(icon(Icon::Trash, 13.0, tokens.danger))
                         .on_press(Message::WalletEditorRemoveField(idx))
-                        .padding(Padding::from([6, 7]))
+                        .padding(Padding::from([8, 9]))
                         .style(ghost_danger_btn(tokens)),
                 ]
-                .spacing(6)
+                .spacing(8)
                 .align_y(Alignment::Center),
                 val_row,
             ]
-            .spacing(6),
+            .spacing(8),
         )
-        .padding(Padding::from([8, 10]))
+        .padding(Padding::from([10, 12]))
         .width(Length::Fill)
         .style(detail_row_style(tokens));
 
@@ -694,13 +694,17 @@ fn wallet_editor_inspector<'a>(
 
     let name_empty = ed.name.trim().is_empty();
     let save_btn = if saving || name_empty {
-        button(t(lang, if saving { Key::Saving } else { Key::Save }).size(12.5))
-            .padding(Padding::from([8, 16]))
-            .style(primary_btn(tokens))
+        button(
+            t(lang, if saving { Key::Saving } else { Key::Save })
+                .size(13)
+                .font(bold),
+        )
+        .padding(Padding::from([10, 20]))
+        .style(primary_btn(tokens))
     } else {
-        button(t(lang, Key::Save).size(12.5))
+        button(t(lang, Key::Save).size(13).font(bold))
             .on_press(Message::SaveWallet)
-            .padding(Padding::from([8, 16]))
+            .padding(Padding::from([10, 20]))
             .style(primary_btn(tokens))
     };
 
@@ -710,11 +714,11 @@ fn wallet_editor_inspector<'a>(
             space::horizontal(),
             button(t(lang, Key::Cancel).size(12))
                 .on_press(Message::CancelWalletEdit)
-                .padding(Padding::from([6, 10]))
+                .padding(Padding::from([7, 12]))
                 .style(ghost_btn(tokens)),
             button(icon(Icon::Close, 14.0, tokens.text_muted))
                 .on_press(Message::CancelWalletEdit)
-                .padding(Padding::from([6, 7]))
+                .padding(Padding::from([7, 8]))
                 .style(ghost_btn(tokens)),
         ]
         .spacing(6)
@@ -723,7 +727,7 @@ fn wallet_editor_inspector<'a>(
         t(lang, Key::WalletName).size(11).color(tokens.text_muted),
         input(tr(lang, Key::WalletName), &ed.name, lang)
             .on_input(Message::WalletEditorNameChanged)
-            .padding(8)
+            .padding(Padding::from([10, 12]))
             .style(input_style(tokens)),
     ]
     .spacing(10)

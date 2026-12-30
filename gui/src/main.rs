@@ -66,7 +66,7 @@ use crate::theme::{
     AppTheme, CustomColors, FontPreference, UiDensity,
 };
 use crate::views::{badge, hairline, kbd_hint, pro_badge_btn};
-use crate::widgets::sidebar_sliding_indicator;
+use crate::widgets::{architectural_backdrop, diamond_divider, sidebar_sliding_indicator};
 
 const DEFAULT_AUTO_LOCK_SECS: u64 = 15 * 60;
 const TOAST_TTL_SECS: u64 = 5;
@@ -6261,7 +6261,7 @@ impl App {
             }
 
             container(inner)
-                .padding(Padding::from([2, 12]))
+                .padding(Padding::from([5, 14]))
                 .width(Length::Fill)
                 .max_width(480.0)
                 .style(pill_search_container_style(tokens))
@@ -6305,7 +6305,7 @@ impl App {
                     },
                 ))
                 .on_press(Message::SetViewMode(ViewMode::Grid))
-                .padding(Padding::from([5, 8]))
+                .padding(Padding::from([7, 9]))
                 .style(segmented_tab_btn(tokens, is_grid)),
                 container(t(self.lang, Key::GridView).size(11.5))
                     .padding(Padding::from([4, 9]))
@@ -6325,7 +6325,7 @@ impl App {
                     },
                 ))
                 .on_press(Message::SetViewMode(ViewMode::List))
-                .padding(Padding::from([5, 8]))
+                .padding(Padding::from([7, 9]))
                 .style(segmented_tab_btn(tokens, !is_grid)),
                 container(t(self.lang, Key::ListView).size(11.5))
                     .padding(Padding::from([4, 9]))
@@ -6336,10 +6336,10 @@ impl App {
 
             container(
                 row![grid_btn, list_btn]
-                    .spacing(2)
+                    .spacing(3)
                     .align_y(Alignment::Center),
             )
-            .padding(Padding::from([2, 2]))
+            .padding(Padding::from([3, 3]))
             .style(segmented_bar_style(tokens))
             .into()
         };
@@ -6371,7 +6371,7 @@ impl App {
                             .align_y(Alignment::Center),
                         )
                         .on_press(Message::ToggleBulkSelectMode)
-                        .padding(Padding::from([6, 10]))
+                        .padding(Padding::from([8, 13]))
                         .style(if self.bulk_select_mode {
                             primary_btn(tokens)
                         } else {
@@ -6390,13 +6390,13 @@ impl App {
                                         tokens.text_muted
                                     },
                                 ),
-                                t(self.lang, Key::Import).size(sz(11.5)),
+                                t(self.lang, Key::Import).size(sz(12.0)),
                             ]
-                            .spacing(5)
+                            .spacing(6)
                             .align_y(Alignment::Center),
                         )
                         .on_press(Message::ToggleImportDrawer)
-                        .padding(Padding::from([6, 10]))
+                        .padding(Padding::from([8, 13]))
                         .style(if self.import_drawer_open {
                             primary_btn(tokens)
                         } else {
@@ -6407,13 +6407,13 @@ impl App {
                         button(
                             row![
                                 icon(Icon::Plus, 13.5, tokens.accent_text),
-                                t(self.lang, Key::NewItem).size(sz(12.0)).font(bold),
+                                t(self.lang, Key::NewItem).size(sz(12.5)).font(bold),
                             ]
-                            .spacing(5)
+                            .spacing(6)
                             .align_y(Alignment::Center),
                         )
                         .on_press(Message::StartAddEntry)
-                        .padding(Padding::from([7, 13]))
+                        .padding(Padding::from([8, 16]))
                         .style(primary_btn(tokens)),
                     );
             }
@@ -6424,13 +6424,13 @@ impl App {
                         button(
                             row![
                                 icon(Icon::Plus, 13.5, tokens.accent_text),
-                                t(self.lang, Key::NewItem).size(sz(12.0)).font(bold),
+                                t(self.lang, Key::NewItem).size(sz(12.5)).font(bold),
                             ]
-                            .spacing(5)
+                            .spacing(6)
                             .align_y(Alignment::Center),
                         )
                         .on_press(Message::StartAddWallet)
-                        .padding(Padding::from([7, 13]))
+                        .padding(Padding::from([8, 16]))
                         .style(primary_btn(tokens)),
                     );
                 } else {
@@ -6441,31 +6441,31 @@ impl App {
                 let is_live = self.totp_sub_tab == TotpSubTab::Live2fa;
                 let seg = container(
                     row![
-                        button(t(self.lang, Key::Live2fa).size(sz(11.5)))
+                        button(t(self.lang, Key::Live2fa).size(sz(12.0)).font(bold))
                             .on_press(Message::SelectTotpSubTab(TotpSubTab::Live2fa))
-                            .padding(Padding::from([5, 10]))
+                            .padding(Padding::from([7, 12]))
                             .style(segmented_tab_btn(tokens, is_live)),
-                        button(t(self.lang, Key::BackupCodes).size(sz(11.5)))
+                        button(t(self.lang, Key::BackupCodes).size(sz(12.0)).font(bold))
                             .on_press(Message::SelectTotpSubTab(TotpSubTab::BackupCodes))
-                            .padding(Padding::from([5, 10]))
+                            .padding(Padding::from([7, 12]))
                             .style(segmented_tab_btn(tokens, !is_live)),
                     ]
-                    .spacing(2),
+                    .spacing(3),
                 )
-                .padding(Padding::from([2, 2]))
+                .padding(Padding::from([3, 3]))
                 .style(segmented_bar_style(tokens));
 
                 action_cluster = action_cluster.push(seg).push(
                     button(
                         row![
                             icon(Icon::Upload, 13.0, tokens.text_muted),
-                            t(self.lang, Key::ImportTxt).size(sz(11.5)),
+                            t(self.lang, Key::ImportTxt).size(sz(12.0)),
                         ]
-                        .spacing(5)
+                        .spacing(6)
                         .align_y(Alignment::Center),
                     )
                     .on_press(Message::PickBackupCodesTxt)
-                    .padding(Padding::from([6, 10]))
+                    .padding(Padding::from([8, 13]))
                     .style(secondary_btn(tokens)),
                 );
             }
@@ -6474,8 +6474,8 @@ impl App {
                     action_cluster = action_cluster.push(pro_badge_btn(self.lang, tokens));
                 } else if self.safe_busy {
                     action_cluster = action_cluster.push(
-                        button(t(self.lang, Key::Saving).size(sz(12.0)))
-                            .padding(Padding::from([7, 13]))
+                        button(t(self.lang, Key::Saving).size(sz(12.5)).font(bold))
+                            .padding(Padding::from([8, 16]))
                             .style(primary_btn(tokens)),
                     );
                 } else {
@@ -6483,13 +6483,13 @@ impl App {
                         button(
                             row![
                                 icon(Icon::Plus, 13.5, tokens.accent_text),
-                                t(self.lang, Key::AddFile).size(sz(12.0)).font(bold),
+                                t(self.lang, Key::AddFile).size(sz(12.5)).font(bold),
                             ]
-                            .spacing(5)
+                            .spacing(6)
                             .align_y(Alignment::Center),
                         )
                         .on_press(Message::PickSafeFileToAdd)
-                        .padding(Padding::from([7, 13]))
+                        .padding(Padding::from([8, 16]))
                         .style(primary_btn(tokens)),
                     );
                 }
@@ -6573,10 +6573,10 @@ impl App {
         };
 
         container(top_row)
-            .height(Length::Fixed(56.0))
+            .height(Length::Fixed(60.0))
             .width(Length::Fill)
-            .padding(Padding::from([0, 18]))
-            .center_y(Length::Fixed(56.0))
+            .padding(Padding::from([0, 20]))
+            .center_y(Length::Fixed(60.0))
             .style(topbar_style(tokens))
             .into()
     }
@@ -7416,7 +7416,7 @@ impl App {
             15.0,
             tokens.accent_text,
         );
-        let submit_label = t(self.lang, action_key).size(14).font(bold);
+        let submit_label = t(self.lang, action_key).size(14.5).font(bold);
         let submit_content = if is_rtl {
             row![submit_label, submit_icon]
         } else {
@@ -7425,40 +7425,43 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
 
+        let submit_inner = container(submit_content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill);
+
         let submit_btn = if self.unlock_busy {
-            button(container(submit_content).width(Length::Fill).center_x(Length::Fill))
+            button(submit_inner)
                 .width(Length::Fill)
-                .padding(Padding::from([11, 16]))
+                .height(Length::Fixed(48.0))
+                .padding(Padding::from([0, 16]))
                 .style(primary_btn(tokens))
         } else {
-            button(container(submit_content).width(Length::Fill).center_x(Length::Fill))
+            button(submit_inner)
                 .on_press(Message::SubmitUnlockOrCreate)
                 .width(Length::Fill)
-                .padding(Padding::from([11, 16]))
+                .height(Length::Fixed(48.0))
+                .padding(Padding::from([0, 16]))
                 .style(primary_btn(tokens))
         };
 
-        let lang_toggle = row![
-            icon(Icon::Globe, 13.0, tokens.text_muted),
-            button(txt("EN").size(11).font(bold))
-                .on_press(Message::SetLang(Lang::En))
-                .padding(Padding::from([4, 9]))
-                .style(if self.lang == Lang::En {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-            button(txt("عربي").size(11).font(bold))
-                .on_press(Message::SetLang(Lang::Ar))
-                .padding(Padding::from([4, 9]))
-                .style(if self.lang == Lang::Ar {
-                    primary_btn(tokens)
-                } else {
-                    secondary_btn(tokens)
-                }),
-        ]
-        .spacing(5)
-        .align_y(Alignment::Center);
+        let lang_toggle = container(
+            row![
+                button(txt("EN").size(11).font(bold))
+                    .on_press(Message::SetLang(Lang::En))
+                    .padding(Padding::from([5, 10]))
+                    .style(segmented_tab_btn(tokens, self.lang == Lang::En)),
+                button(txt("عربي").size(11).font(bold))
+                    .on_press(Message::SetLang(Lang::Ar))
+                    .padding(Padding::from([5, 10]))
+                    .style(segmented_tab_btn(tokens, self.lang == Lang::Ar)),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .padding(Padding::from([3, 3]))
+        .style(segmented_bar_style(tokens));
 
         let top_bar: Element<'_, Message> = if is_rtl {
             row![lang_toggle, space::horizontal()]
@@ -7472,20 +7475,19 @@ impl App {
                 .into()
         };
 
-        let emblem_badge = container(brand_emblem(30.0, tokens.accent))
-            .width(Length::Fixed(56.0))
-            .height(Length::Fixed(56.0))
-            .center_x(Length::Fixed(56.0))
-            .center_y(Length::Fixed(56.0))
+        let emblem_badge = container(brand_emblem(22.0, tokens.text))
+            .width(Length::Fixed(48.0))
+            .height(Length::Fixed(48.0))
+            .center_x(Length::Fixed(48.0))
+            .center_y(Length::Fixed(48.0))
             .style(empty_state_badge_style(tokens));
 
+        // Leave `txt` as natural shrink width inside a full-width centered container so
+        // both English (LTR) and Arabic (RTL) subtitles center cleanly without cosmic-text drift.
         let subtitle_block = container(
             txt(tr(self.lang, Key::UnlockHeroSubtitle))
                 .size(12.5)
-                .color(tokens.text_muted)
-                .wrapping(text::Wrapping::Word)
-                .align_x(iced::alignment::Horizontal::Center)
-                .width(Length::Fill),
+                .color(tokens.text_muted),
         )
         .width(Length::Fill)
         .center_x(Length::Fill);
@@ -7494,65 +7496,79 @@ impl App {
             top_bar,
             column![
                 emblem_badge,
-                txt(tr(self.lang, Key::AppName)).size(23).font(bold),
+                Space::new().height(2),
+                txt(tr(self.lang, Key::AppName))
+                    .size(26)
+                    .font(bold)
+                    .color(tokens.text),
+                diamond_divider(tokens),
                 subtitle_block,
             ]
             .spacing(8)
             .align_x(Alignment::Center)
             .width(Length::Fill),
         ]
-        .spacing(8)
+        .spacing(10)
         .width(Length::Fill);
 
         let open_vault_btn = button(
-            container(t(self.lang, Key::OpenVault).size(12.5).font(bold))
+            container(t(self.lang, Key::OpenVault).size(13).font(bold))
                 .width(Length::Fill)
-                .center_x(Length::Fill),
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
         )
         .on_press(Message::ToggleCreateMode(false))
         .width(Length::Fill)
-        .padding(Padding::from([8, 12]))
-        .style(if !is_create {
-            primary_btn(tokens)
-        } else {
-            secondary_btn(tokens)
-        });
+        .height(Length::Fixed(40.0))
+        .padding(Padding::from([0, 12]))
+        .style(segmented_tab_btn(tokens, !is_create));
 
         let new_vault_btn = button(
-            container(t(self.lang, Key::NewVault).size(12.5).font(bold))
+            container(t(self.lang, Key::NewVault).size(13).font(bold))
                 .width(Length::Fill)
-                .center_x(Length::Fill),
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
         )
         .on_press(Message::ToggleCreateMode(true))
         .width(Length::Fill)
-        .padding(Padding::from([8, 12]))
-        .style(if is_create {
-            primary_btn(tokens)
-        } else {
-            secondary_btn(tokens)
-        });
+        .height(Length::Fixed(40.0))
+        .padding(Padding::from([0, 12]))
+        .style(segmented_tab_btn(tokens, is_create));
 
-        let mode_switcher = if is_rtl {
-            row![new_vault_btn, open_vault_btn]
-        } else {
-            row![open_vault_btn, new_vault_btn]
-        }
-        .spacing(8)
-        .width(Length::Fill);
+        let mode_switcher = container(
+            if is_rtl {
+                row![new_vault_btn, open_vault_btn]
+            } else {
+                row![open_vault_btn, new_vault_btn]
+            }
+            .spacing(4)
+            .width(Length::Fill),
+        )
+        .padding(Padding::from([4, 4]))
+        .width(Length::Fill)
+        .style(segmented_bar_style(tokens));
 
         let vault_path_input = input("/path/to/vault.enc", &self.vault_path_input, self.lang)
             .on_input(Message::VaultPathChanged)
-            .padding(Padding::from([9, 11]))
+            .size(14.0)
+            .padding(Padding::from([14, 14]))
             .style(input_style(tokens))
             .width(Length::Fill);
-        let browse_btn = button(t(self.lang, Key::Browse).size(12).font(bold))
-            .on_press(if is_create {
-                Message::BrowseNewVaultFile
-            } else {
-                Message::BrowseVaultFile
-            })
-            .padding(Padding::from([9, 13]))
-            .style(secondary_btn(tokens));
+        let browse_btn = button(
+            container(t(self.lang, Key::Browse).size(12.5).font(bold))
+                .height(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .on_press(if is_create {
+            Message::BrowseNewVaultFile
+        } else {
+            Message::BrowseVaultFile
+        })
+        .height(Length::Fixed(48.0))
+        .padding(Padding::from([0, 16]))
+        .style(secondary_btn(tokens));
         let vault_path_row = if is_rtl {
             row![browse_btn, vault_path_input]
         } else {
@@ -7570,43 +7586,53 @@ impl App {
         .on_input(Message::MasterPasswordChanged)
         .on_submit(Message::SubmitUnlockOrCreate)
         .secure(!self.pw_vis.unlock_master)
-        .padding(Padding::from([9, 11]))
+        .size(14.0)
+        .padding(Padding::from([14, 14]))
         .style(input_style(tokens))
         .width(Length::Fill);
-        let master_eye_btn = button(icon(
-            if self.pw_vis.unlock_master {
-                Icon::EyeOff
-            } else {
-                Icon::Eye
-            },
-            14.0,
-            tokens.text_muted,
-        ))
+        let master_eye_btn = button(
+            container(icon(
+                if self.pw_vis.unlock_master {
+                    Icon::EyeOff
+                } else {
+                    Icon::Eye
+                },
+                15.0,
+                tokens.text_muted,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
         .on_press(Message::TogglePasswordVisibility(
             PasswordField::UnlockMaster,
         ))
-        .padding(Padding::from([9, 10]))
+        .width(Length::Fixed(48.0))
+        .height(Length::Fixed(48.0))
+        .padding(0)
         .style(secondary_btn(tokens));
         let master_pw_row = if is_rtl {
             row![master_eye_btn, master_pw_input]
         } else {
             row![master_pw_input, master_eye_btn]
         }
-        .spacing(6)
+        .spacing(8)
         .width(Length::Fill)
         .align_y(Alignment::Center);
 
         let mut card = column![
             hero_header,
-            hairline(tokens),
+            Space::new().height(4),
             mode_switcher,
+            Space::new().height(2),
             txt_block(tr(self.lang, Key::VaultPath), self.lang)
-                .size(11.5)
+                .size(12.0)
                 .font(bold)
                 .color(tokens.text_muted),
             vault_path_row,
             txt_block(tr(self.lang, Key::MasterPassword), self.lang)
-                .size(11.5)
+                .size(12.0)
                 .font(bold)
                 .color(tokens.text_muted),
             master_pw_row,
@@ -7649,36 +7675,45 @@ impl App {
             .on_input(Message::ConfirmPasswordChanged)
             .on_submit(Message::SubmitUnlockOrCreate)
             .secure(!self.pw_vis.unlock_confirm)
-            .padding(Padding::from([9, 11]))
+            .size(14.0)
+            .padding(Padding::from([14, 14]))
             .style(input_style(tokens))
             .width(Length::Fill);
-            let confirm_eye_btn = button(icon(
-                if self.pw_vis.unlock_confirm {
-                    Icon::EyeOff
-                } else {
-                    Icon::Eye
-                },
-                14.0,
-                tokens.text_muted,
-            ))
+            let confirm_eye_btn = button(
+                container(icon(
+                    if self.pw_vis.unlock_confirm {
+                        Icon::EyeOff
+                    } else {
+                        Icon::Eye
+                    },
+                    15.0,
+                    tokens.text_muted,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
             .on_press(Message::TogglePasswordVisibility(
                 PasswordField::UnlockConfirm,
             ))
-            .padding(Padding::from([9, 10]))
+            .width(Length::Fixed(48.0))
+            .height(Length::Fixed(48.0))
+            .padding(0)
             .style(secondary_btn(tokens));
             let confirm_row = if is_rtl {
                 row![confirm_eye_btn, confirm_input]
             } else {
                 row![confirm_input, confirm_eye_btn]
             }
-            .spacing(6)
+            .spacing(8)
             .width(Length::Fill)
             .align_y(Alignment::Center);
 
             card = card
                 .push(
                     txt_block(tr(self.lang, Key::ConfirmPassword), self.lang)
-                        .size(11.5)
+                        .size(12.0)
                         .font(bold)
                         .color(tokens.text_muted),
                 )
@@ -7706,25 +7741,37 @@ impl App {
                     .width(Length::Fill)
                     .align_y(Alignment::Center),
                 )
-                .padding(Padding::from([9, 12]))
+                .padding(Padding::from([10, 14]))
                 .width(Length::Fill)
                 .style(banner_style(tokens, tokens.danger)),
             );
         }
 
-        card = card.push(Space::new().height(2)).push(submit_btn);
+        card = card.push(Space::new().height(6)).push(submit_btn);
 
-        container(
+        let base_bg = container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(workspace_bg_style(tokens));
+
+        let foreground = container(
             container(card)
-                .width(Length::Fixed(480.0))
-                .padding(Padding::from([26, 28]))
+                .width(Length::Fixed(484.0))
+                .padding(Padding::from([30, 34]))
                 .style(hero_card_style(tokens)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .style(workspace_bg_style(tokens))
+        .center_y(Length::Fill);
+
+        stack(vec![
+            base_bg.into(),
+            architectural_backdrop(tokens),
+            foreground.into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
     }
 }

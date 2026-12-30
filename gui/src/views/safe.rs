@@ -36,7 +36,7 @@ pub fn safe_view<'a>(
             Space::new().width(8),
             input(tr(lang, Key::FileNotesPlaceholder), safe_notes_input, lang)
                 .on_input(Message::SafeNotesChanged)
-                .padding(Padding::from([7, 10]))
+                .padding(Padding::from([10, 12]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
         ]
@@ -65,14 +65,14 @@ pub fn safe_view<'a>(
             Some(
                 button(
                     row![
-                        icon(Icon::Plus, 13.0, tokens.accent_text),
-                        t(lang, Key::AddFile).size(12),
+                        icon(Icon::Plus, 13.5, tokens.accent_text),
+                        t(lang, Key::AddFile).size(12.5).font(bold),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::PickSafeFileToAdd)
-                .padding(Padding::from([8, 16]))
+                .padding(Padding::from([10, 18]))
                 .style(primary_btn(tokens))
                 .into(),
             )
@@ -163,11 +163,11 @@ pub fn safe_view<'a>(
                                     icon(Icon::Backup, 13.0, tokens.text_muted),
                                     t(lang, Key::ExportFile).size(12),
                                 ]
-                                .spacing(5)
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                             )
                             .on_press(Message::PickSafeExportDest(sf.id.clone()))
-                            .padding(Padding::from([6, 11]))
+                            .padding(Padding::from([8, 13]))
                             .style(secondary_btn(tokens)),
                             delete_controls,
                         ]

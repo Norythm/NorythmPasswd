@@ -12,8 +12,9 @@ use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 use crate::i18n::{t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    category_dot_border, copied_btn, empty_state_badge_style, ghost_btn, hairline_rule,
-    kbd_badge_style, neutral_pill_style, pill_btn, pill_style, secondary_btn, ThemeTokens,
+    active_ui_font_semibold, category_dot_border, copied_btn, empty_state_badge_style,
+    empty_state_panel_style, ghost_btn, hairline_rule, kbd_badge_style, neutral_pill_style,
+    pill_btn, pill_style, secondary_btn, sz, ThemeTokens,
 };
 use crate::Message;
 
@@ -72,7 +73,7 @@ pub fn kbd_hint<'a>(label: &'a str, tokens: ThemeTokens) -> Element<'a, Message>
         .into()
 }
 
-/// Centered, calm empty state card with icon squircle, title, helper subtitle, and optional CTA.
+/// Centered architectural empty state inside a bordered recessed panel with a 48px icon tile.
 pub fn empty_state_card<'a>(
     icon_kind: Icon,
     title: &'a str,
@@ -80,37 +81,43 @@ pub fn empty_state_card<'a>(
     cta: Option<Element<'a, Message>>,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let icon_badge = container(icon(icon_kind, 24.0, tokens.accent))
-        .width(Length::Fixed(52.0))
-        .height(Length::Fixed(52.0))
-        .center_x(Length::Fixed(52.0))
-        .center_y(Length::Fixed(52.0))
+    let bold = active_ui_font_semibold();
+    let icon_badge = container(icon(icon_kind, 20.0, tokens.text))
+        .width(Length::Fixed(48.0))
+        .height(Length::Fixed(48.0))
+        .center_x(Length::Fixed(48.0))
+        .center_y(Length::Fixed(48.0))
         .style(empty_state_badge_style(tokens));
 
     let mut col = column![
         icon_badge,
-        txt(title).size(15).color(tokens.text),
+        txt(title).size(sz(15.5)).font(bold).color(tokens.text),
         container(
             txt(subtitle)
-                .size(12)
+                .size(sz(12.5))
                 .color(tokens.text_muted)
                 .align_x(iced::alignment::Horizontal::Center)
                 .width(Length::Fill)
         )
-        .max_width(360.0),
+        .max_width(420.0),
     ]
     .spacing(10)
     .align_x(Alignment::Center);
 
     if let Some(cta_el) = cta {
-        col = col.push(container(cta_el).padding(Padding::from([6, 0])));
+        col = col.push(container(cta_el).padding(Padding::from([8, 0])));
     }
 
-    container(col)
-        .width(Length::Fill)
-        .padding(Padding::from([56, 20]))
-        .center_x(Length::Fill)
-        .into()
+    container(
+        container(col)
+            .width(Length::Fill)
+            .padding(Padding::from([44, 28]))
+            .center_x(Length::Fill)
+            .style(empty_state_panel_style(tokens)),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([8, 0]))
+    .into()
 }
 
 /// Ghost-style copy button that briefly morphs into a green "Copied ✓" state for 1.5s.

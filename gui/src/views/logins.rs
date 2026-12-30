@@ -368,14 +368,14 @@ pub fn logins_view<'a>(
             Some(
                 button(
                     row![
-                        icon(Icon::Plus, 13.0, tokens.accent_text),
-                        t(lang, Key::AddLogin).size(12),
+                        icon(Icon::Plus, 13.5, tokens.accent_text),
+                        t(lang, Key::AddLogin).size(12.5).font(bold),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::StartAddEntry)
-                .padding(Padding::from([8, 16]))
+                .padding(Padding::from([10, 18]))
                 .style(primary_btn(tokens))
                 .into(),
             )
@@ -1115,7 +1115,7 @@ fn account_grid_card<'a>(
         tokens,
     );
 
-    let mut card_row = row![].spacing(10).align_y(Alignment::Center);
+    let mut card_row = row![].spacing(12).align_y(Alignment::Center);
     if bulk.active {
         card_row = card_row.push(icon(
             if is_checked {
@@ -1158,7 +1158,7 @@ fn account_grid_card<'a>(
     button(card_row)
         .on_press(on_click)
         .width(Length::Fill)
-        .padding(Padding::from([11, 13]))
+        .padding(Padding::from([14, 16]))
         .style(account_card_btn(tokens, card_accent, is_selected))
         .into()
 }
@@ -2325,13 +2325,17 @@ fn editor_inspector<'a>(
     let (strength_color, strength_ratio) = strength_visual(strength.tier, tokens);
 
     let save_btn = if saving || email_invalid || totp_invalid || ed.service.trim().is_empty() {
-        button(t(lang, if saving { Key::Saving } else { Key::Save }).size(12.5))
-            .padding(Padding::from([8, 18]))
-            .style(primary_btn(tokens))
+        button(
+            t(lang, if saving { Key::Saving } else { Key::Save })
+                .size(13)
+                .font(bold),
+        )
+        .padding(Padding::from([10, 20]))
+        .style(primary_btn(tokens))
     } else {
-        button(t(lang, Key::Save).size(12.5))
+        button(t(lang, Key::Save).size(13).font(bold))
             .on_press(Message::SaveEntry)
-            .padding(Padding::from([8, 18]))
+            .padding(Padding::from([10, 20]))
             .style(primary_btn(tokens))
     };
 
@@ -2419,9 +2423,9 @@ fn editor_inspector<'a>(
             Message::EditorSectionChanged(picked)
         }
     })
-    .text_size(12)
+    .text_size(12.5)
     .text_shaping(text::Shaping::Advanced)
-    .padding(Padding::from([8, 10]))
+    .padding(Padding::from([10, 12]))
     .width(Length::Fill)
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
@@ -2443,7 +2447,7 @@ fn editor_inspector<'a>(
             t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
             input("GitHub, AWS, Discord...", &ed.service, lang)
                 .on_input(Message::EditorServiceChanged)
-                .padding(Padding::from([8, 10]))
+                .padding(Padding::from([10, 12]))
                 .size(14)
                 .style(input_style(tokens)),
         ]
@@ -2646,19 +2650,19 @@ fn editor_inspector<'a>(
                 )
                 .on_input(Message::EditorNewCategoryChanged)
                 .on_submit(Message::EditorAddNewCategory)
-                .padding(Padding::from([7, 10]))
+                .padding(Padding::from([10, 12]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
                 button(
                     row![
                         icon(Icon::Plus, 12.0, tokens.text),
-                        t(lang, Key::AddCategory).size(11),
+                        t(lang, Key::AddCategory).size(11.5).font(bold),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
                 )
                 .on_press(Message::EditorAddNewCategory)
-                .padding(Padding::from([7, 10]))
+                .padding(Padding::from([10, 13]))
                 .style(secondary_btn(tokens)),
             ]
             .spacing(6)
@@ -2675,7 +2679,7 @@ fn editor_inspector<'a>(
         .align_y(Alignment::Center),
         input("name@domain.tld", &ed.email, lang)
             .on_input(Message::EditorEmailChanged)
-            .padding(8)
+            .padding(Padding::from([10, 12]))
             .style(input_style(tokens)),
     ]
     .spacing(4)
@@ -2695,7 +2699,7 @@ fn editor_inspector<'a>(
         .align_y(Alignment::Center),
         input("@handle", &ed.username, lang)
             .on_input(Message::EditorUsernameChanged)
-            .padding(8)
+            .padding(Padding::from([10, 12]))
             .style(input_style(tokens)),
     ]
     .spacing(4)
@@ -2715,7 +2719,7 @@ fn editor_inspector<'a>(
                 .on_input(Message::EditorPasswordChanged)
                 .secure(!reveal_editor_password)
                 .font(mono)
-                .padding(8)
+                .padding(Padding::from([10, 12]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
             button(icon(
@@ -2730,7 +2734,7 @@ fn editor_inspector<'a>(
             .on_press(Message::TogglePasswordVisibility(
                 PasswordField::LoginEditor
             ))
-            .padding(Padding::from([8, 9]))
+            .padding(Padding::from([10, 11]))
             .style(ghost_btn(tokens)),
             button(icon(
                 Icon::Key,
@@ -2742,7 +2746,7 @@ fn editor_inspector<'a>(
                 },
             ))
             .on_press(Message::TogglePassgenPanel { for_master: false })
-            .padding(Padding::from([8, 10]))
+            .padding(Padding::from([10, 12]))
             .style(if passgen.expanded_login {
                 primary_btn(tokens)
             } else {
@@ -2794,7 +2798,7 @@ fn editor_inspector<'a>(
         input("JBSWY3DPEHPK3PXP", &ed.totp_secret, lang)
             .on_input(Message::EditorTotpChanged)
             .font(mono)
-            .padding(8)
+            .padding(Padding::from([10, 12]))
             .style(input_style(tokens)),
     ]
     .spacing(6)
@@ -2879,14 +2883,14 @@ fn editor_inspector<'a>(
     };
     let country_trigger = button(trigger_content)
         .on_press(Message::TogglePhoneCountryPicker)
-        .padding(Padding::from([8, 10]))
+        .padding(Padding::from([10, 12]))
         .style(secondary_btn(tokens));
 
     let notes_editor = text_editor(&ed.notes_content)
         .placeholder(tr(lang, Key::Notes))
         .on_action(Message::EditorNotesAction)
-        .height(Length::Fixed(96.0))
-        .padding(10)
+        .height(Length::Fixed(104.0))
+        .padding(12)
         .style(text_editor_style(tokens));
 
     let mut contact_section = column![
@@ -2901,7 +2905,7 @@ fn editor_inspector<'a>(
             input("123 456 7890", &ed.phone_digits, lang)
                 .on_input(Message::EditorPhoneDigitsChanged)
                 .font(mono)
-                .padding(8)
+                .padding(Padding::from([10, 12]))
                 .style(input_style(tokens))
                 .width(Length::Fill),
         ]
