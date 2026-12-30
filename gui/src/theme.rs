@@ -1227,27 +1227,31 @@ pub fn segmented_tab_btn(tokens: ThemeTokens, active: bool) -> ButtonStyleFn {
     })
 }
 
-/// Elevated account/wallet card button with hover elevation, border glow, and selected highlight.
+/// Refined neutral account/wallet card button: crisp 1px hairline border when idle,
+/// clean neutral surface lift on hover, and a subtle accent border only when selected.
 pub fn account_card_btn(
     tokens: ThemeTokens,
-    cat_color: Color,
+    _cat_color: Color,
     selected: bool,
 ) -> ButtonStyleFn {
-    let glow_c = category_ink_color(cat_color, tokens);
     Box::new(move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (bg, border_color, border_w, shadow) = if selected {
             (
                 with_alpha(
-                    color_lerp(tokens.surface_elevated, glow_c, if tokens.is_light { 0.07 } else { 0.11 }),
-                    tokens.surface_elevated.a.max(0.88),
+                    color_lerp(
+                        tokens.surface_elevated,
+                        tokens.accent,
+                        if tokens.is_light { 0.04 } else { 0.06 },
+                    ),
+                    tokens.surface_elevated.a.max(0.90),
                 ),
-                with_alpha(glow_c, 0.78),
-                1.5,
+                with_alpha(tokens.accent, if tokens.is_light { 0.62 } else { 0.54 }),
+                1.25,
                 Shadow {
-                    color: with_alpha(glow_c, if tokens.is_light { 0.18 } else { 0.28 }),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 16.0,
+                    color: with_alpha(tokens.accent, if tokens.is_light { 0.10 } else { 0.14 }),
+                    offset: Vector::new(0.0, 3.0),
+                    blur_radius: 12.0,
                 },
             )
         } else if hovered {
@@ -1257,22 +1261,22 @@ pub fn account_card_btn(
                 } else {
                     tokens.surface_hover
                 },
-                with_alpha(glow_c, 0.52),
-                1.2,
+                tokens.border,
+                1.0,
                 Shadow {
                     color: with_alpha(
                         if tokens.is_light { rgb(15, 23, 42) } else { Color::BLACK },
-                        if tokens.is_light { 0.10 } else { 0.30 },
+                        if tokens.is_light { 0.07 } else { 0.22 },
                     ),
-                    offset: Vector::new(0.0, 5.0),
-                    blur_radius: 16.0,
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 12.0,
                 },
             )
         } else {
             (
                 tokens.surface,
                 if tokens.is_glassy {
-                    tokens.border
+                    with_alpha(tokens.border, 0.78)
                 } else {
                     tokens.hairline
                 },
@@ -1280,10 +1284,10 @@ pub fn account_card_btn(
                 Shadow {
                     color: with_alpha(
                         if tokens.is_light { rgb(15, 23, 42) } else { Color::BLACK },
-                        if tokens.is_light { 0.04 } else { 0.16 },
+                        if tokens.is_light { 0.03 } else { 0.12 },
                     ),
-                    offset: Vector::new(0.0, 2.0),
-                    blur_radius: 8.0,
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 6.0,
                 },
             )
         };
@@ -1777,18 +1781,55 @@ pub fn pill_style(color: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-pub fn pill_style_adaptive(raw: Color, tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
-    let ink = category_ink_color(raw, tokens);
-    let bg_alpha = if tokens.is_light { 0.16 } else { 0.18 };
-    let border_alpha = if tokens.is_light { 0.42 } else { 0.46 };
+/// Low-contrast neutral pill (`surface_elevated` fill, subtle neutral 1px border, muted text).
+/// Category color lives purely on the small 6px indicator dot inside.
+pub fn neutral_pill_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(with_alpha(raw, bg_alpha))),
+        background: Some(Background::Color(with_alpha(
+            tokens.surface_elevated,
+            if tokens.is_light { 0.85 } else { 0.72 },
+        ))),
         border: Border {
-            color: with_alpha(ink, border_alpha),
+            color: if tokens.is_glassy {
+                with_alpha(tokens.border, 0.75)
+            } else {
+                tokens.hairline
+            },
             width: 1.0,
             radius: 999.0.into(),
         },
-        text_color: Some(ink),
+        text_color: Some(tokens.text_muted),
+        ..Default::default()
+    }
+}
+
+/// Understated muted 2FA badge (soft neutral-tinted fill, hairline border, muted text).
+pub fn muted_totp_badge_style(tokens: ThemeTokens) -> impl Fn(&Theme) -> container::Style {
+    let bg = color_lerp(
+        tokens.surface_elevated,
+        tokens.success,
+        if tokens.is_light { 0.05 } else { 0.07 },
+    );
+    let fg = color_lerp(
+        tokens.text_muted,
+        tokens.success,
+        if tokens.is_light { 0.25 } else { 0.30 },
+    );
+    move |_| container::Style {
+        background: Some(Background::Color(with_alpha(
+            bg,
+            if tokens.is_light { 0.86 } else { 0.72 },
+        ))),
+        border: Border {
+            color: if tokens.is_glassy {
+                with_alpha(tokens.border, 0.70)
+            } else {
+                tokens.hairline
+            },
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        text_color: Some(fg),
         ..Default::default()
     }
 }

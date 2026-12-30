@@ -12,9 +12,9 @@ use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 use crate::i18n::{t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    category_dot_border, category_ink_color, copied_btn, empty_state_badge_style, ghost_btn,
-    hairline_rule, kbd_badge_style, pill_btn, pill_style, pill_style_adaptive, secondary_btn,
-    ThemeTokens,
+    category_dot_border, color_lerp, copied_btn, empty_state_badge_style, ghost_btn,
+    hairline_rule, kbd_badge_style, muted_totp_badge_style, neutral_pill_style, pill_btn,
+    pill_style, secondary_btn, ThemeTokens,
 };
 use crate::Message;
 
@@ -33,40 +33,49 @@ pub fn pro_badge_btn<'a>(lang: Lang, tokens: ThemeTokens) -> Element<'a, Message
         .into()
 }
 
-/// Colored category pill with adaptive Dark/Light text & border contrast for any custom color.
+/// Refined low-contrast neutral category pill where only the 6px dot carries the category color.
 pub fn category_pill<'a>(
     label: impl Into<String>,
     raw_color: Color,
     pinned: bool,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let ink = category_ink_color(raw_color, tokens);
     let dot_border = category_dot_border(raw_color, tokens);
-    let lead: Element<'a, Message> = if pinned {
-        icon(Icon::StarFilled, 9.5, tokens.warning)
-    } else {
-        container(iced::widget::Space::new())
-            .width(Length::Fixed(7.0))
-            .height(Length::Fixed(7.0))
-            .style(move |_| container::Style {
-                background: Some(iced::Background::Color(raw_color)),
-                border: iced::Border {
-                    color: dot_border,
-                    width: 1.0,
-                    radius: 999.0.into(),
-                },
-                ..Default::default()
-            })
-            .into()
-    };
-    container(
-        row![lead, txt(label.into()).size(11).color(ink)]
-            .spacing(5)
-            .align_y(Alignment::Center),
-    )
-    .padding(Padding::from([3, 8]))
-    .style(pill_style_adaptive(raw_color, tokens))
-    .into()
+    let dot = container(iced::widget::Space::new())
+        .width(Length::Fixed(6.0))
+        .height(Length::Fixed(6.0))
+        .style(move |_| container::Style {
+            background: Some(iced::Background::Color(raw_color)),
+            border: iced::Border {
+                color: dot_border,
+                width: 0.75,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        });
+    let mut inner = row![dot, txt(label.into()).size(11).color(tokens.text_muted)]
+        .spacing(5)
+        .align_y(Alignment::Center);
+    if pinned {
+        inner = inner.push(icon(Icon::StarFilled, 8.5, tokens.warning));
+    }
+    container(inner)
+        .padding(Padding::from([3, 8]))
+        .style(neutral_pill_style(tokens))
+        .into()
+}
+
+/// Sleek, understated muted 2FA indicator badge (no neon border).
+pub fn totp_badge<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
+    let fg = color_lerp(
+        tokens.text_muted,
+        tokens.success,
+        if tokens.is_light { 0.25 } else { 0.30 },
+    );
+    container(txt("2FA").size(10.5).color(fg))
+        .padding(Padding::from([2, 7]))
+        .style(muted_totp_badge_style(tokens))
+        .into()
 }
 
 /// Subtle muted keyboard shortcut keycap pill (`Ctrl+K`, `Ctrl+L`).

@@ -17,17 +17,17 @@ use crate::icons::{
 };
 use crate::paths::ViewMode;
 use crate::theme::{
-    accent_bar_style, account_card_btn, active_mono_font, active_ui_font_semibold,
-    avatar_color_for_tokens, category_dot_border, category_ink_color, contrasting_ink,
-    detail_row_style, docked_inspector_style, flat_row_btn, ghost_btn, ghost_danger_btn,
-    glass_card_style, input_style, menu_style, parse_hex_color, pick_list_style, pill_btn,
-    pill_btn_adaptive, popover_card_style, primary_btn, progress_style, resize_handle_style,
+    account_card_btn, active_mono_font, active_ui_font_semibold, avatar_color_for_tokens,
+    category_dot_border, category_ink_color, contrasting_ink, detail_row_style,
+    docked_inspector_style, flat_row_btn, ghost_btn, ghost_danger_btn, glass_card_style,
+    input_style, menu_style, parse_hex_color, pick_list_style, pill_btn, pill_btn_adaptive,
+    popover_card_style, primary_btn, progress_style, resize_handle_style,
     resolved_category_color_with_preview, secondary_btn, subtle_tile_style, sz, text_editor_style,
     totp_countdown_color, with_alpha, ThemeTokens, CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
     badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
-    format_timestamp_pretty, format_totp_code, full_width_sheet, hairline, kbd_hint,
+    format_timestamp_pretty, format_totp_code, full_width_sheet, hairline, kbd_hint, totp_badge,
     totp_subsec_remaining,
 };
 use crate::{
@@ -1083,7 +1083,7 @@ fn account_grid_card<'a>(
         );
     }
     if has_totp {
-        footer_row = footer_row.push(badge("2FA", tokens.success));
+        footer_row = footer_row.push(totp_badge(tokens));
     }
     footer_row = footer_row.push(space::horizontal());
 
@@ -1101,25 +1101,7 @@ fn account_grid_card<'a>(
         tokens,
     ));
 
-    // Subtle colored top accent bar reflecting the category's custom color with adaptive contrast
-    let strip_c = category_ink_color(card_accent, tokens);
-    let top_strip = container(Space::new())
-        .width(Length::Fill)
-        .height(Length::Fixed(3.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(with_alpha(
-                strip_c,
-                if is_selected { 0.95 } else { 0.65 },
-            ))),
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 999.0.into(),
-            },
-            ..Default::default()
-        });
-
-    let card_inner = column![top_strip, header_row, footer_row].spacing(10);
+    let card_inner = column![header_row, footer_row].spacing(10);
 
     let on_click = if bulk.active {
         Message::BulkToggleSelect(name.clone())
@@ -1163,15 +1145,7 @@ fn account_list_row<'a>(
         "—"
     };
 
-    let accent_strip = container(Space::new())
-        .width(Length::Fixed(3.0))
-        .height(Length::Fixed(26.0))
-        .style(accent_bar_style(with_alpha(
-            row_ink,
-            if is_selected { 1.0 } else { 0.68 },
-        )));
-
-    let mut inner = row![accent_strip].spacing(10).align_y(Alignment::Center);
+    let mut inner = row![].spacing(10).align_y(Alignment::Center);
     if bulk.active {
         inner = inner.push(icon(
             if is_checked {
@@ -1212,7 +1186,7 @@ fn account_list_row<'a>(
         inner = inner.push(category_pill(sec.to_string(), cat_c, cat_pinned, tokens));
     }
     if !entry.totp_secret.trim().is_empty() {
-        inner = inner.push(badge("2FA", tokens.success));
+        inner = inner.push(totp_badge(tokens));
     }
 
     inner = inner.push(
