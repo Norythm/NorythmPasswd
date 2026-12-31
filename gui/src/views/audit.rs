@@ -15,17 +15,22 @@ use crate::views::logins::strength_tier_label;
 use crate::views::{badge, count_label, empty_state_card, full_width_sheet, hairline, pro_badge_btn};
 use crate::Message;
 
+fn audit_platform_display<'a>(id: &'a str, payload: Option<&'a VaultPayload>) -> &'a str {
+    payload.map(|p| p.login_display_name(id)).unwrap_or(id)
+}
+
 fn audit_platform_avatar<'a>(
-    platform: &str,
+    platform_id: &str,
     payload: Option<&'a VaultPayload>,
     size: f32,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
+    let display = audit_platform_display(platform_id, payload);
     let custom_icon = payload
-        .and_then(|p| p.vault.get(platform))
+        .and_then(|p| p.vault.get(platform_id))
         .and_then(|e| e.icon.as_deref());
-    let fallback = avatar_color_for_tokens(platform, tokens);
-    service_avatar(platform, custom_icon, size, fallback, false, tokens)
+    let fallback = avatar_color_for_tokens(display, tokens);
+    service_avatar(display, custom_icon, size, fallback, false, tokens)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,11 +202,12 @@ pub fn audit_view<'a>(
         weak_col = weak_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
     } else {
         for w in &report.weak_entries {
+            let disp = audit_platform_display(&w.platform, payload);
             weak_col = weak_col.push(
                 button(
                     row![
                         audit_platform_avatar(&w.platform, payload, 22.0, tokens),
-                        txt_lang(&w.platform, lang).size(13),
+                        txt_lang(disp, lang).size(13),
                         space::horizontal(),
                         txt(format!(
                             "{} · {:.0}b",
@@ -236,11 +242,12 @@ pub fn audit_view<'a>(
         for group in &report.reused_groups {
             let mut group_row = row![].spacing(6).align_y(Alignment::Center);
             for platform in &group.platforms {
+                let disp = audit_platform_display(platform, payload);
                 group_row = group_row.push(
                     button(
                         row![
                             audit_platform_avatar(platform, payload, 18.0, tokens),
-                            txt_lang(platform, lang).size(12).color(tokens.warning),
+                            txt_lang(disp, lang).size(12).color(tokens.warning),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -265,11 +272,12 @@ pub fn audit_view<'a>(
         stale_col = stale_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
     } else {
         for s in &report.stale_entries {
+            let disp = audit_platform_display(&s.platform, payload);
             stale_col = stale_col.push(
                 button(
                     row![
                         audit_platform_avatar(&s.platform, payload, 22.0, tokens),
-                        txt_lang(&s.platform, lang).size(13),
+                        txt_lang(disp, lang).size(13),
                         space::horizontal(),
                         txt(format!("{}d", s.age_days))
                             .size(11)
@@ -300,11 +308,12 @@ pub fn audit_view<'a>(
         for chunk in report.missing_totp.chunks(3) {
             let mut chip_row = row![].spacing(6).align_y(Alignment::Center);
             for platform in chunk {
+                let disp = audit_platform_display(platform, payload);
                 chip_row = chip_row.push(
                     button(
                         row![
                             audit_platform_avatar(platform, payload, 18.0, tokens),
-                            txt_lang(platform, lang).size(12).color(tokens.text_muted),
+                            txt_lang(disp, lang).size(12).color(tokens.text_muted),
                         ]
                         .spacing(5)
                         .align_y(Alignment::Center),
@@ -388,11 +397,12 @@ pub fn audit_view<'a>(
             hibp_col = hibp_col.push(t(lang, Key::Clean).size(12).color(tokens.success));
         } else {
             for b in breached {
+                let disp = audit_platform_display(&b.platform, payload);
                 hibp_col = hibp_col.push(
                     button(
                         row![
                             audit_platform_avatar(&b.platform, payload, 22.0, tokens),
-                            txt_lang(&b.platform, lang).size(13),
+                            txt_lang(disp, lang).size(13),
                             space::horizontal(),
                             txt(format!("{}x", b.breach_count))
                                 .size(11)

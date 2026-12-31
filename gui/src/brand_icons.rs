@@ -364,26 +364,16 @@ fn brand_handle_for_index(idx: usize, tokens: ThemeTokens) -> svg::Handle {
     default_h.clone()
 }
 
-/// Resolve the index into `BRAND_ICONS` (for O(1) memoization inside `DerivedVaultCache`).
-pub fn resolve_brand_index(service: &str, custom_icon: Option<&str>) -> Option<usize> {
-    if let Some(custom) = custom_icon {
-        let trimmed = custom.trim();
-        if trimmed.starts_with(icon_fetch::CACHED_ICON_PREFIX) {
-            return None;
-        }
-        if !trimmed.is_empty() {
-            if let Some(idx) = BRAND_ICONS
-                .iter()
-                .position(|b| b.id.eq_ignore_ascii_case(trimmed))
-            {
-                return Some(idx);
-            }
-        }
-    }
-
-    let trimmed = service.trim();
+fn match_brand_query(raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(idx) = BRAND_ICONS
+        .iter()
+        .position(|b| b.id.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(idx);
     }
 
     let lower = strip_domain_tlds(&trimmed.to_ascii_lowercase());
@@ -433,6 +423,27 @@ pub fn resolve_brand_index(service: &str, custom_icon: Option<&str>) -> Option<u
     }
 
     best.map(|(_, idx)| idx)
+}
+
+/// Resolve the index into `BRAND_ICONS` (for O(1) memoization inside `DerivedVaultCache`).
+/// Priority:
+/// 1. Explicit `custom_icon` (`Icon / Platform` field): cached domain logo (`cached:<domain>`)
+///    returns `None` (rendered via PNG cache), or matches bundled brand slugs/keywords/domains.
+/// 2. Empty `custom_icon` (or unrecognized legacy override): gracefully auto-matches `service`.
+pub fn resolve_brand_index(service: &str, custom_icon: Option<&str>) -> Option<usize> {
+    if let Some(custom) = custom_icon {
+        let trimmed = custom.trim();
+        if trimmed.starts_with(icon_fetch::CACHED_ICON_PREFIX) {
+            return None;
+        }
+        if !trimmed.is_empty() {
+            if let Some(idx) = match_brand_query(trimmed) {
+                return Some(idx);
+            }
+        }
+    }
+
+    match_brand_query(service)
 }
 
 /// Smart, 100% offline brand icon matcher.
@@ -746,5 +757,44 @@ mod tests {
             assert_eq!(b.svg_for_theme(dark), b.svg_bytes);
             assert_eq!(b.svg_for_theme(light), b.svg_bytes);
         }
+    }
+
+    #[test]
+    fn dedicated_icon_platform_field_resolves_independently_of_account_name() {
+        // Same Account Name ("Main") with different Icon / Platform values resolves distinct brands
+        assert_eq!(
+            resolve_brand_icon("Main", Some("discord")).map(|b| b.id),
+            Some("discord")
+        );
+        assert_eq!(
+            resolve_brand_icon("Main", Some("chess")).map(|b| b.id),
+            Some("chess")
+        );
+        // Domain / raw keyword typed into Icon / Platform resolves bundled logos cleanly
+        assert_eq!(
+            resolve_brand_icon("Main", Some("chess.com")).map(|b| b.id),
+            Some("chess")
+        );
+        assert_eq!(
+            resolve_brand_icon("Bug Bounty", Some("hackerone.com")).map(|b| b.id),
+            Some("hackerone")
+        );
+        assert_eq!(
+            resolve_brand_icon("Personal", Some("League of Legends")).map(|b| b.id),
+            Some("riotgames")
+        );
+        // Cached web logos defer to PNG cache (resolve_brand_icon returns None)
+        assert_eq!(resolve_brand_icon("GitHub", Some("cached:guns.lol")), None);
+        // Empty Icon / Platform field gracefully auto-matches Account Name, or returns None for monogram
+        assert_eq!(
+            resolve_brand_icon("GitHub", None).map(|b| b.id),
+            Some("github")
+        );
+        assert_eq!(
+            resolve_brand_icon("GitHub", Some("   ")).map(|b| b.id),
+            Some("github")
+        );
+        assert_eq!(resolve_brand_icon("Main", None), None);
+        assert_eq!(resolve_brand_icon("Main", Some("")), None);
     }
 }

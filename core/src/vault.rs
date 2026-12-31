@@ -9,6 +9,8 @@ use crate::crypto::{self, Argon2Params, MasterKey, KEY_LEN, SALT_LEN};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Zeroize, ZeroizeOnDrop)]
 pub struct VaultEntry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     #[serde(default)]
     pub email: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -40,6 +42,33 @@ pub struct VaultEntry {
     pub icon: Option<String>,
     #[serde(rename = "lastModified", default)]
     pub last_modified: String,
+}
+
+impl VaultEntry {
+    /// Human-visible display name for this login entry.
+    /// Legacy vaults omit `name` and seamlessly fall back to their map key (`id`).
+    pub fn display_name<'a>(&'a self, id: &'a str) -> &'a str {
+        let trimmed = self.name.trim();
+        if trimmed.is_empty() {
+            id
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Deterministic natural ordering for login entries:
+/// display name (natural case-insensitive) -> email -> category -> internal ID.
+pub fn compare_login_entries(
+    id_a: &str,
+    a: &VaultEntry,
+    id_b: &str,
+    b: &VaultEntry,
+) -> std::cmp::Ordering {
+    natural_cmp_ignore_ascii_case(a.display_name(id_a), b.display_name(id_b))
+        .then_with(|| a.email.to_lowercase().cmp(&b.email.to_lowercase()))
+        .then_with(|| a.section.to_lowercase().cmp(&b.section.to_lowercase()))
+        .then_with(|| id_a.cmp(id_b))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, Zeroize, ZeroizeOnDrop)]
@@ -236,6 +265,110 @@ pub struct VaultPayload {
 }
 
 impl VaultPayload {
+    /// Return the human-visible display name for a login internal ID.
+    pub fn login_display_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.vault
+            .get(id)
+            .map(|e| e.display_name(id))
+            .unwrap_or(id)
+    }
+
+    /// Generate a collision-free opaque internal ID (`LOGIN_<16HEX>`) for a login entry.
+    pub fn generate_login_id(&self) -> String {
+        loop {
+            let mut rnd = [0u8; 8];
+            OsRng.fill_bytes(&mut rnd);
+            let candidate = format!("LOGIN_{}", hex::encode_upper(rnd));
+            if !self.vault.contains_key(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// Insert a new login entry without restricting duplicate display names.
+    /// Uses `display_name` as the internal ID only when unused; otherwise assigns a unique `LOGIN_<16HEX>` ID.
+    pub fn insert_login(&mut self, display_name: &str, mut entry: VaultEntry) -> String {
+        let trimmed = display_name.trim();
+        entry.name = trimmed.to_string();
+        let id = if !trimmed.is_empty()
+            && !trimmed.starts_with("LOGIN_")
+            && !self.vault.keys().any(|k| k.eq_ignore_ascii_case(trimmed))
+        {
+            trimmed.to_string()
+        } else {
+            self.generate_login_id()
+        };
+        self.vault.insert(id.clone(), entry);
+        id
+    }
+
+    /// Create or update a login entry while keeping its internal ID stable across renames.
+    /// Never rejects duplicate display names and never overwrites another entry.
+    pub fn upsert_login(
+        &mut self,
+        existing_id: Option<&str>,
+        display_name: &str,
+        mut entry: VaultEntry,
+    ) -> String {
+        let trimmed = display_name.trim();
+        if let Some(id) = existing_id.filter(|id| self.vault.contains_key(*id)) {
+            entry.name = trimmed.to_string();
+            self.vault.insert(id.to_string(), entry);
+            id.to_string()
+        } else {
+            self.insert_login(trimmed, entry)
+        }
+    }
+
+    /// Find matching login internal IDs by exact ID, exact/normalized display name, or substring.
+    /// Exact internal ID returns immediately; duplicate display names all return sorted deterministically.
+    pub fn find_matching_login_ids(&self, query: &str) -> Vec<String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        if q.starts_with("LOGIN_") && self.vault.contains_key(q) {
+            return vec![q.to_string()];
+        }
+
+        let norm = normalize_service_key(q);
+        let lower = q.to_lowercase();
+
+        let mut exact_matches: Vec<(&String, &VaultEntry)> = self
+            .vault
+            .iter()
+            .filter(|(id, entry)| {
+                let disp = entry.display_name(id);
+                id.eq_ignore_ascii_case(q)
+                    || disp.eq_ignore_ascii_case(q)
+                    || (!norm.is_empty() && normalize_service_key(disp) == norm)
+            })
+            .collect();
+
+        if !exact_matches.is_empty() {
+            exact_matches.sort_by(|a, b| compare_login_entries(a.0, a.1, b.0, b.1));
+            return exact_matches.into_iter().map(|(id, _)| id.clone()).collect();
+        }
+
+        let mut partial_matches: Vec<(&String, &VaultEntry)> = self
+            .vault
+            .iter()
+            .filter(|(id, entry)| {
+                let disp = entry.display_name(id);
+                let disp_lower = disp.to_lowercase();
+                id.to_lowercase().contains(&lower)
+                    || disp_lower.contains(&lower)
+                    || (!norm.is_empty() && normalize_service_key(disp).contains(&norm))
+            })
+            .collect();
+
+        partial_matches.sort_by(|a, b| compare_login_entries(a.0, a.1, b.0, b.1));
+        partial_matches
+            .into_iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub fn add_wallet(&mut self, mut wallet: Wallet) -> String {
         if wallet.id.trim().is_empty() {
             let mut rnd = [0u8; 8];
@@ -330,7 +463,28 @@ impl VaultPayload {
 
     /// Resolve a backup-group key or service name to an existing login key in `self.vault`.
     pub fn find_vault_account_key(&self, name: &str) -> Option<String> {
-        find_matching_key(self.vault.keys().map(|k| (k, 1)), name)
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if self.vault.contains_key(trimmed) {
+            return Some(trimmed.to_string());
+        }
+        if let Some(found) = find_matching_key(self.vault.keys().map(|k| (k, 1)), trimmed) {
+            return Some(found);
+        }
+        let norm = normalize_service_key(trimmed);
+        let mut by_display: Vec<(&String, &VaultEntry)> = self
+            .vault
+            .iter()
+            .filter(|(id, entry)| {
+                let disp = entry.display_name(id);
+                disp.eq_ignore_ascii_case(trimmed)
+                    || (!norm.is_empty() && normalize_service_key(disp) == norm)
+            })
+            .collect();
+        by_display.sort_by(|a, b| compare_login_entries(a.0, a.1, b.0, b.1));
+        by_display.first().map(|(id, _)| (*id).clone())
     }
 
     /// Return merged backup codes for `platform` from both `self.backups` (via resilient key
@@ -2517,6 +2671,111 @@ mod tests {
             serde_json::from_str(r#"{"email":"old@example.com","password":"pw"}"#)
                 .expect("legacy entry");
         assert_eq!(legacy.icon, None);
+        assert!(legacy.name.is_empty());
+        assert_eq!(legacy.display_name("LegacyService"), "LegacyService");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn duplicate_display_names_crud_and_legacy_vault_compat() {
+        // 1. Legacy vault JSON without any `name` field loads seamlessly
+        let legacy_json = r#"{
+            "vault": {
+                "LegacyGitHub": {
+                    "email": "old@example.com",
+                    "password": "OldPassword!123",
+                    "section": "Work"
+                }
+            }
+        }"#;
+        let mut payload: VaultPayload = serde_json::from_str(legacy_json).expect("legacy vault");
+        assert_eq!(payload.login_display_name("LegacyGitHub"), "LegacyGitHub");
+        assert!(payload.vault["LegacyGitHub"].name.is_empty());
+
+        // 2. Create two accounts with the EXACT same Display Name in different categories & icons
+        let mut main_chess = VaultEntry::default();
+        main_chess.email = "chess@example.com".to_string();
+        main_chess.password = "ChessPass!1234".to_string();
+        main_chess.section = "Chess".to_string();
+        main_chess.icon = Some("chess".to_string());
+        let id_chess = payload.upsert_login(None, "Main", main_chess);
+
+        let mut main_discord = VaultEntry::default();
+        main_discord.email = "discord@example.com".to_string();
+        main_discord.password = "DiscordPass!5678".to_string();
+        main_discord.section = "Discords".to_string();
+        main_discord.icon = Some("discord".to_string());
+        let id_discord = payload.upsert_login(None, "Main", main_discord);
+
+        assert_ne!(id_chess, id_discord);
+        assert_eq!(payload.vault.len(), 3);
+        assert_eq!(payload.login_display_name(&id_chess), "Main");
+        assert_eq!(payload.login_display_name(&id_discord), "Main");
+        assert_eq!(payload.vault[&id_chess].icon.as_deref(), Some("chess"));
+        assert_eq!(payload.vault[&id_discord].icon.as_deref(), Some("discord"));
+
+        // Matching helper finds both duplicate display names deterministically
+        let matches = payload.find_matching_login_ids("Main");
+        assert_eq!(matches.len(), 2);
+        assert!(matches.contains(&id_chess));
+        assert!(matches.contains(&id_discord));
+
+        // 3. Edit, star, and move one duplicate without affecting the other
+        let mut edited_discord = payload.vault[&id_discord].clone();
+        edited_discord.password = "RotatedDiscord!9999".to_string();
+        let id_discord_after = payload.upsert_login(Some(&id_discord), "Main", edited_discord);
+        assert_eq!(id_discord_after, id_discord);
+        assert_eq!(payload.vault[&id_chess].password, "ChessPass!1234");
+        assert_eq!(payload.vault[&id_discord].password, "RotatedDiscord!9999");
+
+        assert_eq!(
+            payload.bulk_set_starred(std::slice::from_ref(&id_discord), true, "2026-12-31T00:00:00Z"),
+            1
+        );
+        assert!(!payload.vault[&id_chess].starred);
+        assert!(payload.vault[&id_discord].starred);
+
+        assert_eq!(
+            payload.bulk_move_category(std::slice::from_ref(&id_discord), "Social", "2026-12-31T00:01:00Z"),
+            1
+        );
+        assert_eq!(payload.vault[&id_chess].section, "Chess");
+        assert_eq!(payload.vault[&id_discord].section, "Social");
+
+        // 4. Encrypted save/load roundtrip preserves both duplicates & legacy entry intact
+        let dir = std::env::temp_dir().join(format!("mp_dup_names_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("vault.enc");
+        let salt = crypto::generate_salt();
+        let params = Argon2Params {
+            m_cost: 8192,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let key = crypto::derive_key_argon2id_with_params(b"DupTestMaster#2026!", &salt, params)
+            .expect("derive");
+        save_vault(&path, key.as_ref(), salt, params, &payload)
+            .await
+            .expect("save");
+        let mut reloaded = load_vault(&path, key.as_ref()).await.expect("load");
+        assert_eq!(reloaded.vault.len(), 3);
+        assert_eq!(reloaded.login_display_name("LegacyGitHub"), "LegacyGitHub");
+        assert_eq!(reloaded.login_display_name(&id_chess), "Main");
+        assert_eq!(reloaded.login_display_name(&id_discord), "Main");
+        assert_eq!(reloaded.vault[&id_chess].icon.as_deref(), Some("chess"));
+        assert_eq!(reloaded.vault[&id_discord].icon.as_deref(), Some("discord"));
+
+        // 5. Deleting one duplicate leaves the other untouched
+        assert_eq!(
+            reloaded.bulk_delete_entries(std::slice::from_ref(&id_chess)),
+            1
+        );
+        assert!(!reloaded.vault.contains_key(&id_chess));
+        assert!(reloaded.vault.contains_key(&id_discord));
+        assert_eq!(reloaded.login_display_name(&id_discord), "Main");
+        assert_eq!(reloaded.vault[&id_discord].email, "discord@example.com");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

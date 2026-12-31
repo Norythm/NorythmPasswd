@@ -420,9 +420,10 @@ impl DerivedVaultCache {
         }
 
         self.resolved_brands.reserve(p.vault.len());
-        for (name, entry) in &p.vault {
-            let idx = brand_icons::resolve_brand_index(name, entry.icon.as_deref());
-            self.resolved_brands.insert(name.clone(), idx);
+        for (id, entry) in &p.vault {
+            let idx =
+                brand_icons::resolve_brand_index(entry.display_name(id), entry.icon.as_deref());
+            self.resolved_brands.insert(id.clone(), idx);
         }
     }
 
@@ -462,7 +463,8 @@ impl DerivedVaultCache {
         let mut entries: Vec<(&String, &VaultEntry)> = p
             .vault
             .iter()
-            .filter(|(name, entry)| {
+            .filter(|(id, entry)| {
+                let display_name = entry.display_name(id);
                 let entry_sec = if entry.section.trim().is_empty() {
                     uncat_label
                 } else {
@@ -470,12 +472,17 @@ impl DerivedVaultCache {
                 };
                 let matches_sec = section.matches_entry(entry);
                 let matches_q = q.is_empty()
-                    || name.to_lowercase().contains(&q)
+                    || display_name.to_lowercase().contains(&q)
                     || entry.email.to_lowercase().contains(&q)
                     || entry.username.to_lowercase().contains(&q)
                     || entry.phone.to_lowercase().contains(&q)
                     || entry.notes.to_lowercase().contains(&q)
-                    || entry_sec.to_lowercase().contains(&q);
+                    || entry_sec.to_lowercase().contains(&q)
+                    || entry
+                        .icon
+                        .as_deref()
+                        .map(|ic| ic.to_lowercase().contains(&q))
+                        .unwrap_or(false);
                 matches_sec && matches_q
             })
             .collect();
@@ -483,7 +490,7 @@ impl DerivedVaultCache {
         entries.sort_by(|a, b| {
             b.1.starred
                 .cmp(&a.1.starred)
-                .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
+                .then_with(|| vault::compare_login_entries(a.0, a.1, b.0, b.1))
         });
 
         self.filtered_keys = entries.iter().map(|(k, _)| (*k).clone()).collect();
@@ -532,6 +539,7 @@ pub struct EditorState {
     pub notes_content: text_editor::Content,
     pub starred: bool,
     pub icon: Option<String>,
+    pub icon_input: String,
     pub icon_picker_open: bool,
     pub icon_picker_query: String,
     pub logo_fetching: bool,
@@ -556,6 +564,7 @@ impl EditorState {
             notes_content: text_editor::Content::new(),
             starred: false,
             icon: None,
+            icon_input: String::new(),
             icon_picker_open: false,
             icon_picker_query: String::new(),
             logo_fetching: false,
@@ -563,11 +572,20 @@ impl EditorState {
         }
     }
 
-    fn from_entry(service: &str, entry: &VaultEntry) -> Self {
+    fn from_entry(id: &str, entry: &VaultEntry) -> Self {
         let (country_opt, digits) = split_phone_dial_opt(&entry.phone);
+        let icon_input = entry
+            .icon
+            .as_deref()
+            .map(|raw| {
+                raw.strip_prefix(icon_fetch::CACHED_ICON_PREFIX)
+                    .unwrap_or(raw)
+                    .to_string()
+            })
+            .unwrap_or_default();
         Self {
-            original_service: Some(service.to_string()),
-            service: service.to_string(),
+            original_service: Some(id.to_string()),
+            service: entry.display_name(id).to_string(),
             email: entry.email.clone(),
             username: entry.username.clone(),
             password: entry.password.clone(),
@@ -581,6 +599,7 @@ impl EditorState {
             notes_content: text_editor::Content::with_text(&entry.notes),
             starred: entry.starred,
             icon: entry.icon.clone(),
+            icon_input,
             icon_picker_open: false,
             icon_picker_query: String::new(),
             logo_fetching: false,
@@ -819,6 +838,7 @@ pub enum Message {
     EditorNotesAction(text_editor::Action),
     EditorStarredChanged(bool),
     ToggleEditorIconPicker,
+    EditorIconInputChanged(String),
     EditorIconQueryChanged(String),
     EditorIconSelected(Option<String>),
     FetchEditorLogo,
@@ -1063,19 +1083,6 @@ fn classify_unlock_error(err: &VaultError, invalid_password_msg: &str) -> (bool,
         VaultError::Crypto(_) => (true, invalid_password_msg.to_string()),
         other => (false, other.to_string()),
     }
-}
-
-fn has_service_name_collision(
-    vault: &HashMap<String, VaultEntry>,
-    original_service: Option<&str>,
-    target_service: &str,
-) -> bool {
-    vault.keys().any(|k| {
-        k.eq_ignore_ascii_case(target_service)
-            && original_service
-                .map(|orig| !k.eq_ignore_ascii_case(orig))
-                .unwrap_or(true)
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1679,7 +1686,8 @@ impl App {
         let mut entries: Vec<(&String, &VaultEntry)> = payload
             .vault
             .iter()
-            .filter(|(name, entry)| {
+            .filter(|(id, entry)| {
+                let display_name = entry.display_name(id);
                 let entry_sec = if entry.section.trim().is_empty() {
                     uncat_label
                 } else {
@@ -1687,19 +1695,24 @@ impl App {
                 };
                 let matches_sec = self.selected_section.matches_entry(entry);
                 let matches_q = q.is_empty()
-                    || name.to_lowercase().contains(&q)
+                    || display_name.to_lowercase().contains(&q)
                     || entry.email.to_lowercase().contains(&q)
                     || entry.username.to_lowercase().contains(&q)
                     || entry.phone.to_lowercase().contains(&q)
                     || entry.notes.to_lowercase().contains(&q)
-                    || entry_sec.to_lowercase().contains(&q);
+                    || entry_sec.to_lowercase().contains(&q)
+                    || entry
+                        .icon
+                        .as_deref()
+                        .map(|ic| ic.to_lowercase().contains(&q))
+                        .unwrap_or(false);
                 matches_sec && matches_q
             })
             .collect();
         entries.sort_by(|a, b| {
             b.1.starred
                 .cmp(&a.1.starred)
-                .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
+                .then_with(|| vault::compare_login_entries(a.0, a.1, b.0, b.1))
         });
         entries.into_iter().map(|(k, _)| k.clone()).collect()
     }
@@ -2107,8 +2120,18 @@ impl App {
                     if due {
                         if let Some((query, _)) = self.pending_auto_fetch.take() {
                             if let Some(ed) = self.editor.as_mut() {
-                                if ed.service.trim().eq_ignore_ascii_case(&query)
-                                    && ed.icon.is_none()
+                                let active_q = if !ed.icon_input.trim().is_empty() {
+                                    ed.icon_input.trim()
+                                } else {
+                                    ed.service.trim()
+                                };
+                                let already_cached = ed
+                                    .icon
+                                    .as_deref()
+                                    .map(|s| s.starts_with(icon_fetch::CACHED_ICON_PREFIX))
+                                    .unwrap_or(false);
+                                if active_q.eq_ignore_ascii_case(&query)
+                                    && !already_cached
                                     && !ed.logo_fetching
                                     && brand_icons::resolve_brand_index(&query, None).is_none()
                                 {
@@ -2258,17 +2281,20 @@ impl App {
                 let Some(svc) = self.selected_service.clone() else {
                     return Task::none();
                 };
-                let pw = self
+                let (disp, pw) = self
                     .vault_snapshot
                     .as_ref()
-                    .and_then(|v| v.vault.get(&svc))
-                    .map(|e| e.password.clone())
+                    .and_then(|v| {
+                        v.vault
+                            .get(&svc)
+                            .map(|e| (e.display_name(&svc).to_string(), e.password.clone()))
+                    })
                     .unwrap_or_default();
                 if pw.is_empty() {
                     return Task::none();
                 }
                 self.update(Message::CopySecret {
-                    label: format!("{svc} {}", tr(self.lang, Key::Password)),
+                    label: format!("{disp} {}", tr(self.lang, Key::Password)),
                     value: pw,
                     copy_id: Some(format!("detail:pw:{svc}")),
                 })
@@ -2284,23 +2310,25 @@ impl App {
                 let Some(svc) = self.selected_service.clone() else {
                     return Task::none();
                 };
-                let val = self
+                let (disp, val) = self
                     .vault_snapshot
                     .as_ref()
-                    .and_then(|v| v.vault.get(&svc))
-                    .map(|e| {
-                        if !e.email.is_empty() {
-                            e.email.clone()
-                        } else {
-                            e.username.clone()
-                        }
+                    .and_then(|v| {
+                        v.vault.get(&svc).map(|e| {
+                            let target = if !e.email.is_empty() {
+                                e.email.clone()
+                            } else {
+                                e.username.clone()
+                            };
+                            (e.display_name(&svc).to_string(), target)
+                        })
                     })
                     .unwrap_or_default();
                 if val.is_empty() {
                     return Task::none();
                 }
                 self.update(Message::CopySecret {
-                    label: format!("{svc} {}", tr(self.lang, Key::EmailLabel)),
+                    label: format!("{disp} {}", tr(self.lang, Key::EmailLabel)),
                     value: val,
                     copy_id: Some(format!("detail:email:{svc}")),
                 })
@@ -2313,18 +2341,24 @@ impl App {
                 let Some(svc) = self.selected_service.clone() else {
                     return Task::none();
                 };
-                let secret = self
+                let (disp, secret) = self
                     .vault_snapshot
                     .as_ref()
-                    .and_then(|v| v.vault.get(&svc))
-                    .map(|e| e.totp_secret.trim().to_string())
+                    .and_then(|v| {
+                        v.vault.get(&svc).map(|e| {
+                            (
+                                e.display_name(&svc).to_string(),
+                                e.totp_secret.trim().to_string(),
+                            )
+                        })
+                    })
                     .unwrap_or_default();
                 if secret.is_empty() {
                     return Task::none();
                 }
                 match totp::generate_totp_at(&secret, self.now_unix) {
                     Ok(code) => self.update(Message::CopySecret {
-                        label: format!("{svc} 2FA"),
+                        label: format!("{disp} 2FA"),
                         value: code.code,
                         copy_id: Some(format!("detail:totp:{svc}")),
                     }),
@@ -3718,15 +3752,17 @@ impl App {
             Message::EditorServiceChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.service = v.clone();
-                    ed.logo_fetch_error = None;
-                    if self.auto_fetch_logos
-                        && ed.icon.is_none()
-                        && brand_icons::resolve_brand_index(&v, None).is_none()
-                        && icon_fetch::normalize_domain_candidate(&v).is_some()
-                    {
-                        self.pending_auto_fetch = Some((v.trim().to_string(), Instant::now()));
-                    } else {
-                        self.pending_auto_fetch = None;
+                    if ed.icon_input.trim().is_empty() {
+                        ed.logo_fetch_error = None;
+                        if self.auto_fetch_logos
+                            && ed.icon.is_none()
+                            && brand_icons::resolve_brand_index(&v, None).is_none()
+                            && icon_fetch::normalize_domain_candidate(&v).is_some()
+                        {
+                            self.pending_auto_fetch = Some((v.trim().to_string(), Instant::now()));
+                        } else {
+                            self.pending_auto_fetch = None;
+                        }
                     }
                 }
                 Task::none()
@@ -3843,6 +3879,40 @@ impl App {
                 }
                 Task::none()
             }
+            Message::EditorIconInputChanged(v) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.icon_input = v.clone();
+                    ed.logo_fetch_error = None;
+                    let trimmed = v.trim();
+                    if trimmed.is_empty() {
+                        ed.icon = None;
+                        self.pending_auto_fetch = None;
+                    } else if trimmed.starts_with(icon_fetch::CACHED_ICON_PREFIX)
+                        || brand_icons::resolve_brand_index("", Some(trimmed)).is_some()
+                    {
+                        ed.icon = Some(trimmed.to_string());
+                        self.pending_auto_fetch = None;
+                    } else if let Some(slug) = icon_fetch::normalize_domain_candidate(trimmed) {
+                        if icon_fetch::cached_logo_handle(&slug).is_some() {
+                            ed.icon =
+                                Some(format!("{}{slug}", icon_fetch::CACHED_ICON_PREFIX));
+                            self.pending_auto_fetch = None;
+                        } else {
+                            ed.icon = Some(trimmed.to_string());
+                            if self.auto_fetch_logos {
+                                self.pending_auto_fetch =
+                                    Some((trimmed.to_string(), Instant::now()));
+                            } else {
+                                self.pending_auto_fetch = None;
+                            }
+                        }
+                    } else {
+                        ed.icon = Some(trimmed.to_string());
+                        self.pending_auto_fetch = None;
+                    }
+                }
+                Task::none()
+            }
             Message::EditorIconQueryChanged(q) => {
                 if let Some(ed) = self.editor.as_mut() {
                     ed.icon_picker_query = q;
@@ -3851,7 +3921,16 @@ impl App {
             }
             Message::EditorIconSelected(icon_id) => {
                 if let Some(ed) = self.editor.as_mut() {
-                    ed.icon = icon_id.filter(|s| !s.trim().is_empty());
+                    let cleaned = icon_id.filter(|s| !s.trim().is_empty());
+                    ed.icon_input = cleaned
+                        .as_deref()
+                        .map(|raw| {
+                            raw.strip_prefix(icon_fetch::CACHED_ICON_PREFIX)
+                                .unwrap_or(raw)
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    ed.icon = cleaned;
                     ed.icon_picker_open = false;
                     ed.icon_picker_query.clear();
                     ed.logo_fetch_error = None;
@@ -3864,10 +3943,18 @@ impl App {
                     return Task::none();
                 }
                 let query = match self.editor.as_mut() {
-                    Some(ed) if !ed.logo_fetching && !ed.service.trim().is_empty() => {
+                    Some(ed) if !ed.logo_fetching => {
+                        let candidate = if !ed.icon_input.trim().is_empty() {
+                            ed.icon_input.trim().to_string()
+                        } else {
+                            ed.service.trim().to_string()
+                        };
+                        if candidate.is_empty() {
+                            return Task::none();
+                        }
                         ed.logo_fetching = true;
                         ed.logo_fetch_error = None;
-                        ed.service.trim().to_string()
+                        candidate
                     }
                     _ => return Task::none(),
                 };
@@ -3893,9 +3980,16 @@ impl App {
                 }
                 if let Some(ed) = self.editor.as_mut() {
                     ed.logo_fetching = false;
-                    if ed.service.trim().eq_ignore_ascii_case(&query) {
+                    let matches_input = ed.icon_input.trim().eq_ignore_ascii_case(&query)
+                        || (ed.icon_input.trim().is_empty()
+                            && ed.service.trim().eq_ignore_ascii_case(&query));
+                    if matches_input {
                         match result {
                             Ok(cached_id) => {
+                                ed.icon_input = cached_id
+                                    .strip_prefix(icon_fetch::CACHED_ICON_PREFIX)
+                                    .unwrap_or(&cached_id)
+                                    .to_string();
                                 ed.icon = Some(cached_id);
                                 ed.logo_fetch_error = None;
                             }
@@ -4090,19 +4184,6 @@ impl App {
                     return Task::none();
                 };
 
-                if has_service_name_collision(
-                    &next_payload.vault,
-                    ed.original_service.as_deref(),
-                    &service_name,
-                ) {
-                    let msg = match self.lang {
-                        Lang::En => format!("An account named '{service_name}' already exists"),
-                        Lang::Ar => format!("يوجد حساب باسم '{service_name}' بالفعل"),
-                    };
-                    self.show_toast(msg, true);
-                    return Task::none();
-                }
-
                 let notes_text = ed.notes_content.text().trim_end_matches('\n').to_string();
                 let phone_combined = combine_phone_dial(&ed.phone_country, &ed.phone_digits);
                 let section_trimmed = ed.section.trim().to_string();
@@ -4112,14 +4193,11 @@ impl App {
 
                 let mut entry = ed
                     .original_service
-                    .as_ref()
-                    .and_then(|old| next_payload.vault.remove(old))
+                    .as_deref()
+                    .and_then(|old_id| next_payload.vault.get(old_id).cloned())
                     .unwrap_or_default();
 
-                if let Some(ref old_service) = ed.original_service {
-                    next_payload.rename_backup_codes_key(old_service, &service_name);
-                }
-
+                entry.name = service_name.clone();
                 entry.email = email_trimmed;
                 entry.username = ed.username.trim().to_string();
                 entry.password = ed.password.clone();
@@ -4128,12 +4206,22 @@ impl App {
                 entry.phone = phone_combined;
                 entry.notes = notes_text;
                 entry.starred = ed.starred;
-                entry.icon = ed.icon.clone().filter(|s| !s.trim().is_empty());
+                entry.icon = ed
+                    .icon
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 entry.last_modified = audit::Utc::now().to_rfc3339();
 
-                next_payload.vault.insert(service_name.clone(), entry);
+                // Keep internal ID stable when editing, or allocate a unique ID for duplicate names.
+                let saved_id = next_payload.upsert_login(
+                    ed.original_service.as_deref(),
+                    &service_name,
+                    entry,
+                );
                 // Keep editor draft alive until VaultSaved(Ok) confirms persistence.
-                self.pending_editor_save = Some(service_name);
+                self.pending_editor_save = Some(saved_id);
                 self.persist_payload(next_payload)
             }
 
@@ -8348,20 +8436,48 @@ mod tests {
     }
 
     #[test]
-    fn service_name_collision_prevents_silent_overwrite() {
-        let mut map = HashMap::new();
-        map.insert("GitHub".to_string(), VaultEntry::default());
-        map.insert("GitLab".to_string(), VaultEntry::default());
+    fn duplicate_display_names_save_independently_with_stable_ids() {
+        let mut payload = VaultPayload::default();
 
-        // New entry colliding case-insensitively is blocked
-        assert!(has_service_name_collision(&map, None, "github"));
-        // New distinct entry is allowed
-        assert!(!has_service_name_collision(&map, None, "Bitbucket"));
-        // Renaming GitHub -> GitLab collides with existing GitLab
-        assert!(has_service_name_collision(&map, Some("GitHub"), "gitlab"));
-        // Editing GitHub in place (or changing case GitHub -> github) is allowed
-        assert!(!has_service_name_collision(&map, Some("GitHub"), "GitHub"));
-        assert!(!has_service_name_collision(&map, Some("GitHub"), "github"));
+        let mut chess_main = VaultEntry::default();
+        chess_main.section = "Chess".to_string();
+        chess_main.icon = Some("chess".to_string());
+        chess_main.email = "chess@example.com".to_string();
+        let id1 = payload.upsert_login(None, "Main", chess_main);
+
+        let mut discord_main = VaultEntry::default();
+        discord_main.section = "Discords".to_string();
+        discord_main.icon = Some("discord".to_string());
+        discord_main.email = "discord@example.com".to_string();
+        let id2 = payload.upsert_login(None, "Main", discord_main);
+
+        assert_ne!(id1, id2);
+        assert_eq!(payload.vault.len(), 2);
+        assert_eq!(payload.login_display_name(&id1), "Main");
+        assert_eq!(payload.login_display_name(&id2), "Main");
+
+        // DerivedVaultCache resolves each account's own icon independently by internal ID
+        let mut cache = DerivedVaultCache::default();
+        cache.sync_filter(1, Some(&payload), "", &SectionFilter::All, Lang::En);
+        assert_eq!(cache.filtered_keys.len(), 2);
+        let chess_idx = brand_icons::resolve_brand_index("Main", Some("chess"));
+        let discord_idx = brand_icons::resolve_brand_index("Main", Some("discord"));
+        assert_ne!(chess_idx, discord_idx);
+        assert_eq!(cache.resolved_brands.get(&id1).copied().flatten(), chess_idx);
+        assert_eq!(cache.resolved_brands.get(&id2).copied().flatten(), discord_idx);
+
+        // Editing id2 keeps its internal ID stable even when renamed to another duplicate
+        let mut ed = EditorState::from_entry(&id2, &payload.vault[&id2]);
+        assert_eq!(ed.service, "Main");
+        assert_eq!(ed.icon_input, "discord");
+        ed.email = "updated@example.com".to_string();
+        let mut updated = payload.vault[&id2].clone();
+        updated.email = ed.email.clone();
+        let id2_after = payload.upsert_login(ed.original_service.as_deref(), &ed.service, updated);
+        assert_eq!(id2_after, id2);
+        assert_eq!(payload.vault.len(), 2);
+        assert_eq!(payload.vault[&id1].email, "chess@example.com");
+        assert_eq!(payload.vault[&id2].email, "updated@example.com");
     }
 
     #[test]

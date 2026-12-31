@@ -363,8 +363,9 @@ pub fn match_accounts_for_autofill(
 
     let mut ranked: Vec<(bool, AutofillMatch)> = Vec::new();
 
-    for (platform, entry) in &payload.vault {
-        let (platform_host, platform_norm) = normalize_web_domain(platform);
+    for (id, entry) in &payload.vault {
+        let display_name = entry.display_name(id);
+        let (platform_host, platform_norm) = normalize_web_domain(display_name);
         let email_lower = entry.email.to_lowercase();
         let notes_lower = entry.notes.to_lowercase();
 
@@ -415,12 +416,12 @@ pub fn match_accounts_for_autofill(
             }
         };
 
-        let backup_codes_count = payload.get_backup_codes_for(platform).len();
+        let backup_codes_count = payload.get_backup_codes_for(id).len();
 
         ranked.push((
             entry.starred,
             AutofillMatch {
-                platform: platform.clone(),
+                platform: display_name.to_string(),
                 email: entry.email.clone(),
                 password: entry.password.clone(),
                 totp_code,

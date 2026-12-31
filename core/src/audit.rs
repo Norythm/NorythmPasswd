@@ -136,6 +136,12 @@ pub fn audit_vault(payload: &VaultPayload, now_utc: DateTime<Utc>) -> AuditRepor
     weak_entries.sort_by(|a, b| {
         a.entropy_bits
             .total_cmp(&b.entropy_bits)
+            .then_with(|| {
+                crate::vault::natural_cmp_ignore_ascii_case(
+                    payload.login_display_name(&a.platform),
+                    payload.login_display_name(&b.platform),
+                )
+            })
             .then_with(|| a.platform.cmp(&b.platform))
     });
 
@@ -143,7 +149,13 @@ pub fn audit_vault(payload: &VaultPayload, now_utc: DateTime<Utc>) -> AuditRepor
         .into_values()
         .filter(|platforms| platforms.len() >= 2)
         .map(|mut platforms| {
-            platforms.sort();
+            platforms.sort_by(|a, b| {
+                crate::vault::natural_cmp_ignore_ascii_case(
+                    payload.login_display_name(a),
+                    payload.login_display_name(b),
+                )
+                .then_with(|| a.cmp(b))
+            });
             ReusedGroup { platforms }
         })
         .collect();
@@ -152,9 +164,21 @@ pub fn audit_vault(payload: &VaultPayload, now_utc: DateTime<Utc>) -> AuditRepor
     stale_entries.sort_by(|a, b| {
         b.age_days
             .cmp(&a.age_days)
+            .then_with(|| {
+                crate::vault::natural_cmp_ignore_ascii_case(
+                    payload.login_display_name(&a.platform),
+                    payload.login_display_name(&b.platform),
+                )
+            })
             .then_with(|| a.platform.cmp(&b.platform))
     });
-    missing_totp.sort();
+    missing_totp.sort_by(|a, b| {
+        crate::vault::natural_cmp_ignore_ascii_case(
+            payload.login_display_name(a),
+            payload.login_display_name(b),
+        )
+        .then_with(|| a.cmp(b))
+    });
 
     let reused_entry_count: usize = reused_groups.iter().map(|g| g.platforms.len()).sum();
     let total_f = total_entries as f64;

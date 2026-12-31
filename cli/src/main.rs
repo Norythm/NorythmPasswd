@@ -671,10 +671,15 @@ fn read_vault_archive(path: &Path) -> Result<(String, Vec<u8>), String> {
 fn format_txt_vault(payload: &VaultPayload) -> String {
     let mut out = format!("=== PASSWORDS VAULT (Total: {}) ===\n\n", payload.vault.len());
     let mut sorted: Vec<(&String, &VaultEntry)> = payload.vault.iter().collect();
-    sorted.sort_by(|a, b| a.1.section.cmp(&b.1.section).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    sorted.sort_by(|a, b| {
+        a.1.section
+            .cmp(&b.1.section)
+            .then_with(|| vault::compare_login_entries(a.0, a.1, b.0, b.1))
+    });
 
     let mut current_sec = String::new();
-    for (name, entry) in sorted {
+    for (id, entry) in sorted {
+        let name = entry.display_name(id);
         let sec = if entry.section.is_empty() { "Uncategorized".to_string() } else { entry.section.clone() };
         if sec != current_sec {
             current_sec = sec;
@@ -700,10 +705,9 @@ fn format_txt_vault(payload: &VaultPayload) -> String {
         for cf in &entry.custom_fields {
             out.push_str(&format!("{:<12}: {}\n", cf.key, cf.value));
         }
-        if let Some(codes) = payload.backups.get(name) {
-            if !codes.is_empty() {
-                out.push_str(&format!("Backup Codes: {}\n", codes.join(", ")));
-            }
+        let codes = payload.get_backup_codes_for(id);
+        if !codes.is_empty() {
+            out.push_str(&format!("Backup Codes: {}\n", codes.join(", ")));
         }
         out.push_str("----------------------------------------\n\n");
     }
@@ -729,10 +733,15 @@ fn format_txt_vault(payload: &VaultPayload) -> String {
 fn format_md_vault(payload: &VaultPayload) -> String {
     let mut out = format!("# Complete Passwords & 2FA Vault\n\n> Total Accounts: {}\n\n", payload.vault.len());
     let mut sorted: Vec<(&String, &VaultEntry)> = payload.vault.iter().collect();
-    sorted.sort_by(|a, b| a.1.section.cmp(&b.1.section).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    sorted.sort_by(|a, b| {
+        a.1.section
+            .cmp(&b.1.section)
+            .then_with(|| vault::compare_login_entries(a.0, a.1, b.0, b.1))
+    });
 
     let mut current_sec = String::new();
-    for (name, entry) in sorted {
+    for (id, entry) in sorted {
+        let name = entry.display_name(id);
         let sec = if entry.section.is_empty() { "Uncategorized".to_string() } else { entry.section.clone() };
         if sec != current_sec {
             current_sec = sec;
@@ -758,12 +767,11 @@ fn format_md_vault(payload: &VaultPayload) -> String {
         for cf in &entry.custom_fields {
             out.push_str(&format!("- **{}**: `{}`\n", cf.key, cf.value));
         }
-        if let Some(codes) = payload.backups.get(name) {
-            if !codes.is_empty() {
-                out.push_str("- **🛡️ 2FA Backup Recovery Codes**:\n");
-                for c in codes {
-                    out.push_str(&format!("  - `{}`\n", c));
-                }
+        let codes = payload.get_backup_codes_for(id);
+        if !codes.is_empty() {
+            out.push_str("- **🛡️ 2FA Backup Recovery Codes**:\n");
+            for c in codes {
+                out.push_str(&format!("  - `{}`\n", c));
             }
         }
         out.push('\n');
@@ -917,40 +925,114 @@ fn normalize_service_name(s: &str) -> String {
     s.trim().to_lowercase().replace([' ', '_'], "-")
 }
 
+fn format_cli_account_label(payload: &VaultPayload, id: &str) -> String {
+    let Some(entry) = payload.vault.get(id) else {
+        return id.to_string();
+    };
+    let disp = entry.display_name(id);
+    let duplicate_count = payload
+        .vault
+        .iter()
+        .filter(|(k, e)| e.display_name(k).eq_ignore_ascii_case(disp))
+        .count();
+    if duplicate_count <= 1 {
+        return disp.to_string();
+    }
+    let mut meta = Vec::new();
+    if !entry.email.is_empty() {
+        meta.push(entry.email.as_str());
+    } else if !entry.username.is_empty() {
+        meta.push(entry.username.as_str());
+    }
+    if !entry.section.is_empty() {
+        meta.push(entry.section.as_str());
+    }
+    if meta.is_empty() {
+        format!("{disp} ({id})")
+    } else {
+        format!("{disp} ({})", meta.join(" · "))
+    }
+}
+
 fn find_vault_account<'a>(
     vault: &'a HashMap<String, VaultEntry>,
     query: &str,
 ) -> Option<(&'a String, &'a VaultEntry)> {
-    let norm = normalize_service_name(query);
-    if let Some(pair) = vault.iter().find(|(k, _)| k.eq_ignore_ascii_case(query) || normalize_service_name(k) == norm) {
-        return Some(pair);
+    let q = query.trim();
+    if q.is_empty() {
+        return None;
     }
-    let lower = query.to_lowercase();
-    let matches: Vec<(&'a String, &'a VaultEntry)> = vault
+    // Exact internal ID match resolves unambiguously (e.g. LOGIN_... copied from `np list`)
+    if q.starts_with("LOGIN_") {
+        if let Some(pair) = vault.get_key_value(q) {
+            return Some(pair);
+        }
+    }
+
+    let norm = normalize_service_name(q);
+    let mut exact_matches: Vec<(&'a String, &'a VaultEntry)> = vault
         .iter()
-        .filter(|(k, _)| {
-            let k_norm = normalize_service_name(k);
-            k.to_lowercase().contains(&lower) || k_norm.contains(&norm)
+        .filter(|(k, e)| {
+            let disp = e.display_name(k);
+            k.eq_ignore_ascii_case(q)
+                || disp.eq_ignore_ascii_case(q)
+                || normalize_service_name(k) == norm
+                || normalize_service_name(disp) == norm
         })
         .collect();
+    exact_matches.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
+
+    let matches = if !exact_matches.is_empty() {
+        exact_matches
+    } else {
+        let lower = q.to_lowercase();
+        let mut partial: Vec<(&'a String, &'a VaultEntry)> = vault
+            .iter()
+            .filter(|(k, e)| {
+                let disp = e.display_name(k);
+                k.to_lowercase().contains(&lower)
+                    || disp.to_lowercase().contains(&lower)
+                    || normalize_service_name(k).contains(&norm)
+                    || normalize_service_name(disp).contains(&norm)
+            })
+            .collect();
+        partial.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
+        partial
+    };
+
     if matches.len() == 1 {
         Some(matches[0])
     } else if matches.is_empty() {
         None
     } else {
         println!("\n{}", format!("Multiple accounts found for '{}':", query).yellow().bold());
-        for (i, (m_name, m_entry)) in matches.iter().enumerate() {
-            let email_str = if m_entry.email.is_empty() {
-                "".to_string()
-            } else {
+        for (i, (m_id, m_entry)) in matches.iter().enumerate() {
+            let disp = m_entry.display_name(m_id);
+            let email_str = if !m_entry.email.is_empty() {
                 format!(" ({})", m_entry.email)
+            } else if !m_entry.username.is_empty() {
+                format!(" ({})", m_entry.username)
+            } else {
+                String::new()
             };
             let sec_str = if m_entry.section.is_empty() {
-                "".to_string()
+                String::new()
             } else {
                 format!(" [{}]", m_entry.section.magenta())
             };
-            println!("  [{}] {}{}{}", i + 1, m_name.cyan().bold(), email_str.dimmed(), sec_str);
+            let id_str = if m_id.as_str() != disp {
+                format!(" {{{}}}", m_id.dimmed())
+            } else {
+                String::new()
+            };
+            println!(
+                "  [{}] {}{}{}{}",
+                i + 1,
+                disp.cyan().bold(),
+                email_str.dimmed(),
+                sec_str,
+                id_str
+            );
         }
         let choice = prompt_line(&format!("\nSelect account [1-{}] (default: 1): ", matches.len()));
         let sel_idx = choice.parse::<usize>().unwrap_or(1);
@@ -1464,12 +1546,19 @@ async fn main() {
             let mut matched: Vec<(&String, &VaultEntry)> = payload
                 .vault
                 .iter()
-                .filter(|(name, entry)| {
+                .filter(|(id, entry)| {
+                    let disp = entry.display_name(id);
                     let matches_q = q.is_empty()
-                        || name.to_lowercase().contains(&q)
+                        || id.to_lowercase().contains(&q)
+                        || disp.to_lowercase().contains(&q)
                         || entry.email.to_lowercase().contains(&q)
                         || entry.username.to_lowercase().contains(&q)
-                        || entry.section.to_lowercase().contains(&q);
+                        || entry.section.to_lowercase().contains(&q)
+                        || entry
+                            .icon
+                            .as_deref()
+                            .map(|ic| ic.to_lowercase().contains(&q))
+                            .unwrap_or(false);
                     let matches_sec =
                         sec_filter.is_empty() || entry.section.to_lowercase() == sec_filter;
                     matches_q && matches_sec
@@ -1480,7 +1569,7 @@ async fn main() {
                 a.1.section
                     .cmp(&b.1.section)
                     .then_with(|| b.1.starred.cmp(&a.1.starred))
-                    .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+                    .then_with(|| vault::compare_login_entries(a.0, a.1, b.0, b.1))
             });
 
             if matched.is_empty() {
@@ -1496,7 +1585,8 @@ async fn main() {
             );
 
             let mut current_section = String::new();
-            for (name, entry) in matched {
+            for (id, entry) in matched {
+                let disp = entry.display_name(id);
                 let sec = if entry.section.is_empty() {
                     "Uncategorized".to_string()
                 } else {
@@ -1516,17 +1606,23 @@ async fn main() {
                 } else {
                     "-".dimmed()
                 };
+                let id_hint = if id.as_str() != disp {
+                    format!(" {}", format!("{{{id}}}").dimmed())
+                } else {
+                    String::new()
+                };
 
                 println!(
-                    "  {}[{}] {}  ({})",
+                    "  {}[{}] {}  ({}){}",
                     star,
-                    name.bold().cyan(),
+                    disp.bold().cyan(),
                     email_str,
                     if entry.password.is_empty() {
                         "no password".dimmed()
                     } else {
                         "••••••••".dimmed()
-                    }
+                    },
+                    id_hint
                 );
             }
             println!();
@@ -1596,15 +1692,19 @@ async fn main() {
             let payload = loaded.payload;
 
             let service_str = service.join(" ");
-            let (name, entry) = match find_vault_account(&payload.vault, &service_str) {
+            let (id, entry) = match find_vault_account(&payload.vault, &service_str) {
                 Some(pair) => pair,
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_str);
                     std::process::exit(1);
                 }
             };
+            let display_name = entry.display_name(id);
 
-            println!("\n{}", format!("=== {} ===", name).bold().cyan());
+            println!("\n{}", format!("=== {} ===", display_name).bold().cyan());
+            if id.as_str() != display_name {
+                println!("{}: {}", "ID".dimmed(), id.dimmed());
+            }
             if !entry.section.is_empty() {
                 println!("{}: {}", "Section".dimmed(), entry.section);
             }
@@ -1638,7 +1738,7 @@ async fn main() {
                 }
             }
 
-            let entry_backup_codes = payload.get_backup_codes_for(name);
+            let entry_backup_codes = payload.get_backup_codes_for(id);
             if !entry_backup_codes.is_empty() {
                 if codes || show {
                     println!(
@@ -1676,10 +1776,10 @@ async fn main() {
                 } else {
                     entry.username.as_str()
                 };
-                copy_to_clipboard_with_timeout(target, &format!("{} (email)", name), 20);
+                copy_to_clipboard_with_timeout(target, &format!("{} (email)", display_name), 20);
             } else if totp {
                 if let Some((ref code, _)) = live_totp {
-                    copy_to_clipboard_with_timeout(code, &format!("{} (2FA code)", name), 20);
+                    copy_to_clipboard_with_timeout(code, &format!("{} (2FA code)", display_name), 20);
                 } else {
                     eprintln!("{}", "No valid 2FA secret configured for this account.".red());
                     std::process::exit(1);
@@ -1688,7 +1788,7 @@ async fn main() {
                 if let Some(first_code) = entry_backup_codes.first() {
                     copy_to_clipboard_with_timeout(
                         first_code,
-                        &format!("{} (Backup Code #1)", name),
+                        &format!("{} (Backup Code #1)", display_name),
                         20,
                     );
                 } else {
@@ -1696,7 +1796,7 @@ async fn main() {
                     std::process::exit(1);
                 }
             } else {
-                copy_to_clipboard_with_timeout(&entry.password, name, 20);
+                copy_to_clipboard_with_timeout(&entry.password, display_name, 20);
             }
             println!();
         }
@@ -1712,22 +1812,23 @@ async fn main() {
             let payload = loaded.payload;
 
             let service_str = service.join(" ");
-            let (name, entry) = match find_vault_account(&payload.vault, &service_str) {
+            let (id, entry) = match find_vault_account(&payload.vault, &service_str) {
                 Some(pair) => pair,
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_str);
                     std::process::exit(1);
                 }
             };
+            let display_name = entry.display_name(id);
 
             if entry.totp_secret.is_empty() {
-                eprintln!("{}: No 2FA secret configured for '{}'.", "Error".red().bold(), name);
+                eprintln!("{}: No 2FA secret configured for '{}'.", "Error".red().bold(), display_name);
                 std::process::exit(1);
             }
 
             if let Some((code, ttl)) = generate_totp_code(&entry.totp_secret) {
-                println!("\n🔑 Live 2FA for {}: {} (valid for {}s)", name.bold().cyan(), code.bold().green(), ttl);
-                copy_to_clipboard_with_timeout(&code, &format!("{} (2FA)", name), 20);
+                println!("\n🔑 Live 2FA for {}: {} (valid for {}s)", display_name.bold().cyan(), code.bold().green(), ttl);
+                copy_to_clipboard_with_timeout(&code, &format!("{} (2FA)", display_name), 20);
             } else {
                 eprintln!("{}: Failed to generate 2FA code from secret.", "Error".red().bold());
                 std::process::exit(1);
@@ -1910,6 +2011,10 @@ async fn main() {
 
             for (name, codes, matched) in &all_groups {
                 let acc_key = matched.as_deref().unwrap_or(name.as_str());
+                let display_label = matched
+                    .as_deref()
+                    .map(|id| payload.login_display_name(id))
+                    .unwrap_or(name.as_str());
                 let linked_account = if let Some(acc) = payload.vault.get(acc_key) {
                     if !acc.email.is_empty() {
                         format!(" [{}]", acc.email.dimmed())
@@ -1922,7 +2027,7 @@ async fn main() {
 
                 println!(
                     "  🔑 {:<30} {}{}",
-                    name.bold().cyan(),
+                    display_label.bold().cyan(),
                     format!("({} codes)", codes.len()).yellow(),
                     linked_account
                 );
@@ -1954,15 +2059,6 @@ async fn main() {
                     n
                 }
             };
-
-            if payload.vault.keys().any(|k| k.eq_ignore_ascii_case(&name)) {
-                eprintln!(
-                    "{} Service '{}' already exists. Use 'np edit' instead.",
-                    "Error:".red().bold(),
-                    name
-                );
-                std::process::exit(1);
-            }
 
             let email = prompt_line("Email [optional]: ");
             let username = prompt_line("Username [optional]: ");
@@ -2031,6 +2127,7 @@ async fn main() {
             let now = audit::Utc::now().to_rfc3339();
 
             let entry = VaultEntry {
+                name: name.clone(),
                 email,
                 username,
                 password,
@@ -2046,17 +2143,26 @@ async fn main() {
                 last_modified: now,
             };
 
-            payload.vault.insert(name.clone(), entry);
+            let inserted_id = payload.insert_login(&name, entry);
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
                 std::process::exit(1);
             }
 
-            println!(
-                "{} Account '{}' added successfully!",
-                "✔".green().bold(),
-                name.cyan()
-            );
+            if inserted_id != name {
+                println!(
+                    "{} Account '{}' added successfully! (ID: {})",
+                    "✔".green().bold(),
+                    name.cyan(),
+                    inserted_id.dimmed()
+                );
+            } else {
+                println!(
+                    "{} Account '{}' added successfully!",
+                    "✔".green().bold(),
+                    name.cyan()
+                );
+            }
         }
 
         Commands::Edit { service } => {
@@ -2074,7 +2180,7 @@ async fn main() {
                 service.join(" ")
             };
 
-            let target_name = match find_vault_account(&loaded.payload.vault, &service_query) {
+            let target_id = match find_vault_account(&loaded.payload.vault, &service_query) {
                 Some((k, _)) => k.clone(),
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_query);
@@ -2083,10 +2189,18 @@ async fn main() {
             };
 
             let mut added_category = None;
+            let final_display_name: String;
             {
-                let entry = loaded.payload.vault.get_mut(&target_name).unwrap();
+                let entry = loaded.payload.vault.get_mut(&target_id).unwrap();
+                let current_display = entry.display_name(&target_id).to_string();
 
-                println!("Editing '{}' (press [Enter] to keep current value):", target_name.cyan().bold());
+                println!("Editing '{}' (press [Enter] to keep current value):", current_display.cyan().bold());
+                let new_name = prompt_line(&format!("Name [{}]: ", current_display));
+                if !new_name.is_empty() {
+                    entry.name = new_name;
+                }
+                final_display_name = entry.display_name(&target_id).to_string();
+
                 let new_email = prompt_line(&format!("Email [{}]: ", entry.email));
                 if !new_email.is_empty() {
                     entry.email = new_email;
@@ -2129,7 +2243,7 @@ async fn main() {
                 std::process::exit(1);
             }
 
-            println!("{} Account '{}' updated!", "✔".green().bold(), target_name.cyan());
+            println!("{} Account '{}' updated!", "✔".green().bold(), final_display_name.cyan());
         }
 
         Commands::Rm { service, force } => {
@@ -2142,8 +2256,8 @@ async fn main() {
             };
 
             let service_query = service.join(" ");
-            let target_name = match find_vault_account(&loaded.payload.vault, &service_query) {
-                Some((k, _)) => k.clone(),
+            let (target_id, display_label) = match find_vault_account(&loaded.payload.vault, &service_query) {
+                Some((k, _)) => (k.clone(), format_cli_account_label(&loaded.payload, k)),
                 None => {
                     eprintln!("{}: Account '{}' not found.", "Error".red().bold(), service_query);
                     std::process::exit(1);
@@ -2153,7 +2267,7 @@ async fn main() {
             if !force {
                 let confirm = prompt_line(&format!(
                     "Are you sure you want to delete '{}'? (y/N): ",
-                    target_name.red().bold()
+                    display_label.red().bold()
                 ));
                 if !confirm.eq_ignore_ascii_case("y") && !confirm.eq_ignore_ascii_case("yes") {
                     println!("Aborted.");
@@ -2161,13 +2275,13 @@ async fn main() {
                 }
             }
 
-            loaded.payload.vault.remove(&target_name);
+            loaded.payload.vault.remove(&target_id);
             if let Err(e) = save_vault_and_sync(&vault_path, &salt_path, &loaded).await {
                 eprintln!("{}: {}", "Failed to save vault".red().bold(), e);
                 std::process::exit(1);
             }
 
-            println!("{} Account '{}' deleted.", "✔".green().bold(), target_name.cyan());
+            println!("{} Account '{}' deleted.", "✔".green().bold(), display_label.cyan());
         }
 
         Commands::Backup { destination } => {
@@ -2528,9 +2642,10 @@ async fn main() {
                 println!("  {} None", "✔".green());
             } else {
                 for w in &report.weak_entries {
+                    let label = format_cli_account_label(&loaded.payload, &w.platform);
                     println!(
                         "  - {} ({}, {:.1} bits)",
-                        w.platform.cyan(),
+                        label.cyan(),
                         w.tier,
                         w.entropy_bits
                     );
@@ -2546,7 +2661,12 @@ async fn main() {
                 println!("  {} None", "✔".green());
             } else {
                 for (idx, group) in report.reused_groups.iter().enumerate() {
-                    println!("  [{}] {}", idx + 1, group.platforms.join(", ").cyan());
+                    let labels: Vec<String> = group
+                        .platforms
+                        .iter()
+                        .map(|id| format_cli_account_label(&loaded.payload, id))
+                        .collect();
+                    println!("  [{}] {}", idx + 1, labels.join(", ").cyan());
                 }
             }
 
@@ -2560,7 +2680,8 @@ async fn main() {
                 println!("  {} None", "✔".green());
             } else {
                 for s in &report.stale_entries {
-                    println!("  - {} ({} days old)", s.platform.cyan(), s.age_days);
+                    let label = format_cli_account_label(&loaded.payload, &s.platform);
+                    println!("  - {} ({} days old)", label.cyan(), s.age_days);
                 }
             }
 
@@ -2573,7 +2694,8 @@ async fn main() {
                 println!("  {} None", "✔".green());
             } else {
                 for platform in &report.missing_totp {
-                    println!("  - {}", platform.cyan());
+                    let label = format_cli_account_label(&loaded.payload, platform);
+                    println!("  - {}", label.cyan());
                 }
             }
 
@@ -2593,9 +2715,10 @@ async fn main() {
                             println!("  {} No breached passwords found.", "✔".green());
                         } else {
                             for b in &breached {
+                                let label = format_cli_account_label(&loaded.payload, &b.platform);
                                 println!(
                                     "  - {} (seen {} times in breaches)",
-                                    b.platform.red().bold(),
+                                    label.red().bold(),
                                     b.breach_count
                                 );
                             }

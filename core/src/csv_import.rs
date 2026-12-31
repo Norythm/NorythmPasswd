@@ -233,6 +233,7 @@ pub fn parse_logins_csv(content: &str) -> Result<Vec<(String, VaultEntry)>, Stri
         };
 
         let entry = VaultEntry {
+            name: final_name.clone(),
             email,
             username,
             password,
@@ -296,9 +297,10 @@ pub fn export_logins_bitwarden_csv(payload: &VaultPayload) -> String {
         "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n",
     );
     let mut sorted: Vec<(&String, &VaultEntry)> = payload.vault.iter().collect();
-    sorted.sort_by_key(|a| a.0.to_lowercase());
+    sorted.sort_by(|a, b| crate::vault::compare_login_entries(a.0, a.1, b.0, b.1));
 
-    for (name, item) in sorted {
+    for (id, item) in sorted {
+        let name = item.display_name(id);
         let folder = if item.section.trim().is_empty() {
             "Uncategorized"
         } else {

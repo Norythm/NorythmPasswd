@@ -65,6 +65,64 @@ pub struct WorkspaceCategoryEditorView<'a> {
     pub popover_slide: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountPickOption {
+    id: String,
+    label: String,
+}
+
+impl std::fmt::Display for AccountPickOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn account_pick_options(payload: &VaultPayload) -> Vec<AccountPickOption> {
+    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    for (id, entry) in &payload.vault {
+        *name_counts
+            .entry(entry.display_name(id).to_lowercase())
+            .or_default() += 1;
+    }
+
+    let mut sorted: Vec<(&String, &VaultEntry)> = payload.vault.iter().collect();
+    sorted.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
+
+    sorted
+        .into_iter()
+        .map(|(id, entry)| {
+            let disp = entry.display_name(id);
+            let is_dup = name_counts
+                .get(&disp.to_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1;
+            let label = if !is_dup {
+                disp.to_string()
+            } else {
+                let mut meta = Vec::new();
+                if !entry.email.is_empty() {
+                    meta.push(entry.email.as_str());
+                } else if !entry.username.is_empty() {
+                    meta.push(entry.username.as_str());
+                }
+                if !entry.section.trim().is_empty() {
+                    meta.push(entry.section.trim());
+                }
+                if meta.is_empty() {
+                    format!("{disp} ({id})")
+                } else {
+                    format!("{disp} ({})", meta.join(" · "))
+                }
+            };
+            AccountPickOption {
+                id: id.clone(),
+                label,
+            }
+        })
+        .collect()
+}
+
 pub type LoginEntryRef<'a> = (&'a String, &'a VaultEntry);
 
 /// Split entries into `(favorites, non_favorites)`, each sorted naturally/alphanumerically
@@ -81,8 +139,8 @@ pub fn split_favorite_entries<'a>(
             others.push(pair);
         }
     }
-    favs.sort_by(|a, b| vault::natural_cmp_ignore_ascii_case(a.0, b.0));
-    others.sort_by(|a, b| vault::natural_cmp_ignore_ascii_case(a.0, b.0));
+    favs.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
+    others.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
     (favs, others)
 }
 
@@ -1028,7 +1086,7 @@ fn workspace_category_editor_card<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn account_grid_card<'a>(
-    name: &'a String,
+    id: &'a String,
     entry: &'a VaultEntry,
     brand_idx: Option<usize>,
     payload: &'a VaultPayload,
@@ -1041,11 +1099,18 @@ fn account_grid_card<'a>(
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let bold = active_ui_font_semibold();
-    let is_checked = bulk.selected.contains(name.as_str());
-    let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
-    let card_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
-    let avatar =
-        service_avatar_resolved(name, entry.icon.as_deref(), brand_idx, 38.0, false, tokens);
+    let display_name = entry.display_name(id);
+    let is_checked = bulk.selected.contains(id.as_str());
+    let is_selected = is_checked || (!editor_open && selected_service == Some(id.as_str()));
+    let card_accent = entry_accent_color(display_name, entry, payload, cat_preview, tokens);
+    let avatar = service_avatar_resolved(
+        display_name,
+        entry.icon.as_deref(),
+        brand_idx,
+        38.0,
+        false,
+        tokens,
+    );
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -1055,7 +1120,7 @@ fn account_grid_card<'a>(
         "—"
     };
 
-    let copy_key = format!("card:{name}");
+    let copy_key = format!("card:{id}");
     let star_btn = button(icon(
         if entry.starred {
             Icon::StarFilled
@@ -1069,7 +1134,7 @@ fn account_grid_card<'a>(
             tokens.text_muted
         },
     ))
-    .on_press(Message::ToggleEntryStarred(name.clone()))
+    .on_press(Message::ToggleEntryStarred(id.clone()))
     .padding(Padding::from([6, 6]))
     .style(ghost_btn(tokens));
 
@@ -1078,7 +1143,7 @@ fn account_grid_card<'a>(
         active_copied_id,
         false,
         Message::CopySecret {
-            label: format!("{name} {}", tr(lang, Key::Password)),
+            label: format!("{display_name} {}", tr(lang, Key::Password)),
             value: entry.password.clone(),
             copy_id: Some(copy_key.clone()),
         },
@@ -1106,7 +1171,7 @@ fn account_grid_card<'a>(
         .push(avatar)
         .push(
             column![
-                ellipsis_text(name.as_str()).size(sz(14.0)).font(bold),
+                ellipsis_text(display_name).size(sz(14.0)).font(bold),
                 ellipsis_text(subtitle)
                     .size(sz(11.5))
                     .color(tokens.text_muted),
@@ -1121,9 +1186,9 @@ fn account_grid_card<'a>(
         );
 
     let on_click = if bulk.active {
-        Message::BulkToggleSelect(name.clone())
+        Message::BulkToggleSelect(id.clone())
     } else {
-        Message::ClickLoginRow(name.clone())
+        Message::ClickLoginRow(id.clone())
     };
 
     button(card_row)
@@ -1136,7 +1201,7 @@ fn account_grid_card<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn account_list_row<'a>(
-    name: &'a String,
+    id: &'a String,
     entry: &'a VaultEntry,
     brand_idx: Option<usize>,
     payload: &'a VaultPayload,
@@ -1149,11 +1214,18 @@ fn account_list_row<'a>(
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
     let bold = active_ui_font_semibold();
-    let is_checked = bulk.selected.contains(name.as_str());
-    let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
-    let row_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
-    let avatar =
-        service_avatar_resolved(name, entry.icon.as_deref(), brand_idx, 34.0, false, tokens);
+    let display_name = entry.display_name(id);
+    let is_checked = bulk.selected.contains(id.as_str());
+    let is_selected = is_checked || (!editor_open && selected_service == Some(id.as_str()));
+    let row_accent = entry_accent_color(display_name, entry, payload, cat_preview, tokens);
+    let avatar = service_avatar_resolved(
+        display_name,
+        entry.icon.as_deref(),
+        brand_idx,
+        34.0,
+        false,
+        tokens,
+    );
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -1183,7 +1255,7 @@ fn account_list_row<'a>(
         .push(avatar)
         .push(
             column![
-                ellipsis_text(name.as_str()).size(sz(13.5)).font(bold),
+                ellipsis_text(display_name).size(sz(13.5)).font(bold),
                 ellipsis_text(subtitle)
                     .size(sz(11.5))
                     .color(tokens.text_muted),
@@ -1206,18 +1278,18 @@ fn account_list_row<'a>(
                 tokens.text_muted
             },
         ))
-        .on_press(Message::ToggleEntryStarred(name.clone()))
+        .on_press(Message::ToggleEntryStarred(id.clone()))
         .padding(Padding::from([5, 5]))
         .style(ghost_btn(tokens)),
     );
 
-    let copy_key = format!("row:{name}");
+    let copy_key = format!("row:{id}");
     inner = inner.push(copy_btn_ghost(
         &copy_key,
         active_copied_id,
         false,
         Message::CopySecret {
-            label: format!("{name} {}", tr(lang, Key::Password)),
+            label: format!("{display_name} {}", tr(lang, Key::Password)),
             value: entry.password.clone(),
             copy_id: Some(copy_key.clone()),
         },
@@ -1226,9 +1298,9 @@ fn account_list_row<'a>(
     ));
 
     let on_click = if bulk.active {
-        Message::BulkToggleSelect(name.clone())
+        Message::BulkToggleSelect(id.clone())
     } else {
-        Message::ClickLoginRow(name.clone())
+        Message::ClickLoginRow(id.clone())
     };
 
     button(inner)
@@ -1519,23 +1591,23 @@ pub fn import_preview_bar<'a>(
     lang: Lang,
     tokens: ThemeTokens,
 ) -> Element<'a, Message> {
-    let mut account_options: Vec<String> = payload.vault.keys().cloned().collect();
-    account_options.sort_by_key(|k| k.to_lowercase());
-    if !imp.target_account.trim().is_empty()
-        && !account_options.iter().any(|a| a == &imp.target_account)
-    {
-        account_options.insert(0, imp.target_account.clone());
-    }
+    let mut account_options = account_pick_options(payload);
+    let selected_option = if imp.target_account.trim().is_empty() {
+        None
+    } else if let Some(existing) = account_options.iter().find(|o| o.id == imp.target_account) {
+        Some(existing.clone())
+    } else {
+        let custom = AccountPickOption {
+            id: imp.target_account.clone(),
+            label: payload.login_display_name(&imp.target_account).to_string(),
+        };
+        account_options.insert(0, custom.clone());
+        Some(custom)
+    };
 
-    let target_picker = pick_list(
-        account_options,
-        if imp.target_account.is_empty() {
-            None
-        } else {
-            Some(imp.target_account.clone())
-        },
-        Message::PendingImportTargetChanged,
-    )
+    let target_picker = pick_list(account_options, selected_option, |opt| {
+        Message::PendingImportTargetChanged(opt.id)
+    })
     .placeholder(tr(lang, Key::TargetAccount))
     .text_size(12)
     .text_shaping(text::Shaping::Advanced)
@@ -1623,12 +1695,20 @@ fn detail_inspector<'a>(
 ) -> Element<'a, Message> {
     let mono = active_mono_font();
     let bold = active_ui_font_semibold();
+    let display_name = entry.display_name(service);
     let sec_trimmed = entry.section.trim();
     let av_color = category_ink_color(
-        entry_accent_color(service, entry, payload, cat_preview, tokens),
+        entry_accent_color(display_name, entry, payload, cat_preview, tokens),
         tokens,
     );
-    let avatar = service_avatar(service, entry.icon.as_deref(), 52.0, av_color, true, tokens);
+    let avatar = service_avatar(
+        display_name,
+        entry.icon.as_deref(),
+        52.0,
+        av_color,
+        true,
+        tokens,
+    );
 
     let is_confirming_login_delete = matches!(
         pending_confirm,
@@ -1685,7 +1765,7 @@ fn detail_inspector<'a>(
 
     // 1. Inspector Header (no nested box)
     let title_row = row![
-        txt_lang(service, lang).size(sz(20.0)).font(bold),
+        txt_lang(display_name, lang).size(sz(20.0)).font(bold),
         button(icon(
             if entry.starred {
                 Icon::StarFilled
@@ -1783,7 +1863,7 @@ fn detail_inspector<'a>(
                         active_copied_id,
                         true,
                         Message::CopySecret {
-                            label: format!("{service} email"),
+                            label: format!("{display_name} email"),
                             value: entry.email.clone(),
                             copy_id: Some(copy_id.clone()),
                         },
@@ -1819,7 +1899,7 @@ fn detail_inspector<'a>(
                         active_copied_id,
                         true,
                         Message::CopySecret {
-                            label: format!("{service} username"),
+                            label: format!("{display_name} username"),
                             value: entry.username.clone(),
                             copy_id: Some(copy_id.clone()),
                         },
@@ -1906,7 +1986,7 @@ fn detail_inspector<'a>(
                         .align_y(Alignment::Center),
                     )
                     .on_press(Message::CopySecret {
-                        label: format!("{service} password"),
+                        label: format!("{display_name} password"),
                         value: entry.password.clone(),
                         copy_id: Some(pw_copy_id),
                     })
@@ -1980,7 +2060,7 @@ fn detail_inspector<'a>(
                                     active_copied_id,
                                     true,
                                     Message::CopySecret {
-                                        label: format!("{service} 2FA"),
+                                        label: format!("{display_name} 2FA"),
                                         value: code.code,
                                         copy_id: Some(copy_id.clone()),
                                     },
@@ -2074,7 +2154,7 @@ fn detail_inspector<'a>(
                             active_copied_id,
                             true,
                             Message::CopySecret {
-                                label: format!("{service} phone"),
+                                label: format!("{display_name} phone"),
                                 value: entry.phone.clone(),
                                 copy_id: Some(copy_id.clone()),
                             },
@@ -2332,39 +2412,11 @@ fn editor_inspector<'a>(
     let preview_avatar = service_avatar(
         preview_name,
         ed.icon.as_deref(),
-        44.0,
+        40.0,
         av_color,
         false,
         tokens,
     );
-    let picker_open = ed.icon_picker_open;
-    let avatar = button(preview_avatar)
-        .on_press(Message::ToggleEditorIconPicker)
-        .padding(Padding::from([2, 2]))
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(Background::Color(if picker_open {
-                    with_alpha(tokens.accent, 0.16)
-                } else if hovered {
-                    with_alpha(tokens.text, 0.06)
-                } else {
-                    Color::TRANSPARENT
-                })),
-                border: Border {
-                    color: if picker_open {
-                        tokens.accent
-                    } else if hovered {
-                        with_alpha(tokens.accent, 0.55)
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                    width: if picker_open || hovered { 1.25 } else { 0.0 },
-                    radius: 13.0.into(),
-                },
-                ..Default::default()
-            }
-        });
 
     let uncat_label = tr(lang, Key::Uncategorized).to_string();
     let mut cat_options: Vec<String> = Vec::new();
@@ -2407,6 +2459,8 @@ fn editor_inspector<'a>(
     } else {
         Key::FetchLogo
     };
+    let can_fetch_logo =
+        !ed.logo_fetching && (!ed.icon_input.trim().is_empty() || !ed.service.trim().is_empty());
     let mut fetch_logo_btn = button(
         row![
             icon(
@@ -2423,38 +2477,76 @@ fn editor_inspector<'a>(
         .spacing(5)
         .align_y(Alignment::Center),
     )
-    .padding(Padding::from([10, 11]))
+    .padding(Padding::from([8, 10]))
     .style(secondary_btn(tokens));
-    if !ed.logo_fetching && !ed.service.trim().is_empty() {
+    if can_fetch_logo {
         fetch_logo_btn = fetch_logo_btn.on_press(Message::FetchEditorLogo);
     }
 
-    let mut service_section = column![row![
-        column![
-            avatar,
-            t(lang, Key::PickIcon)
-                .size(9.5)
-                .color(if ed.icon_picker_open {
+    let browse_icons_btn = button(
+        row![
+            icon(
+                Icon::LayoutGrid,
+                12.5,
+                if ed.icon_picker_open {
                     tokens.accent
                 } else {
                     tokens.text_muted
-                }),
+                },
+            ),
+            t(lang, Key::BrowseIcons).size(11.5).font(bold),
         ]
-        .spacing(2)
-        .align_x(Alignment::Center),
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::ToggleEditorIconPicker)
+    .padding(Padding::from([8, 10]))
+    .style(if ed.icon_picker_open {
+        pill_btn_adaptive(tokens.accent, tokens)
+    } else {
+        secondary_btn(tokens)
+    });
+
+    let has_custom_icon = ed.icon.is_some() || !ed.icon_input.trim().is_empty();
+    let mut clear_icon_btn = button(
+        row![
+            icon(
+                if has_custom_icon {
+                    Icon::Close
+                } else {
+                    Icon::Sparkles
+                },
+                11.5,
+                if has_custom_icon {
+                    tokens.text_muted
+                } else {
+                    tokens.accent
+                },
+            ),
+            t(lang, Key::ClearAutoIcon).size(11.5),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([8, 9]))
+    .style(if has_custom_icon {
+        ghost_btn(tokens)
+    } else {
+        pill_btn_adaptive(tokens.accent, tokens)
+    });
+    if has_custom_icon {
+        clear_icon_btn = clear_icon_btn.on_press(Message::EditorIconSelected(None));
+    }
+
+    let account_name_row = row![
         column![
             t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
-            row![
-                input("GitHub, AWS, guns.lol...", &ed.service, lang)
-                    .on_input(Message::EditorServiceChanged)
-                    .padding(Padding::from([10, 12]))
-                    .size(14)
-                    .style(input_style(tokens))
-                    .width(Length::Fill),
-                fetch_logo_btn,
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+            input("Main, Work, Personal...", &ed.service, lang)
+                .on_input(Message::EditorServiceChanged)
+                .padding(Padding::from([10, 12]))
+                .size(14)
+                .style(input_style(tokens))
+                .width(Length::Fill),
         ]
         .spacing(4)
         .width(Length::Fill),
@@ -2475,9 +2567,35 @@ fn editor_inspector<'a>(
         .padding(Padding::from([8, 8]))
         .style(ghost_btn(tokens)),
     ]
-    .spacing(10)
-    .align_y(Alignment::Center)]
-    .spacing(8);
+    .spacing(8)
+    .align_y(Alignment::End);
+
+    let icon_platform_section = column![
+        t(lang, Key::IconPlatformLabel)
+            .size(11)
+            .color(tokens.text_muted),
+        row![
+            preview_avatar,
+            input(
+                tr(lang, Key::IconPlatformPlaceholder),
+                &ed.icon_input,
+                lang,
+            )
+            .on_input(Message::EditorIconInputChanged)
+            .padding(Padding::from([9, 12]))
+            .size(13)
+            .style(input_style(tokens))
+            .width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        row![fetch_logo_btn, browse_icons_btn, clear_icon_btn]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    ]
+    .spacing(6);
+
+    let mut service_section = column![account_name_row, icon_platform_section].spacing(10);
 
     if let Some(ref err) = ed.logo_fetch_error {
         service_section = service_section.push(txt(err).size(11).color(tokens.danger));
@@ -3059,26 +3177,28 @@ pub fn totp_view<'a>(
     let mut totp_entries: Vec<(&String, &VaultEntry)> = payload
         .vault
         .iter()
-        .filter(|(name, e)| {
+        .filter(|(id, e)| {
+            let disp = e.display_name(id);
             !e.totp_secret.trim().is_empty()
                 && (q.is_empty()
-                    || name.to_lowercase().contains(&q)
+                    || disp.to_lowercase().contains(&q)
                     || e.email.to_lowercase().contains(&q)
                     || e.username.to_lowercase().contains(&q))
         })
         .collect();
-    totp_entries.sort_by_key(|(k, _)| k.to_lowercase());
+    totp_entries.sort_by(|a, b| vault::compare_login_entries(a.0, a.1, b.0, b.1));
 
     let all_groups: Vec<(String, Vec<String>, Option<String>)> = payload
         .all_backup_code_groups()
         .into_iter()
         .filter(|(group_key, _, matched)| {
+            let disp = matched
+                .as_deref()
+                .map(|m| payload.login_display_name(m))
+                .unwrap_or(group_key.as_str());
             q.is_empty()
                 || group_key.to_lowercase().contains(&q)
-                || matched
-                    .as_deref()
-                    .map(|m| m.to_lowercase().contains(&q))
-                    .unwrap_or(false)
+                || disp.to_lowercase().contains(&q)
         })
         .collect();
 
@@ -3162,36 +3282,45 @@ pub fn totp_view<'a>(
                     tokens,
                 ));
             } else {
-                let mut all_logins: Vec<String> = payload.vault.keys().cloned().collect();
-                all_logins.sort_by_key(|k| k.to_lowercase());
+                let all_logins = account_pick_options(payload);
 
                 let cols = if workspace_width >= 960.0 { 2 } else { 1 };
                 for chunk in all_groups.chunks(cols) {
                     let mut group_row = row![].spacing(12).width(Length::Fill);
                     for (group_key, codes, matched_login) in chunk {
                         let count_str = codes.len().to_string();
-                        let mut hdr = row![txt_lang(group_key.clone(), lang)
+                        let group_title = matched_login
+                            .as_deref()
+                            .map(|id| payload.login_display_name(id).to_string())
+                            .unwrap_or_else(|| group_key.clone());
+                        let mut hdr = row![txt_lang(group_title.clone(), lang)
                             .size(sz(14.5))
                             .font(active_ui_font_semibold())]
                         .spacing(8)
                         .align_y(Alignment::Center);
 
                         match matched_login {
-                            Some(login) if login != group_key => {
-                                hdr = hdr.push(
-                                    container(
-                                        row![
-                                            icon(Icon::LinkArrow, 11.0, tokens.accent),
-                                            txt(login.clone()).size(11).color(tokens.accent),
-                                        ]
-                                        .spacing(4)
-                                        .align_y(Alignment::Center),
-                                    )
-                                    .padding(Padding::from([2, 8]))
-                                    .style(crate::theme::pill_style(tokens.accent)),
-                                );
+                            Some(login_id) => {
+                                let linked_disp = payload.login_display_name(login_id);
+                                if !linked_disp.eq_ignore_ascii_case(group_key)
+                                    && !group_key.starts_with("LOGIN_")
+                                {
+                                    hdr = hdr.push(
+                                        container(
+                                            row![
+                                                icon(Icon::LinkArrow, 11.0, tokens.accent),
+                                                txt(group_key.clone())
+                                                    .size(11)
+                                                    .color(tokens.accent),
+                                            ]
+                                            .spacing(4)
+                                            .align_y(Alignment::Center),
+                                        )
+                                        .padding(Padding::from([2, 8]))
+                                        .style(crate::theme::pill_style(tokens.accent)),
+                                    );
+                                }
                             }
-                            Some(_) => {}
                             None => {
                                 hdr = hdr.push(badge(tr(lang, Key::Unmatched), tokens.warning));
                             }
@@ -3200,14 +3329,17 @@ pub fn totp_view<'a>(
                         hdr = hdr.push(space::horizontal());
 
                         if matched_login.is_none() && !all_logins.is_empty() {
-                            let picked = attach_targets.get(group_key).cloned();
+                            let picked_id = attach_targets.get(group_key).cloned();
+                            let picked_opt = picked_id
+                                .as_deref()
+                                .and_then(|pid| all_logins.iter().find(|o| o.id == pid).cloned());
                             let g_for_pick = group_key.clone();
                             let picker = pick_list(
                                 all_logins.clone(),
-                                picked.clone(),
-                                move |target| Message::BackupGroupAttachTargetChanged {
+                                picked_opt,
+                                move |target_opt| Message::BackupGroupAttachTargetChanged {
                                     group: g_for_pick.clone(),
-                                    target,
+                                    target: target_opt.id,
                                 },
                             )
                             .placeholder(tr(lang, Key::AttachToLogin))
@@ -3221,7 +3353,7 @@ pub fn totp_view<'a>(
                             let mut attach_btn = button(t(lang, Key::Attach).size(11))
                                 .padding(Padding::from([5, 10]))
                                 .style(secondary_btn(tokens));
-                            if let Some(target_login) = picked {
+                            if let Some(target_login) = picked_id {
                                 attach_btn = attach_btn.on_press(Message::AttachBackupGroup {
                                     from_key: group_key.clone(),
                                     to_login: target_login,
@@ -3282,11 +3414,19 @@ fn totp_tile<'a>(
 ) -> Element<'a, Message> {
     let mono = active_mono_font();
     let bold = active_ui_font_semibold();
+    let display_name = entry.display_name(service);
     let av_color = category_ink_color(
-        entry_accent_color(service, entry, payload, cat_preview, tokens),
+        entry_accent_color(display_name, entry, payload, cat_preview, tokens),
         tokens,
     );
-    let avatar = service_avatar(service, entry.icon.as_deref(), 34.0, av_color, false, tokens);
+    let avatar = service_avatar(
+        display_name,
+        entry.icon.as_deref(),
+        34.0,
+        av_color,
+        false,
+        tokens,
+    );
 
     let is_confirming_remove = matches!(
         pending_confirm,
@@ -3362,7 +3502,7 @@ fn totp_tile<'a>(
                 row![
                     avatar,
                     column![
-                        ellipsis_text(service).size(sz(14.0)).font(bold),
+                        ellipsis_text(display_name).size(sz(14.0)).font(bold),
                         ellipsis_text(email)
                             .size(sz(11.0))
                             .color(tokens.text_muted),
@@ -3384,7 +3524,7 @@ fn totp_tile<'a>(
                         active_copied_id,
                         true,
                         Message::CopySecret {
-                            label: format!("{service} 2FA"),
+                            label: format!("{display_name} 2FA"),
                             value: code.code,
                             copy_id: Some(copy_id.clone()),
                         },
@@ -3411,7 +3551,10 @@ fn totp_tile<'a>(
             column![
                 row![
                     avatar,
-                    ellipsis_text(service).size(14.0).font(bold).width(Length::Fill),
+                    ellipsis_text(display_name)
+                        .size(14.0)
+                        .font(bold)
+                        .width(Length::Fill),
                     t(lang, Key::InvalidSecret).size(11).color(tokens.danger),
                 ]
                 .spacing(10)
