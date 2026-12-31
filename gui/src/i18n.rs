@@ -338,6 +338,14 @@ pub enum Key {
     AutoIcon,
     SearchIconsPlaceholder,
     NoIconsMatch,
+    RandomizeColors,
+    GradientAccent,
+    ColorAccentEnd,
+    GradientPresets,
+    FetchLogo,
+    FetchingLogo,
+    AutoFetchLogos,
+    AutoFetchLogosHint,
 }
 
 impl Key {
@@ -629,6 +637,14 @@ impl Key {
         Key::AutoIcon,
         Key::SearchIconsPlaceholder,
         Key::NoIconsMatch,
+        Key::RandomizeColors,
+        Key::GradientAccent,
+        Key::ColorAccentEnd,
+        Key::GradientPresets,
+        Key::FetchLogo,
+        Key::FetchingLogo,
+        Key::AutoFetchLogos,
+        Key::AutoFetchLogosHint,
     ];
 }
 
@@ -1262,6 +1278,26 @@ pub fn tr(lang: Lang, key: Key) -> &'static str {
         (Lang::Ar, Key::SearchIconsPlaceholder) => "ابحث عن أيقونة...",
         (Lang::En, Key::NoIconsMatch) => "No matching icons",
         (Lang::Ar, Key::NoIconsMatch) => "لا توجد أيقونات مطابقة",
+        (Lang::En, Key::RandomizeColors) => "Randomize",
+        (Lang::Ar, Key::RandomizeColors) => "عشوائي",
+        (Lang::En, Key::GradientAccent) => "Gradient Accent",
+        (Lang::Ar, Key::GradientAccent) => "تدرج لوني",
+        (Lang::En, Key::ColorAccentEnd) => "Stop 2",
+        (Lang::Ar, Key::ColorAccentEnd) => "اللون الثاني",
+        (Lang::En, Key::GradientPresets) => "Gradient Presets",
+        (Lang::Ar, Key::GradientPresets) => "تدرجات جاهزة",
+        (Lang::En, Key::FetchLogo) => "Fetch Logo",
+        (Lang::Ar, Key::FetchLogo) => "جلب الشعار",
+        (Lang::En, Key::FetchingLogo) => "Fetching...",
+        (Lang::Ar, Key::FetchingLogo) => "جاري الجلب...",
+        (Lang::En, Key::AutoFetchLogos) => "Auto-fetch missing logos while typing",
+        (Lang::Ar, Key::AutoFetchLogos) => "جلب الشعارات المفقودة تلقائياً أثناء الكتابة",
+        (Lang::En, Key::AutoFetchLogosHint) => {
+            "Only fetches for newly typed services (never scans existing vault entries)."
+        }
+        (Lang::Ar, Key::AutoFetchLogosHint) => {
+            "يجلب الشعارات للخدمات المكتوبة حديثاً فقط (لا يفحص حسابات الخزنة أبداً)."
+        }
     }
 }
 

@@ -6,6 +6,7 @@ mod brand_icons;
 mod clipboard;
 mod color_picker;
 mod i18n;
+mod icon_fetch;
 mod icons;
 mod paths;
 mod theme;
@@ -46,7 +47,8 @@ use masterpasswd_core::vault::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::color_picker::{
-    color_to_hex, harmonize_palette_from_accent, hsv_to_rgb, rgb_to_hsv, ColorStudioTarget,
+    color_to_hex, harmonize_palette_from_accent, hsv_to_rgb, random_harmonious_accent, rgb_to_hsv,
+    ColorStudioTarget,
 };
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{
@@ -56,8 +58,8 @@ use crate::paths::{
     AppConfig, ViewMode, INSPECTOR_MAX_W, INSPECTOR_MIN_W, LIST_PANE_MAX_W, LIST_PANE_MIN_W,
 };
 use crate::theme::{
-    accent_bar_style, active_ui_font_semibold, banner_style, borderless_input_style,
-    category_dot_border, detail_row_style, empty_state_badge_style, floating_bulk_bar_style,
+    accent_bar_style, active_mono_font, active_ui_font_semibold, banner_style,
+    borderless_input_style, category_dot_border, detail_row_style, empty_state_badge_style, floating_bulk_bar_style,
     floating_toast_style, ghost_btn, ghost_danger_btn, hero_card_style, input_style, menu_style,
     modal_backdrop_style, nav_rail_btn, pick_list_style, pill_search_container_style,
     popover_card_style, primary_btn, progress_style, rail_style, resize_handle_style,
@@ -360,6 +362,160 @@ impl Default for PasswordGenConfig {
     }
 }
 
+/// Memoized derived view data invalidated ONLY when `vault`, `search_query`, `selected_section`,
+/// or `lang` changes — never recomputed while typing inside Editor, Notes, Wallets, or Settings.
+#[derive(Debug, Clone, Default)]
+pub struct DerivedVaultCache {
+    pub vault_rev: u64,
+    pub all_count: usize,
+    pub fav_count: usize,
+    pub totp_count: usize,
+    pub wallet_count: usize,
+    pub safe_count: usize,
+    pub categories: Vec<(String, usize, bool)>,
+    pub uncat_count: usize,
+    pub resolved_brands: HashMap<String, Option<usize>>,
+
+    pub filter_vault_rev: u64,
+    pub filter_query: String,
+    pub filter_section: SectionFilter,
+    pub filter_lang: Lang,
+    pub filtered_keys: Vec<String>,
+    pub favorite_keys: Vec<String>,
+    pub category_groups: Vec<(Option<String>, Vec<String>)>,
+}
+
+impl DerivedVaultCache {
+    pub fn sync_vault(&mut self, vault_rev: u64, payload: Option<&VaultPayload>) {
+        if self.vault_rev == vault_rev && vault_rev != 0 {
+            return;
+        }
+        self.vault_rev = vault_rev;
+        self.categories.clear();
+        self.resolved_brands.clear();
+
+        let Some(p) = payload else {
+            self.all_count = 0;
+            self.fav_count = 0;
+            self.totp_count = 0;
+            self.wallet_count = 0;
+            self.safe_count = 0;
+            self.uncat_count = 0;
+            return;
+        };
+
+        self.all_count = p.vault.len();
+        self.fav_count = p.favorites_count();
+        self.totp_count = p.totp_count();
+        self.wallet_count = p.wallets.len();
+        self.safe_count = p.safe_files.len();
+        self.uncat_count = p.uncategorized_count();
+
+        let cats = p.all_categories();
+        self.categories.reserve(cats.len());
+        for cat in cats {
+            let count = p.category_count(&cat);
+            let pinned = p.is_category_pinned(&cat);
+            self.categories.push((cat, count, pinned));
+        }
+
+        self.resolved_brands.reserve(p.vault.len());
+        for (name, entry) in &p.vault {
+            let idx = brand_icons::resolve_brand_index(name, entry.icon.as_deref());
+            self.resolved_brands.insert(name.clone(), idx);
+        }
+    }
+
+    pub fn sync_filter(
+        &mut self,
+        vault_rev: u64,
+        payload: Option<&VaultPayload>,
+        query: &str,
+        section: &SectionFilter,
+        lang: Lang,
+    ) {
+        self.sync_vault(vault_rev, payload);
+        if self.filter_vault_rev == vault_rev
+            && self.filter_query == query
+            && self.filter_section == *section
+            && self.filter_lang == lang
+            && vault_rev != 0
+        {
+            return;
+        }
+
+        self.filter_vault_rev = vault_rev;
+        self.filter_query.clear();
+        self.filter_query.push_str(query);
+        self.filter_section = section.clone();
+        self.filter_lang = lang;
+        self.filtered_keys.clear();
+        self.favorite_keys.clear();
+        self.category_groups.clear();
+
+        let Some(p) = payload else {
+            return;
+        };
+
+        let uncat_label = tr(lang, Key::Uncategorized);
+        let q = query.trim().to_lowercase();
+        let mut entries: Vec<(&String, &VaultEntry)> = p
+            .vault
+            .iter()
+            .filter(|(name, entry)| {
+                let entry_sec = if entry.section.trim().is_empty() {
+                    uncat_label
+                } else {
+                    entry.section.trim()
+                };
+                let matches_sec = section.matches_entry(entry);
+                let matches_q = q.is_empty()
+                    || name.to_lowercase().contains(&q)
+                    || entry.email.to_lowercase().contains(&q)
+                    || entry.username.to_lowercase().contains(&q)
+                    || entry.phone.to_lowercase().contains(&q)
+                    || entry.notes.to_lowercase().contains(&q)
+                    || entry_sec.to_lowercase().contains(&q);
+                matches_sec && matches_q
+            })
+            .collect();
+
+        entries.sort_by(|a, b| {
+            b.1.starred
+                .cmp(&a.1.starred)
+                .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
+        });
+
+        self.filtered_keys = entries.iter().map(|(k, _)| (*k).clone()).collect();
+
+        if *section == SectionFilter::All {
+            let (favs, others) = views::logins::split_favorite_entries(entries);
+            self.favorite_keys = favs.iter().map(|(k, _)| (*k).clone()).collect();
+
+            if !others.is_empty() {
+                for (cat, _, _) in &self.categories {
+                    let group: Vec<String> = others
+                        .iter()
+                        .filter(|(_, e)| e.section.trim().eq_ignore_ascii_case(cat))
+                        .map(|(k, _)| (*k).clone())
+                        .collect();
+                    if !group.is_empty() {
+                        self.category_groups.push((Some(cat.clone()), group));
+                    }
+                }
+                let uncat_group: Vec<String> = others
+                    .iter()
+                    .filter(|(_, e)| e.section.trim().is_empty())
+                    .map(|(k, _)| (*k).clone())
+                    .collect();
+                if !uncat_group.is_empty() {
+                    self.category_groups.push((None, uncat_group));
+                }
+            }
+        }
+    }
+}
+
 pub struct EditorState {
     pub original_service: Option<String>,
     pub service: String,
@@ -378,6 +534,8 @@ pub struct EditorState {
     pub icon: Option<String>,
     pub icon_picker_open: bool,
     pub icon_picker_query: String,
+    pub logo_fetching: bool,
+    pub logo_fetch_error: Option<String>,
 }
 
 impl EditorState {
@@ -400,6 +558,8 @@ impl EditorState {
             icon: None,
             icon_picker_open: false,
             icon_picker_query: String::new(),
+            logo_fetching: false,
+            logo_fetch_error: None,
         }
     }
 
@@ -423,6 +583,8 @@ impl EditorState {
             icon: entry.icon.clone(),
             icon_picker_open: false,
             icon_picker_query: String::new(),
+            logo_fetching: false,
+            logo_fetch_error: None,
         }
     }
 
@@ -582,6 +744,10 @@ pub enum Message {
     ToggleGlassMode(bool),
     GlassOpacityChanged(f32),
     ToggleAutoHarmonize(bool),
+    ToggleGradientAccent(bool),
+    ApplyGradientPreset(&'static str, &'static str),
+    RandomizeStudioColors,
+    ToggleAutoFetchLogos(bool),
     SelectColorTarget(ColorStudioTarget),
     ColorStudioSvChanged(f32, f32),
     ColorStudioHueChanged(f32),
@@ -655,6 +821,12 @@ pub enum Message {
     ToggleEditorIconPicker,
     EditorIconQueryChanged(String),
     EditorIconSelected(Option<String>),
+    FetchEditorLogo,
+    EditorLogoFetched {
+        session_id: u64,
+        query: String,
+        result: Result<String, String>,
+    },
     TogglePassgenPanel { for_master: bool },
     PassgenLengthChanged(u32),
     PassgenUppercaseToggled(bool),
@@ -843,6 +1015,7 @@ impl Message {
                 | Message::CsvImportLoaded { .. }
                 | Message::UpdateCheckFinished { .. }
                 | Message::UpdateInstallFinished(_)
+                | Message::EditorLogoFetched { .. }
         )
     }
 }
@@ -1010,6 +1183,11 @@ struct App {
     settings_tab: SettingsTab,
     totp_sub_tab: TotpSubTab,
     vault_snapshot: Option<VaultPayload>,
+    vault_rev: u64,
+    vault_cache: DerivedVaultCache,
+    auto_fetch_logos: bool,
+    randomize_nonce: u64,
+    pending_auto_fetch: Option<(String, Instant)>,
     search_query: String,
     totp_search_query: String,
     wallets_search_query: String,
@@ -1188,6 +1366,11 @@ impl App {
             settings_tab: SettingsTab::Appearance,
             totp_sub_tab: TotpSubTab::Live2fa,
             vault_snapshot: None,
+            vault_rev: 0,
+            vault_cache: DerivedVaultCache::default(),
+            auto_fetch_logos: cfg.auto_fetch_logos,
+            randomize_nonce: 0,
+            pending_auto_fetch: None,
             search_query: String::new(),
             totp_search_query: String::new(),
             wallets_search_query: String::new(),
@@ -1313,10 +1496,32 @@ impl App {
         self.anim.resolve_theme_tokens(target, Instant::now())
     }
 
+    fn invalidate_vault_cache(&mut self) {
+        self.vault_rev = self.vault_rev.wrapping_add(1).max(1);
+        self.vault_cache.sync_filter(
+            self.vault_rev,
+            self.vault_snapshot.as_ref(),
+            &self.search_query,
+            &self.selected_section,
+            self.lang,
+        );
+    }
+
+    fn refresh_filter_cache(&mut self) {
+        self.vault_cache.sync_filter(
+            self.vault_rev,
+            self.vault_snapshot.as_ref(),
+            &self.search_query,
+            &self.selected_section,
+            self.lang,
+        );
+    }
+
     fn sync_studio_hsv_from_target(&mut self) {
         let t = self.current_theme.tokens(&self.custom_colors);
         let c = match self.color_target {
             ColorStudioTarget::Accent => t.accent,
+            ColorStudioTarget::AccentEnd => t.accent_end,
             ColorStudioTarget::Background => t.bg,
             ColorStudioTarget::Surface => t.surface,
             ColorStudioTarget::Text => t.text,
@@ -1341,6 +1546,7 @@ impl App {
                     self.custom_colors.text_hex = txt_hex;
                 }
             }
+            ColorStudioTarget::AccentEnd => self.custom_colors.accent_end_hex = hex,
             ColorStudioTarget::Background => self.custom_colors.bg_hex = hex,
             ColorStudioTarget::Surface => self.custom_colors.surface_hex = hex,
             ColorStudioTarget::Text => self.custom_colors.text_hex = hex,
@@ -1380,6 +1586,7 @@ impl App {
             list_pane_width: self.list_pane_width.clamp(LIST_PANE_MIN_W, LIST_PANE_MAX_W),
             inspector_width: self.inspector_width.clamp(INSPECTOR_MIN_W, INSPECTOR_MAX_W),
             auto_check_updates: self.auto_check_updates,
+            auto_fetch_logos: self.auto_fetch_logos,
         };
         paths::save_app_config(&cfg);
     }
@@ -1601,7 +1808,14 @@ impl App {
                     } else if not_captured && key == Key::Named(Named::ArrowDown) {
                         return Some(Message::ShortcutNavDown);
                     }
-                    Some(Message::UserActivity)
+                    // Only emit UserActivity when not captured by a text input; captured
+                    // keystrokes already trigger input messages which count as user activity
+                    // (eliminates 2x redundant full-tree view() rebuilds per keystroke!).
+                    if not_captured {
+                        Some(Message::UserActivity)
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             }
@@ -1726,6 +1940,8 @@ impl App {
         self.pending_codes_import = None;
         self.attach_targets.clear();
         self.vault_snapshot = None;
+        self.pending_auto_fetch = None;
+        self.invalidate_vault_cache();
         self.selected_service = None;
         self.selected_section = SectionFilter::All;
         self.selected_wallet_id = None;
@@ -1879,6 +2095,38 @@ impl App {
                     ) {
                         let msg = tr(self.lang, Key::ErrAutoLocked).to_string();
                         self.lock_and_clear(Some(msg));
+                    }
+                }
+                // Opt-in debounced (~600ms) auto-fetch while typing a new unmatched service name
+                if self.auto_fetch_logos {
+                    let due = self
+                        .pending_auto_fetch
+                        .as_ref()
+                        .map(|(_, at)| now.duration_since(*at) >= Duration::from_millis(600))
+                        .unwrap_or(false);
+                    if due {
+                        if let Some((query, _)) = self.pending_auto_fetch.take() {
+                            if let Some(ed) = self.editor.as_mut() {
+                                if ed.service.trim().eq_ignore_ascii_case(&query)
+                                    && ed.icon.is_none()
+                                    && !ed.logo_fetching
+                                    && brand_icons::resolve_brand_index(&query, None).is_none()
+                                {
+                                    ed.logo_fetching = true;
+                                    ed.logo_fetch_error = None;
+                                    let session_id = self.session_id;
+                                    let q_clone = query.clone();
+                                    return Task::perform(
+                                        async move { icon_fetch::fetch_and_cache_logo(q_clone).await },
+                                        move |result| Message::EditorLogoFetched {
+                                            session_id,
+                                            query,
+                                            result,
+                                        },
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
                 Task::none()
@@ -2368,6 +2616,7 @@ impl App {
             Message::SetLang(lang) => {
                 self.lang = lang;
                 theme::set_active_lang(lang);
+                self.refresh_filter_cache();
                 self.save_preferences();
                 Task::none()
             }
@@ -2415,7 +2664,7 @@ impl App {
                 self.custom_colors.glass_mode = enabled;
                 self.custom_colors.backdrop_blur = enabled;
                 if !enabled && self.current_theme.is_glassy() {
-                    self.current_theme = AppTheme::Obsidian;
+                    self.current_theme = AppTheme::Dark;
                 }
                 self.anim.toggle_switch("glass_mode", enabled, now);
                 let next = self.current_theme.tokens(&self.custom_colors);
@@ -2448,6 +2697,87 @@ impl App {
                 let next = self.current_theme.tokens(&self.custom_colors);
                 self.anim.morph_theme(prev, next, now);
                 self.sync_studio_hsv_from_target();
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::ToggleGradientAccent(enabled) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.custom_colors.gradient_enabled = enabled;
+                if enabled {
+                    if self.custom_colors.accent_hex.trim().is_empty() {
+                        self.custom_colors.accent_hex = "#6366F1".to_string();
+                    }
+                    if self.custom_colors.accent_end_hex.trim().is_empty() {
+                        self.custom_colors.accent_end_hex = "#06B6D4".to_string();
+                    }
+                } else if self.color_target == ColorStudioTarget::AccentEnd {
+                    self.color_target = ColorStudioTarget::Accent;
+                }
+                self.anim.toggle_switch("gradient_accent", enabled, now);
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::ApplyGradientPreset(start_hex, end_hex) => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.custom_colors.gradient_enabled = true;
+                self.custom_colors.accent_hex = start_hex.to_string();
+                self.custom_colors.accent_end_hex = end_hex.to_string();
+                if self.custom_colors.auto_harmonize {
+                    if let Some(c1) = theme::parse_hex_color(start_hex) {
+                        let (bg, surf, txt_hex) =
+                            harmonize_palette_from_accent(c1, self.current_theme.is_light_base());
+                        self.custom_colors.bg_hex = bg;
+                        self.custom_colors.surface_hex = surf;
+                        self.custom_colors.text_hex = txt_hex;
+                    }
+                }
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::RandomizeStudioColors => {
+                let now = Instant::now();
+                let prev = self.resolved_tokens();
+                self.randomize_nonce = self.randomize_nonce.wrapping_add(1);
+                let time_ns = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let seed = time_ns ^ self.randomize_nonce.wrapping_mul(0x517C_C1B7_2722_0A95);
+                let (c1, c2) = random_harmonious_accent(self.current_theme.is_light_base(), seed);
+                self.custom_colors.accent_hex = color_to_hex(c1);
+                self.custom_colors.accent_end_hex = color_to_hex(c2);
+                if self.custom_colors.auto_harmonize {
+                    let (bg, surf, txt_hex) =
+                        harmonize_palette_from_accent(c1, self.current_theme.is_light_base());
+                    self.custom_colors.bg_hex = bg;
+                    self.custom_colors.surface_hex = surf;
+                    self.custom_colors.text_hex = txt_hex;
+                }
+                let next = self.current_theme.tokens(&self.custom_colors);
+                self.anim.morph_theme(prev, next, now);
+                self.sync_studio_hsv_from_target();
+                self.save_preferences();
+                Task::none()
+            }
+
+            Message::ToggleAutoFetchLogos(enabled) => {
+                self.auto_fetch_logos = enabled;
+                if !enabled {
+                    self.pending_auto_fetch = None;
+                }
+                self.anim
+                    .toggle_switch("auto_fetch_logos", enabled, Instant::now());
                 self.save_preferences();
                 Task::none()
             }
@@ -2705,6 +3035,7 @@ impl App {
                 self.email_backups.clear();
                 self.email_sync_error = None;
                 self.vault_snapshot = Some(loaded.payload);
+                self.invalidate_vault_cache();
                 self.refresh_audit();
                 let now = Instant::now();
                 self.last_activity = now;
@@ -2762,6 +3093,7 @@ impl App {
 
             Message::SearchChanged(q) => {
                 self.search_query = q;
+                self.refresh_filter_cache();
                 Task::none()
             }
 
@@ -2864,6 +3196,7 @@ impl App {
                 let tab_changed = self.active_tab != NavTab::Logins;
                 self.active_tab = NavTab::Logins;
                 self.selected_section = sec;
+                self.refresh_filter_cache();
                 self.workspace_cat_editor_open = false;
                 self.cat_custom_picker_open = false;
                 self.pending_confirm = None;
@@ -3384,7 +3717,17 @@ impl App {
 
             Message::EditorServiceChanged(v) => {
                 if let Some(ed) = self.editor.as_mut() {
-                    ed.service = v;
+                    ed.service = v.clone();
+                    ed.logo_fetch_error = None;
+                    if self.auto_fetch_logos
+                        && ed.icon.is_none()
+                        && brand_icons::resolve_brand_index(&v, None).is_none()
+                        && icon_fetch::normalize_domain_candidate(&v).is_some()
+                    {
+                        self.pending_auto_fetch = Some((v.trim().to_string(), Instant::now()));
+                    } else {
+                        self.pending_auto_fetch = None;
+                    }
                 }
                 Task::none()
             }
@@ -3511,6 +3854,56 @@ impl App {
                     ed.icon = icon_id.filter(|s| !s.trim().is_empty());
                     ed.icon_picker_open = false;
                     ed.icon_picker_query.clear();
+                    ed.logo_fetch_error = None;
+                }
+                self.pending_auto_fetch = None;
+                Task::none()
+            }
+            Message::FetchEditorLogo => {
+                if !self.app_state.is_unlocked() {
+                    return Task::none();
+                }
+                let query = match self.editor.as_mut() {
+                    Some(ed) if !ed.logo_fetching && !ed.service.trim().is_empty() => {
+                        ed.logo_fetching = true;
+                        ed.logo_fetch_error = None;
+                        ed.service.trim().to_string()
+                    }
+                    _ => return Task::none(),
+                };
+                self.pending_auto_fetch = None;
+                let session_id = self.session_id;
+                let q_clone = query.clone();
+                Task::perform(
+                    async move { icon_fetch::fetch_and_cache_logo(q_clone).await },
+                    move |result| Message::EditorLogoFetched {
+                        session_id,
+                        query,
+                        result,
+                    },
+                )
+            }
+            Message::EditorLogoFetched {
+                session_id,
+                query,
+                result,
+            } => {
+                if !self.is_active_session(session_id) {
+                    return Task::none();
+                }
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.logo_fetching = false;
+                    if ed.service.trim().eq_ignore_ascii_case(&query) {
+                        match result {
+                            Ok(cached_id) => {
+                                ed.icon = Some(cached_id);
+                                ed.logo_fetch_error = None;
+                            }
+                            Err(err) => {
+                                ed.logo_fetch_error = Some(err);
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -3969,6 +4362,7 @@ impl App {
                             self.passgen.expanded_login = false;
                         }
                         self.vault_snapshot = Some(saved_payload);
+                        self.invalidate_vault_cache();
                         // Clear live preview once persisted to snapshot (unless user started another drag)
                         if let Some((ref p_cat, ref p_hex)) = self.cat_color_preview {
                             let persisted_match = self
@@ -4206,6 +4600,7 @@ impl App {
                             self.email_sync_error = None;
                         }
                         self.vault_snapshot = Some(merged_payload);
+                        self.invalidate_vault_cache();
                         self.refresh_audit();
                         let summary = format!(
                             "{scope}: +{} ~{} (skip {}) · TOTP ~{} · codes +{}",
@@ -4760,6 +5155,7 @@ impl App {
                 match result {
                     Ok((_meta, saved_payload)) => {
                         self.vault_snapshot = Some(saved_payload);
+                        self.invalidate_vault_cache();
                         self.show_toast(tr(self.lang, Key::ToastFileAdded), false);
                     }
                     Err(e) => {
@@ -4891,6 +5287,7 @@ impl App {
                 match result {
                     Ok(saved_payload) => {
                         self.vault_snapshot = Some(saved_payload);
+                        self.invalidate_vault_cache();
                         self.show_toast(tr(self.lang, Key::ToastFileDeleted), false);
                     }
                     Err(e) => {
@@ -5223,6 +5620,7 @@ impl App {
                             self.app_state
                                 .unlock_with_kdf(loaded.key, loaded.salt, loaded.params);
                             self.vault_snapshot = Some(loaded.payload);
+                            self.invalidate_vault_cache();
                             self.refresh_audit();
                             self.show_toast(tr(self.lang, Key::ToastPasswordChanged), false);
                         }
@@ -5566,7 +5964,7 @@ impl App {
                 if let Some(ref payload) = self.vault_snapshot {
                     views::logins::logins_view(
                         payload,
-                        &self.search_query,
+                        &self.vault_cache,
                         &self.selected_section,
                         self.selected_service.as_deref(),
                         self.view_mode,
@@ -5756,9 +6154,20 @@ impl App {
                         self.custom_colors.auto_harmonize,
                         now,
                     ),
+                    sw_gradient_accent: self.anim.switch_progress(
+                        "gradient_accent",
+                        self.custom_colors.gradient_enabled,
+                        now,
+                    ),
                     sw_auto_updates: self.anim.switch_progress(
                         "auto_updates",
                         self.auto_check_updates,
+                        now,
+                    ),
+                    auto_fetch_logos: self.auto_fetch_logos,
+                    sw_auto_fetch_logos: self.anim.switch_progress(
+                        "auto_fetch_logos",
+                        self.auto_fetch_logos,
                         now,
                     ),
                 },
@@ -6513,7 +6922,10 @@ impl App {
         let timer_pill = container(
             row![
                 icon(Icon::ClockOtp, 12.0, tokens.text_muted),
-                txt(timer_text).size(sz(11.0)).color(tokens.text_muted),
+                txt(timer_text)
+                    .size(sz(11.0))
+                    .font(active_mono_font())
+                    .color(tokens.text_muted),
             ]
             .spacing(5)
             .align_y(Alignment::Center),
@@ -6664,20 +7076,12 @@ impl App {
             .into()
         };
 
-        // Live counts for VAULT items
-        let (all_count, fav_count, totp_count, wallet_count, safe_count) = self
-            .vault_snapshot
-            .as_ref()
-            .map(|p| {
-                (
-                    p.vault.len(),
-                    p.favorites_count(),
-                    p.totp_count(),
-                    p.wallets.len(),
-                    p.safe_files.len(),
-                )
-            })
-            .unwrap_or((0, 0, 0, 0, 0));
+        // Memoized counts for VAULT items from `DerivedVaultCache` (zero per-keystroke vault scans!)
+        let all_count = self.vault_cache.all_count;
+        let fav_count = self.vault_cache.fav_count;
+        let totp_count = self.vault_cache.totp_count;
+        let wallet_count = self.vault_cache.wallet_count;
+        let safe_count = self.vault_cache.safe_count;
 
         let audit_badge = self.audit_report.as_ref().map(|r| format!("{}", r.score));
 
@@ -6767,7 +7171,7 @@ impl App {
             pill_h,
             total_nav_h,
             show_primary_pill,
-            tokens.accent,
+            tokens,
         );
 
         let mut nav_buttons = column![].spacing(ROW_GAP as u32).width(Length::Fill);
@@ -6784,6 +7188,7 @@ impl App {
                 let count_el: Option<Element<'_, Message>> = item.count_text.map(|c| {
                     txt(c)
                         .size(sz(10.5))
+                        .font(active_mono_font())
                         .color(if item.active {
                             tokens.text
                         } else {
@@ -6875,8 +7280,6 @@ impl App {
         // Section 2: CATEGORIES (scrollable, fills remaining height — zero bottom void!)
         let mut cat_list = column![].spacing(3).width(Length::Fill);
         if let Some(ref payload) = self.vault_snapshot {
-            let categories = payload.all_categories();
-
             if show_labels && self.sidebar_add_cat_open {
                 cat_list = cat_list.push(
                     container(
@@ -6905,7 +7308,7 @@ impl App {
                 );
             }
 
-            if categories.is_empty() && show_labels && !self.sidebar_add_cat_open {
+            if self.vault_cache.categories.is_empty() && show_labels && !self.sidebar_add_cat_open {
                 cat_list = cat_list.push(
                     container(
                         t(self.lang, Key::NoCategoriesYet)
@@ -6916,11 +7319,12 @@ impl App {
                 );
             }
 
-            for cat in categories {
-                let pinned = payload.is_category_pinned(&cat);
+            for (cat, count, pinned) in &self.vault_cache.categories {
+                let count = *count;
+                let pinned = *pinned;
                 let cat_c = resolved_category_color_with_preview(
-                    &cat,
-                    payload.category_color(&cat),
+                    cat,
+                    payload.category_color(cat),
                     self.cat_color_preview_ref(),
                     tokens.accent,
                 );
@@ -6929,16 +7333,15 @@ impl App {
                 } else {
                     category_dot_border(cat_c, tokens)
                 };
-                let count = payload.category_count(&cat);
                 let is_active = self.active_tab == NavTab::Logins
                     && matches!(
                         &self.selected_section,
-                        SectionFilter::Named(n) if n.eq_ignore_ascii_case(&cat)
+                        SectionFilter::Named(n) if n.eq_ignore_ascii_case(cat)
                     );
                 let is_editing = self
                     .editing_category
                     .as_deref()
-                    .map(|c| c.eq_ignore_ascii_case(&cat))
+                    .map(|c| c.eq_ignore_ascii_case(cat))
                     .unwrap_or(false);
 
                 let color_dot = container(Space::new())
@@ -6968,6 +7371,7 @@ impl App {
                         let mut r = row![
                             txt(count.to_string())
                                 .size(sz(10.5))
+                                .font(active_mono_font())
                                 .color(if is_active { tokens.text } else { tokens.text_muted }),
                             space::horizontal(),
                         ]
@@ -6989,6 +7393,7 @@ impl App {
                         r.push(space::horizontal()).push(
                             txt(count.to_string())
                                 .size(sz(10.5))
+                                .font(active_mono_font())
                                 .color(if is_active { tokens.text } else { tokens.text_muted }),
                         )
                     };
@@ -7026,7 +7431,7 @@ impl App {
                     // Inline Category Editor Popover: ★ Star/Unstar | 12 Swatches + Custom Hex | Rename | Delete (2-step)
                     if is_editing {
                         cat_list = cat_list.push(self.sidebar_category_editor_popover(
-                            &cat,
+                            cat,
                             pinned,
                             cat_c,
                             tokens,
@@ -7069,8 +7474,8 @@ impl App {
                 }
             }
 
-            // Uncategorized filter row when present
-            let uncat_count = payload.uncategorized_count();
+            // Uncategorized filter row when present (from memoized cache)
+            let uncat_count = self.vault_cache.uncat_count;
             if uncat_count > 0 && show_labels {
                 let uncat_active = self.active_tab == NavTab::Logins
                     && self.selected_section == SectionFilter::Uncategorized;
@@ -7078,6 +7483,7 @@ impl App {
                     row![
                         txt(uncat_count.to_string())
                             .size(sz(10.5))
+                            .font(active_mono_font())
                             .color(tokens.text_muted),
                         space::horizontal(),
                         t(self.lang, Key::Uncategorized)
@@ -8165,5 +8571,41 @@ mod tests {
         let other_names: Vec<&str> = others.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(fav_names, vec!["1Password", "alpha", "Zebra"]);
         assert_eq!(other_names, vec!["2Bank", "10Mail", "bitbucket", "Discord"]);
+    }
+
+    #[test]
+    fn derived_vault_cache_memoizes_and_invalidates_only_on_relevant_changes() {
+        let mut payload = VaultPayload::default();
+        let mut gh = VaultEntry::default();
+        gh.section = "Dev".into();
+        gh.starred = true;
+        payload.vault.insert("GitHub".into(), gh);
+
+        let mut guns = VaultEntry::default();
+        guns.section = "Social".into();
+        payload.vault.insert("Guns.lol".into(), guns);
+
+        let mut cache = DerivedVaultCache::default();
+        cache.sync_filter(1, Some(&payload), "", &SectionFilter::All, Lang::En);
+        assert_eq!(cache.all_count, 2);
+        assert_eq!(cache.fav_count, 1);
+        assert_eq!(cache.filtered_keys, vec!["GitHub", "Guns.lol"]);
+        assert_eq!(cache.favorite_keys, vec!["GitHub"]);
+        assert!(cache.resolved_brands.get("GitHub").copied().flatten().is_some());
+        assert_eq!(cache.resolved_brands.get("Guns.lol").copied().flatten(), None);
+
+        // Same rev/query/section/lang is an O(1) no-op even if payload is mutated without bumping rev
+        cache.sync_filter(1, Some(&payload), "", &SectionFilter::All, Lang::En);
+        assert_eq!(cache.filtered_keys.len(), 2);
+
+        // Changing query updates filtered_keys without recomputing vault stats
+        cache.sync_filter(1, Some(&payload), "guns", &SectionFilter::All, Lang::En);
+        assert_eq!(cache.filtered_keys, vec!["Guns.lol"]);
+
+        // Bumping vault_rev invalidates and recomputes vault-level counts & brands
+        payload.vault.insert("Discord".into(), VaultEntry::default());
+        cache.sync_filter(2, Some(&payload), "", &SectionFilter::All, Lang::En);
+        assert_eq!(cache.all_count, 3);
+        assert!(cache.resolved_brands.get("Discord").copied().flatten().is_some());
     }
 }

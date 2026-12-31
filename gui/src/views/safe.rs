@@ -8,7 +8,9 @@ use crate::theme::{
     active_mono_font, active_ui_font_semibold, ghost_btn, ghost_danger_btn, glass_card_style,
     input_style, primary_btn, secondary_btn, sz, ThemeTokens,
 };
-use crate::views::{badge, empty_state_card, format_bytes, full_width_sheet, pro_badge_btn};
+use crate::views::{
+    badge, count_label, empty_state_card, format_bytes, full_width_sheet, pro_badge_btn,
+};
 use crate::widgets::ellipsis_text;
 use crate::Message;
 
@@ -32,7 +34,7 @@ pub fn safe_view<'a>(
         row![
             icon(Icon::SafeVault, 16.0, tokens.accent),
             t(lang, Key::TabSafe).size(sz(15.0)).font(bold),
-            badge(payload.safe_files.len().to_string(), tokens.accent),
+            count_label(payload.safe_files.len().to_string(), tokens),
             Space::new().width(8),
             input(tr(lang, Key::FileNotesPlaceholder), safe_notes_input, lang)
                 .on_input(Message::SafeNotesChanged)

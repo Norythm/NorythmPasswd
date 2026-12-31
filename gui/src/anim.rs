@@ -602,8 +602,8 @@ mod tests {
         anim.set_bulk_bar_visible(true, t0);
         anim.trigger_popover_enter(t0);
         anim.toggle_switch("glass_mode", true, t0);
-        let dark = AppTheme::Obsidian.tokens(&CustomColors::default());
-        let light = AppTheme::AlabasterLight.tokens(&CustomColors::default());
+        let dark = AppTheme::Dark.tokens(&CustomColors::default());
+        let light = AppTheme::Light.tokens(&CustomColors::default());
         anim.morph_theme(dark, light, t0);
 
         assert!(anim.needs_high_fps(t0));

@@ -60,6 +60,8 @@ pub struct AppConfig {
     pub inspector_width: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_fetch_logos: bool,
 }
 
 impl Default for AppConfig {
@@ -76,8 +78,16 @@ impl Default for AppConfig {
             list_pane_width: default_list_pane_width(),
             inspector_width: default_inspector_width(),
             auto_check_updates: true,
+            auto_fetch_logos: false,
         }
     }
+}
+
+pub fn icon_cache_dir() -> PathBuf {
+    if let Some(b) = directories::BaseDirs::new() {
+        return b.config_dir().join("norythmpasswd").join("icon_cache");
+    }
+    PathBuf::from(".np_icon_cache")
 }
 
 pub fn get_config_path() -> PathBuf {
@@ -153,6 +163,10 @@ pub fn save_app_config(cfg: &AppConfig) {
     obj.insert(
         "auto_check_updates".to_string(),
         serde_json::Value::Bool(cfg.auto_check_updates),
+    );
+    obj.insert(
+        "auto_fetch_logos".to_string(),
+        serde_json::Value::Bool(cfg.auto_fetch_logos),
     );
 
     if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {

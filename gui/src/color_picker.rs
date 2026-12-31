@@ -1,4 +1,6 @@
-use iced::widget::canvas::{self, gradient, Canvas, Frame, Geometry, Path, Stroke};
+use std::cell::RefCell;
+
+use iced::widget::canvas::{self, gradient, Canvas, Geometry, Path, Stroke};
 use iced::{mouse, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme::{color_lerp, relative_luma, ThemeTokens};
@@ -8,18 +10,63 @@ use crate::theme::{color_lerp, relative_luma, ThemeTokens};
 pub enum ColorStudioTarget {
     #[default]
     Accent,
+    AccentEnd,
     Background,
     Surface,
     Text,
 }
 
 impl ColorStudioTarget {
-    pub const ALL: [ColorStudioTarget; 4] = [
+    pub const BASE_TARGETS: [ColorStudioTarget; 4] = [
         Self::Accent,
         Self::Background,
         Self::Surface,
         Self::Text,
     ];
+
+    pub const GRADIENT_TARGETS: [ColorStudioTarget; 5] = [
+        Self::Accent,
+        Self::AccentEnd,
+        Self::Background,
+        Self::Surface,
+        Self::Text,
+    ];
+}
+
+/// Curated 1-click tasteful gradient presets `(label, start_hex, end_hex)`.
+pub const GRADIENT_PRESETS: &[(&str, &str, &str)] = &[
+    ("Indigo", "#6366F1", "#06B6D4"),
+    ("Aurora", "#8B5CF6", "#EC4899"),
+    ("Emerald", "#10B981", "#06B6D4"),
+    ("Solar", "#F59E0B", "#EF4444"),
+    ("Silver", "#FFFFFF", "#94A3B8"),
+];
+
+/// Generate a cohesive, contrast-safe `(primary_accent, secondary_gradient_stop)` pair from `seed`.
+pub fn random_harmonious_accent(is_light: bool, seed: u64) -> (Color, Color) {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+
+    let h1 = ((z & 0xFFFF) as f32 / 65535.0) * 360.0;
+    let delta = 28.0 + (((z >> 16) & 0xFF) as f32 / 255.0) * 36.0;
+    let h2 = (h1 + delta).rem_euclid(360.0);
+    let sat_jitter = (((z >> 24) & 0xFF) as f32 / 255.0) * 0.22;
+
+    if is_light {
+        let s1 = (0.64 + sat_jitter).clamp(0.58, 0.88);
+        let v1 = 0.62;
+        let s2 = (s1 * 0.94).clamp(0.52, 0.86);
+        let v2 = 0.56;
+        (hsv_to_rgb(h1, s1, v1), hsv_to_rgb(h2, s2, v2))
+    } else {
+        let s1 = (0.58 + sat_jitter).clamp(0.54, 0.84);
+        let v1 = 0.94;
+        let s2 = (s1 * 0.96).clamp(0.50, 0.84);
+        let v2 = 0.88;
+        (hsv_to_rgb(h1, s1, v1), hsv_to_rgb(h2, s2, v2))
+    }
 }
 
 /// Convert HSV (`h`: `0..360`, `s`: `0..=1`, `v`: `0..=1`) to RGB `Color`.
@@ -141,13 +188,59 @@ struct SvProgram<'a, Message> {
     on_release: Message,
 }
 
+#[derive(PartialEq, Eq)]
+struct SvCacheKey {
+    w: u32,
+    h: u32,
+    hue: u32,
+    sat: u32,
+    val: u32,
+    border: [u8; 4],
+}
+
+#[derive(PartialEq, Eq)]
+struct HueCacheKey {
+    w: u32,
+    h: u32,
+    hue: u32,
+    border: [u8; 4],
+}
+
 #[derive(Default)]
-struct DragState {
+struct SvCanvasState {
     dragging: bool,
+    cache_state: RefCell<SvCacheInner>,
+}
+
+#[derive(Default)]
+struct SvCacheInner {
+    key: Option<SvCacheKey>,
+    cache: canvas::Cache,
+}
+
+#[derive(Default)]
+struct HueCanvasState {
+    dragging: bool,
+    cache_state: RefCell<HueCacheInner>,
+}
+
+#[derive(Default)]
+struct HueCacheInner {
+    key: Option<HueCacheKey>,
+    cache: canvas::Cache,
+}
+
+fn c_key(c: Color) -> [u8; 4] {
+    [
+        (c.r * 255.0).round() as u8,
+        (c.g * 255.0).round() as u8,
+        (c.b * 255.0).round() as u8,
+        (c.a * 255.0).round() as u8,
+    ]
 }
 
 impl<'a, Message: Clone + 'a> canvas::Program<Message> for SvProgram<'a, Message> {
-    type State = DragState;
+    type State = SvCanvasState;
 
     fn update(
         &self,
@@ -185,56 +278,69 @@ impl<'a, Message: Clone + 'a> canvas::Program<Message> for SvProgram<'a, Message
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let h = bounds.height;
-        let pure_hue = hsv_to_rgb(self.hue, 1.0, 1.0);
-
-        // Render 2D Saturation (X) × Brightness (Y) smoothly with 32 horizontal gradient rows.
-        const ROWS: usize = 32;
-        let row_h = h / ROWS as f32;
-        for i in 0..ROWS {
-            let v = 1.0 - (i as f32 + 0.5) / ROWS as f32;
-            let left = color_lerp(Color::BLACK, Color::WHITE, v);
-            let right = color_lerp(Color::BLACK, pure_hue, v);
-            let y = i as f32 * row_h;
-            let grad = gradient::Linear::new(Point::new(0.0, y), Point::new(w, y))
-                .add_stop(0.0, left)
-                .add_stop(1.0, right);
-            frame.fill_rectangle(Point::new(0.0, y), Size::new(w, row_h + 0.8), grad);
+        let key = SvCacheKey {
+            w: bounds.width.to_bits(),
+            h: bounds.height.to_bits(),
+            hue: self.hue.to_bits(),
+            sat: self.sat.to_bits(),
+            val: self.val.to_bits(),
+            border: c_key(self.border_color),
+        };
+        let mut inner = state.cache_state.borrow_mut();
+        if inner.key.as_ref() != Some(&key) {
+            inner.cache.clear();
+            inner.key = Some(key);
         }
+        let geom = inner.cache.draw(renderer, bounds.size(), |frame| {
+            let w = bounds.width;
+            let h = bounds.height;
+            let pure_hue = hsv_to_rgb(self.hue, 1.0, 1.0);
 
-        // Crisp outer hairline frame
-        frame.stroke(
-            &Path::rectangle(Point::new(0.5, 0.5), Size::new((w - 1.0).max(1.0), (h - 1.0).max(1.0))),
-            Stroke::default().with_color(self.border_color).with_width(1.2),
-        );
+            const ROWS: usize = 32;
+            let row_h = h / ROWS as f32;
+            for i in 0..ROWS {
+                let v = 1.0 - (i as f32 + 0.5) / ROWS as f32;
+                let left = color_lerp(Color::BLACK, Color::WHITE, v);
+                let right = color_lerp(Color::BLACK, pure_hue, v);
+                let y = i as f32 * row_h;
+                let grad = gradient::Linear::new(Point::new(0.0, y), Point::new(w, y))
+                    .add_stop(0.0, left)
+                    .add_stop(1.0, right);
+                frame.fill_rectangle(Point::new(0.0, y), Size::new(w, row_h + 0.8), grad);
+            }
 
-        // Live double-ring crosshair handle
-        let cx = (self.sat.clamp(0.0, 1.0) * w).clamp(6.0, (w - 6.0).max(6.0));
-        let cy = ((1.0 - self.val.clamp(0.0, 1.0)) * h).clamp(6.0, (h - 6.0).max(6.0));
-        let current = hsv_to_rgb(self.hue, self.sat, self.val);
-        let center = Point::new(cx, cy);
+            frame.stroke(
+                &Path::rectangle(
+                    Point::new(0.5, 0.5),
+                    Size::new((w - 1.0).max(1.0), (h - 1.0).max(1.0)),
+                ),
+                Stroke::default().with_color(self.border_color).with_width(1.2),
+            );
 
-        frame.fill(&Path::circle(center, 7.5), current);
-        frame.stroke(
-            &Path::circle(center, 8.0),
-            Stroke::default().with_color(Color::WHITE).with_width(2.2),
-        );
-        frame.stroke(
-            &Path::circle(center, 9.6),
-            Stroke::default()
-                .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))
-                .with_width(1.2),
-        );
+            let cx = (self.sat.clamp(0.0, 1.0) * w).clamp(6.0, (w - 6.0).max(6.0));
+            let cy = ((1.0 - self.val.clamp(0.0, 1.0)) * h).clamp(6.0, (h - 6.0).max(6.0));
+            let current = hsv_to_rgb(self.hue, self.sat, self.val);
+            let center = Point::new(cx, cy);
 
-        vec![frame.into_geometry()]
+            frame.fill(&Path::circle(center, 7.5), current);
+            frame.stroke(
+                &Path::circle(center, 8.0),
+                Stroke::default().with_color(Color::WHITE).with_width(2.2),
+            );
+            frame.stroke(
+                &Path::circle(center, 9.6),
+                Stroke::default()
+                    .with_color(Color::from_rgba(0.0, 0.0, 0.0, 0.55))
+                    .with_width(1.2),
+            );
+        });
+        vec![geom]
     }
 
     fn mouse_interaction(
@@ -288,7 +394,7 @@ struct HueProgram<'a, Message> {
 }
 
 impl<'a, Message: Clone + 'a> canvas::Program<Message> for HueProgram<'a, Message> {
-    type State = DragState;
+    type State = HueCanvasState;
 
     fn update(
         &self,
@@ -324,58 +430,69 @@ impl<'a, Message: Clone + 'a> canvas::Program<Message> for HueProgram<'a, Messag
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
-        let w = bounds.width;
-        let h = bounds.height;
-        let track_y = 4.0;
-        let track_h = (h - 8.0).max(8.0);
-
-        let rainbow = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, 0.0))
-            .add_stop(0.0 / 6.0, hsv_to_rgb(0.0, 1.0, 1.0))
-            .add_stop(1.0 / 6.0, hsv_to_rgb(60.0, 1.0, 1.0))
-            .add_stop(2.0 / 6.0, hsv_to_rgb(120.0, 1.0, 1.0))
-            .add_stop(3.0 / 6.0, hsv_to_rgb(180.0, 1.0, 1.0))
-            .add_stop(4.0 / 6.0, hsv_to_rgb(240.0, 1.0, 1.0))
-            .add_stop(5.0 / 6.0, hsv_to_rgb(300.0, 1.0, 1.0))
-            .add_stop(1.0, hsv_to_rgb(0.0, 1.0, 1.0));
-
-        let bar_path = Path::rounded_rectangle(
-            Point::new(0.0, track_y),
-            Size::new(w, track_h),
-            (track_h * 0.5).into(),
-        );
-        frame.fill(&bar_path, rainbow);
-        frame.stroke(
-            &bar_path,
-            Stroke::default().with_color(self.border_color).with_width(1.0),
-        );
-
-        let thumb_x = ((self.hue.rem_euclid(360.0) / 360.0) * w).clamp(9.0, (w - 9.0).max(9.0));
-        let center = Point::new(thumb_x, h * 0.5);
-        let hue_color = hsv_to_rgb(self.hue, 1.0, 1.0);
-        let ring_outer = if relative_luma(hue_color) > 0.65 {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.65)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.45)
+        let key = HueCacheKey {
+            w: bounds.width.to_bits(),
+            h: bounds.height.to_bits(),
+            hue: self.hue.to_bits(),
+            border: c_key(self.border_color),
         };
+        let mut inner = state.cache_state.borrow_mut();
+        if inner.key.as_ref() != Some(&key) {
+            inner.cache.clear();
+            inner.key = Some(key);
+        }
+        let geom = inner.cache.draw(renderer, bounds.size(), |frame| {
+            let w = bounds.width;
+            let h = bounds.height;
+            let track_y = 4.0;
+            let track_h = (h - 8.0).max(8.0);
 
-        frame.fill(&Path::circle(center, 8.0), hue_color);
-        frame.stroke(
-            &Path::circle(center, 8.2),
-            Stroke::default().with_color(Color::WHITE).with_width(2.2),
-        );
-        frame.stroke(
-            &Path::circle(center, 9.6),
-            Stroke::default().with_color(ring_outer).with_width(1.0),
-        );
+            let rainbow = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w, 0.0))
+                .add_stop(0.0 / 6.0, hsv_to_rgb(0.0, 1.0, 1.0))
+                .add_stop(1.0 / 6.0, hsv_to_rgb(60.0, 1.0, 1.0))
+                .add_stop(2.0 / 6.0, hsv_to_rgb(120.0, 1.0, 1.0))
+                .add_stop(3.0 / 6.0, hsv_to_rgb(180.0, 1.0, 1.0))
+                .add_stop(4.0 / 6.0, hsv_to_rgb(240.0, 1.0, 1.0))
+                .add_stop(5.0 / 6.0, hsv_to_rgb(300.0, 1.0, 1.0))
+                .add_stop(1.0, hsv_to_rgb(0.0, 1.0, 1.0));
 
-        vec![frame.into_geometry()]
+            let bar_path = Path::rounded_rectangle(
+                Point::new(0.0, track_y),
+                Size::new(w, track_h),
+                (track_h * 0.5).into(),
+            );
+            frame.fill(&bar_path, rainbow);
+            frame.stroke(
+                &bar_path,
+                Stroke::default().with_color(self.border_color).with_width(1.0),
+            );
+
+            let thumb_x = ((self.hue.rem_euclid(360.0) / 360.0) * w).clamp(9.0, (w - 9.0).max(9.0));
+            let center = Point::new(thumb_x, h * 0.5);
+            let hue_color = hsv_to_rgb(self.hue, 1.0, 1.0);
+            let ring_outer = if relative_luma(hue_color) > 0.65 {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.65)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.45)
+            };
+
+            frame.fill(&Path::circle(center, 8.0), hue_color);
+            frame.stroke(
+                &Path::circle(center, 8.2),
+                Stroke::default().with_color(Color::WHITE).with_width(2.2),
+            );
+            frame.stroke(
+                &Path::circle(center, 9.6),
+                Stroke::default().with_color(ring_outer).with_width(1.0),
+            );
+        });
+        vec![geom]
     }
 
     fn mouse_interaction(

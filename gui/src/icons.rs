@@ -1,7 +1,10 @@
+use std::sync::OnceLock;
+
 use iced::widget::svg;
 use iced::{Color, Element, Length};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
 pub enum Icon {
     // Primary Navigation (100% unique per tab)
     Key,         // Logins
@@ -52,6 +55,54 @@ pub enum Icon {
     List,
     MoreHorizontal,
 }
+
+const ALL_ICONS: &[Icon] = &[
+    Icon::Key,
+    Icon::ClockOtp,
+    Icon::ShieldCheck,
+    Icon::CloudUpload,
+    Icon::Wallet,
+    Icon::SafeVault,
+    Icon::Sliders,
+    Icon::Lock,
+    Icon::Star,
+    Icon::StarFilled,
+    Icon::LinkArrow,
+    Icon::ChevronDown,
+    Icon::ChevronRight,
+    Icon::Edit,
+    Icon::Refresh,
+    Icon::Mail,
+    Icon::User,
+    Icon::Phone,
+    Icon::Tag,
+    Icon::Notes,
+    Icon::Check,
+    Icon::Copy,
+    Icon::Eye,
+    Icon::EyeOff,
+    Icon::Plus,
+    Icon::Trash,
+    Icon::Search,
+    Icon::Globe,
+    Icon::Sidebar,
+    Icon::Upload,
+    Icon::Download,
+    Icon::Undo,
+    Icon::File,
+    Icon::Backup,
+    Icon::Shield,
+    Icon::AlertCircle,
+    Icon::HelpCircle,
+    Icon::Sparkles,
+    Icon::Close,
+    Icon::CheckSquare,
+    Icon::Square,
+    Icon::Folder,
+    Icon::LayoutGrid,
+    Icon::List,
+    Icon::MoreHorizontal,
+];
 
 const SVG_LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##;
 const SVG_KEY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>"##;
@@ -149,8 +200,22 @@ fn bytes_for(kind: Icon) -> &'static [u8] {
     }
 }
 
+static ICON_HANDLES: OnceLock<Vec<svg::Handle>> = OnceLock::new();
+static BRAND_EMBLEM_HANDLE: OnceLock<svg::Handle> = OnceLock::new();
+static FLAG_HANDLES: OnceLock<Vec<svg::Handle>> = OnceLock::new();
+
+fn cached_icon_handle(kind: Icon) -> svg::Handle {
+    let handles = ICON_HANDLES.get_or_init(|| {
+        ALL_ICONS
+            .iter()
+            .map(|&k| svg::Handle::from_memory(bytes_for(k)))
+            .collect()
+    });
+    handles[kind as usize].clone()
+}
+
 pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a, Message> {
-    svg(svg::Handle::from_memory(bytes_for(kind)))
+    svg(cached_icon_handle(kind))
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_theme, _status| svg::Style { color: Some(color) })
@@ -159,7 +224,10 @@ pub fn icon<'a, Message: 'a>(kind: Icon, size: f32, color: Color) -> Element<'a,
 
 /// Crisp vector NorythmPasswd shield-keyhole brand emblem for Unlock Hero & Sidebar header.
 pub fn brand_emblem<'a, Message: 'a>(size: f32, color: Color) -> Element<'a, Message> {
-    svg(svg::Handle::from_memory(SVG_BRAND_EMBLEM))
+    let handle = BRAND_EMBLEM_HANDLE
+        .get_or_init(|| svg::Handle::from_memory(SVG_BRAND_EMBLEM))
+        .clone();
+    svg(handle)
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_theme, _status| svg::Style { color: Some(color) })
@@ -535,6 +603,7 @@ pub fn combine_phone_dial(country_code: &str, digits: &str) -> String {
 }
 
 /// Return the embedded official 4x3 SVG flag bytes for any ISO-3166 country in `COUNTRIES`.
+#[cfg(test)]
 pub fn flag_bytes(code: &str) -> Option<&'static [u8]> {
     COUNTRIES
         .iter()
@@ -542,12 +611,25 @@ pub fn flag_bytes(code: &str) -> Option<&'static [u8]> {
         .map(|c| c.flag_svg)
 }
 
+fn cached_flag_handle(code: &str) -> Option<svg::Handle> {
+    let idx = COUNTRIES
+        .iter()
+        .position(|c| c.code.eq_ignore_ascii_case(code))?;
+    let handles = FLAG_HANDLES.get_or_init(|| {
+        COUNTRIES
+            .iter()
+            .map(|c| svg::Handle::from_memory(c.flag_svg))
+            .collect()
+    });
+    Some(handles[idx].clone())
+}
+
 /// Render the official full-color 4x3 SVG flag for any country in `COUNTRIES` (zero letter-circle
-/// fallbacks, zero network calls).
+/// fallbacks, zero network calls, static cached `svg::Handle`).
 pub fn flag_icon<'a, Message: 'a>(country_code: &str, width: f32) -> Element<'a, Message> {
     let height = (width * 3.0 / 4.0).round();
-    if let Some(bytes) = flag_bytes(country_code) {
-        svg(svg::Handle::from_memory(bytes))
+    if let Some(handle) = cached_flag_handle(country_code) {
+        svg(handle)
             .width(Length::Fixed(width))
             .height(Length::Fixed(height))
             .style(|_theme, _status| svg::Style { color: None })

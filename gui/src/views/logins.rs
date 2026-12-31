@@ -9,7 +9,9 @@ use masterpasswd_core::passgen::{evaluate_strength, StrengthTier};
 use masterpasswd_core::totp;
 use masterpasswd_core::vault::{self, VaultEntry, VaultPayload};
 
-use crate::brand_icons::{brand_svg, resolve_brand_icon, search_brand_icons, service_avatar};
+use crate::brand_icons::{
+    brand_svg, resolve_brand_icon, search_brand_icons, service_avatar, service_avatar_resolved,
+};
 use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar_sized, sv_picker_sized};
 use crate::i18n::{input, t, tr, txt, txt_lang, Key, Lang};
 use crate::icons::{
@@ -26,14 +28,14 @@ use crate::theme::{
     totp_countdown_color, with_alpha, ThemeTokens, CATEGORY_COLOR_SWATCHES,
 };
 use crate::views::{
-    badge, category_pill, copy_btn_ghost, copy_btn_secondary, empty_state_card,
+    badge, category_pill, copy_btn_ghost, copy_btn_secondary, count_label, empty_state_card,
     format_timestamp_pretty, format_totp_code, full_width_sheet, hairline, kbd_hint,
     totp_subsec_remaining,
 };
 use crate::widgets::ellipsis_text;
 use crate::{
-    EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport, PendingConfirm,
-    SectionFilter, TotpSubTab,
+    DerivedVaultCache, EditorState, Message, PasswordField, PasswordGenConfig, PendingCodesImport,
+    PendingConfirm, SectionFilter, TotpSubTab,
 };
 
 pub struct ImportDrawerView<'a> {
@@ -115,7 +117,7 @@ fn entry_accent_color(
 #[allow(clippy::too_many_arguments)]
 pub fn logins_view<'a>(
     payload: &'a VaultPayload,
-    search_query: &'a str,
+    vault_cache: &'a DerivedVaultCache,
     selected_section: &'a SectionFilter,
     selected_service: Option<&'a str>,
     view_mode: ViewMode,
@@ -181,34 +183,8 @@ pub fn logins_view<'a>(
             .into();
     }
 
-    let uncat_label = tr(lang, Key::Uncategorized).to_string();
-    let q = search_query.trim().to_lowercase();
-    let mut entries: Vec<(&String, &VaultEntry)> = payload
-        .vault
-        .iter()
-        .filter(|(name, entry)| {
-            let entry_sec = if entry.section.trim().is_empty() {
-                uncat_label.as_str()
-            } else {
-                entry.section.trim()
-            };
-            let matches_sec = selected_section.matches_entry(entry);
-            let matches_q = q.is_empty()
-                || name.to_lowercase().contains(&q)
-                || entry.email.to_lowercase().contains(&q)
-                || entry.username.to_lowercase().contains(&q)
-                || entry.phone.to_lowercase().contains(&q)
-                || entry.notes.to_lowercase().contains(&q)
-                || entry_sec.to_lowercase().contains(&q);
-            matches_sec && matches_q
-        })
-        .collect();
-
-    entries.sort_by(|a, b| {
-        b.1.starred
-            .cmp(&a.1.starred)
-            .then_with(|| vault::natural_cmp_ignore_ascii_case(a.0, b.0))
-    });
+    // Use memoized filtered/sorted keys from `DerivedVaultCache` (zero per-keystroke filtering/sorting!)
+    let total_visible = vault_cache.filtered_keys.len();
 
     let effective_inspector_w = if show_inspector {
         (inspector_width * inspector_progress.clamp(0.0, 1.0)).max(0.0)
@@ -226,19 +202,19 @@ pub fn logins_view<'a>(
             context_row = context_row
                 .push(icon(Icon::Key, 15.0, tokens.accent))
                 .push(t(lang, Key::AllLogins).size(sz(15.0)).font(bold))
-                .push(badge(entries.len().to_string(), tokens.text_muted));
+                .push(count_label(total_visible.to_string(), tokens));
         }
         SectionFilter::Favorites => {
             context_row = context_row
                 .push(icon(Icon::StarFilled, 15.0, tokens.warning))
                 .push(t(lang, Key::FavoritesFilter).size(sz(15.0)).font(bold))
-                .push(badge(entries.len().to_string(), tokens.warning));
+                .push(count_label(total_visible.to_string(), tokens));
         }
         SectionFilter::Uncategorized => {
             context_row = context_row
                 .push(icon(Icon::Folder, 15.0, tokens.text_muted))
                 .push(t(lang, Key::Uncategorized).size(sz(15.0)).font(bold))
-                .push(badge(entries.len().to_string(), tokens.text_muted));
+                .push(count_label(total_visible.to_string(), tokens));
         }
         SectionFilter::Named(cat) => {
             let cat_color = resolved_category_color_with_preview(
@@ -270,8 +246,9 @@ pub fn logins_view<'a>(
                         .size(sz(13.5))
                         .font(bold)
                         .color(cat_ink),
-                    txt(entries.len().to_string())
+                    txt(total_visible.to_string())
                         .size(sz(11.5))
+                        .font(active_mono_font())
                         .color(with_alpha(cat_ink, 0.85)),
                     icon(Icon::Edit, 12.0, with_alpha(cat_ink, 0.90)),
                 ]
@@ -361,7 +338,7 @@ pub fn logins_view<'a>(
         browse_col = browse_col.push(import_preview_bar(imp, payload, lang, tokens));
     }
 
-    if entries.is_empty() {
+    if total_visible == 0 {
         let cta: Option<Element<'a, Message>> = if payload.vault.is_empty() {
             Some(
                 button(
@@ -393,9 +370,8 @@ pub fn logins_view<'a>(
             tokens,
         ));
     } else if *selected_section == SectionFilter::All {
-        let (favorites, others) = split_favorite_entries(entries);
         let mut has_prior_section = false;
-        if !favorites.is_empty() {
+        if !vault_cache.favorite_keys.is_empty() {
             has_prior_section = true;
             let fav_header = button(
                 row![
@@ -404,7 +380,7 @@ pub fn logins_view<'a>(
                         .size(sz(13.0))
                         .font(bold)
                         .color(tokens.text),
-                    badge(favorites.len().to_string(), tokens.warning),
+                    count_label(vault_cache.favorite_keys.len().to_string(), tokens),
                     space::horizontal(),
                     icon(
                         if favorites_collapsed {
@@ -427,10 +403,11 @@ pub fn logins_view<'a>(
             browse_col = browse_col.push(fav_header);
             if !favorites_collapsed {
                 browse_col = browse_col.push(render_entries_collection(
-                    &favorites,
+                    &vault_cache.favorite_keys,
                     view_mode,
                     browse_avail_w,
                     payload,
+                    vault_cache,
                     selected_service,
                     editor.is_some(),
                     &bulk,
@@ -442,117 +419,95 @@ pub fn logins_view<'a>(
             }
         }
 
-        // Group remaining accounts cleanly under their category section headers
-        // (matching Sidebar order: pinned categories first, then alphabetical, then Uncategorized).
-        if !others.is_empty() {
-            let mut groups: Vec<(Option<String>, Vec<_>)> = Vec::new();
-            for cat in payload.all_categories() {
-                let group: Vec<(&String, &VaultEntry)> = others
-                    .iter()
-                    .copied()
-                    .filter(|(_, e)| e.section.trim().eq_ignore_ascii_case(&cat))
-                    .collect();
-                if !group.is_empty() {
-                    groups.push((Some(cat), group));
-                }
+        // Pre-grouped category sections from `DerivedVaultCache` (zero O(C*N) work per frame!)
+        for (cat_opt, group) in &vault_cache.category_groups {
+            if has_prior_section {
+                browse_col = browse_col.push(hairline(tokens));
             }
-            let uncat_group: Vec<(&String, &VaultEntry)> = others
-                .iter()
-                .copied()
-                .filter(|(_, e)| e.section.trim().is_empty())
-                .collect();
-            if !uncat_group.is_empty() {
-                groups.push((None, uncat_group));
-            }
+            has_prior_section = true;
 
-            for (cat_opt, group) in groups {
-                if has_prior_section {
-                    browse_col = browse_col.push(hairline(tokens));
-                }
-                has_prior_section = true;
-
-                let section_header: Element<'a, Message> = match cat_opt {
-                    Some(cat) => {
-                        let cat_color = resolved_category_color_with_preview(
-                            &cat,
-                            payload.category_color(&cat),
-                            cat_preview,
-                            tokens.accent,
-                        );
-                        let cat_ink = category_ink_color(cat_color, tokens);
-                        let dot_border = category_dot_border(cat_color, tokens);
-                        let dot = container(Space::new())
-                            .width(Length::Fixed(8.0))
-                            .height(Length::Fixed(8.0))
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(cat_color)),
-                                border: Border {
-                                    color: dot_border,
-                                    width: 1.0,
-                                    radius: 999.0.into(),
-                                },
-                                ..Default::default()
-                            });
-                        let mut hdr = row![
-                            dot,
-                            txt_lang(cat.clone(), lang)
-                                .size(sz(13.0))
-                                .font(bold)
-                                .color(tokens.text),
-                            badge(group.len().to_string(), cat_ink),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center);
-                        if payload.is_category_pinned(&cat) {
-                            hdr = hdr.push(icon(Icon::StarFilled, 11.0, tokens.warning));
-                        }
-                        button(hdr)
-                            .on_press(Message::SelectSection(SectionFilter::Named(cat)))
-                            .padding(Padding::from([4, 6]))
-                            .style(ghost_btn(tokens))
-                            .into()
-                    }
-                    None => button(
-                        row![
-                            icon(Icon::Folder, 13.5, tokens.text_muted),
-                            t(lang, Key::Uncategorized)
-                                .size(sz(13.0))
-                                .font(bold)
-                                .color(tokens.text_muted),
-                            badge(group.len().to_string(), tokens.text_muted),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    )
-                    .on_press(Message::SelectSection(SectionFilter::Uncategorized))
-                    .padding(Padding::from([4, 6]))
-                    .style(ghost_btn(tokens))
-                    .into(),
-                };
-
-                browse_col = browse_col.push(section_header).push(
-                    render_entries_collection(
-                        &group,
-                        view_mode,
-                        browse_avail_w,
-                        payload,
-                        selected_service,
-                        editor.is_some(),
-                        &bulk,
+            let section_header: Element<'a, Message> = match cat_opt {
+                Some(cat) => {
+                    let cat_color = resolved_category_color_with_preview(
+                        cat,
+                        payload.category_color(cat),
                         cat_preview,
-                        active_copied_id,
-                        lang,
-                        tokens,
-                    ),
-                );
-            }
+                        tokens.accent,
+                    );
+                    let dot_border = category_dot_border(cat_color, tokens);
+                    let dot = container(Space::new())
+                        .width(Length::Fixed(8.0))
+                        .height(Length::Fixed(8.0))
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(cat_color)),
+                            border: Border {
+                                color: dot_border,
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                    let mut hdr = row![
+                        dot,
+                        txt_lang(cat.clone(), lang)
+                            .size(sz(13.0))
+                            .font(bold)
+                            .color(tokens.text),
+                        count_label(group.len().to_string(), tokens),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if payload.is_category_pinned(cat) {
+                        hdr = hdr.push(icon(Icon::StarFilled, 11.0, tokens.warning));
+                    }
+                    button(hdr)
+                        .on_press(Message::SelectSection(SectionFilter::Named(cat.clone())))
+                        .padding(Padding::from([4, 6]))
+                        .style(ghost_btn(tokens))
+                        .into()
+                }
+                None => button(
+                    row![
+                        icon(Icon::Folder, 13.5, tokens.text_muted),
+                        t(lang, Key::Uncategorized)
+                            .size(sz(13.0))
+                            .font(bold)
+                            .color(tokens.text_muted),
+                        count_label(group.len().to_string(), tokens),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectSection(SectionFilter::Uncategorized))
+                .padding(Padding::from([4, 6]))
+                .style(ghost_btn(tokens))
+                .into(),
+            };
+
+            browse_col = browse_col.push(section_header).push(
+                render_entries_collection(
+                    group,
+                    view_mode,
+                    browse_avail_w,
+                    payload,
+                    vault_cache,
+                    selected_service,
+                    editor.is_some(),
+                    &bulk,
+                    cat_preview,
+                    active_copied_id,
+                    lang,
+                    tokens,
+                ),
+            );
         }
     } else {
         browse_col = browse_col.push(render_entries_collection(
-            &entries,
+            &vault_cache.filtered_keys,
             view_mode,
             browse_avail_w,
             payload,
+            vault_cache,
             selected_service,
             editor.is_some(),
             &bulk,
@@ -631,10 +586,11 @@ pub fn logins_view<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_entries_collection<'a>(
-    entries: &[(&'a String, &'a VaultEntry)],
+    keys: &'a [String],
     view_mode: ViewMode,
     browse_avail_w: f32,
     payload: &'a VaultPayload,
+    vault_cache: &'a DerivedVaultCache,
     selected_service: Option<&'a str>,
     editor_open: bool,
     bulk: &BulkSelectView<'a>,
@@ -647,21 +603,29 @@ fn render_entries_collection<'a>(
         ViewMode::Grid => {
             let cols = grid_columns_for_width(browse_avail_w);
             let mut grid = column![].spacing(12).width(Length::Fill);
-            for chunk in entries.chunks(cols) {
+            for chunk in keys.chunks(cols) {
                 let mut grid_row = row![].spacing(12).width(Length::Fill);
-                for (name, entry) in chunk {
-                    grid_row = grid_row.push(account_grid_card(
-                        name,
-                        entry,
-                        payload,
-                        selected_service,
-                        editor_open,
-                        bulk,
-                        cat_preview,
-                        active_copied_id,
-                        lang,
-                        tokens,
-                    ));
+                for name in chunk {
+                    if let Some(entry) = payload.vault.get(name.as_str()) {
+                        let brand_idx = vault_cache
+                            .resolved_brands
+                            .get(name.as_str())
+                            .copied()
+                            .flatten();
+                        grid_row = grid_row.push(account_grid_card(
+                            name,
+                            entry,
+                            brand_idx,
+                            payload,
+                            selected_service,
+                            editor_open,
+                            bulk,
+                            cat_preview,
+                            active_copied_id,
+                            lang,
+                            tokens,
+                        ));
+                    }
                 }
                 for _ in chunk.len()..cols {
                     grid_row = grid_row.push(Space::new().width(Length::Fill));
@@ -672,19 +636,27 @@ fn render_entries_collection<'a>(
         }
         ViewMode::List => {
             let mut list = column![].spacing(6).width(Length::Fill);
-            for (name, entry) in entries {
-                list = list.push(account_list_row(
-                    name,
-                    entry,
-                    payload,
-                    selected_service,
-                    editor_open,
-                    bulk,
-                    cat_preview,
-                    active_copied_id,
-                    lang,
-                    tokens,
-                ));
+            for name in keys {
+                if let Some(entry) = payload.vault.get(name.as_str()) {
+                    let brand_idx = vault_cache
+                        .resolved_brands
+                        .get(name.as_str())
+                        .copied()
+                        .flatten();
+                    list = list.push(account_list_row(
+                        name,
+                        entry,
+                        brand_idx,
+                        payload,
+                        selected_service,
+                        editor_open,
+                        bulk,
+                        cat_preview,
+                        active_copied_id,
+                        lang,
+                        tokens,
+                    ));
+                }
             }
             list.into()
         }
@@ -1058,6 +1030,7 @@ fn workspace_category_editor_card<'a>(
 fn account_grid_card<'a>(
     name: &'a String,
     entry: &'a VaultEntry,
+    brand_idx: Option<usize>,
     payload: &'a VaultPayload,
     selected_service: Option<&'a str>,
     editor_open: bool,
@@ -1071,8 +1044,8 @@ fn account_grid_card<'a>(
     let is_checked = bulk.selected.contains(name.as_str());
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
     let card_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
-    let card_ink = category_ink_color(card_accent, tokens);
-    let avatar = service_avatar(name, entry.icon.as_deref(), 38.0, card_ink, false, tokens);
+    let avatar =
+        service_avatar_resolved(name, entry.icon.as_deref(), brand_idx, 38.0, false, tokens);
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -1165,6 +1138,7 @@ fn account_grid_card<'a>(
 fn account_list_row<'a>(
     name: &'a String,
     entry: &'a VaultEntry,
+    brand_idx: Option<usize>,
     payload: &'a VaultPayload,
     selected_service: Option<&'a str>,
     editor_open: bool,
@@ -1178,8 +1152,8 @@ fn account_list_row<'a>(
     let is_checked = bulk.selected.contains(name.as_str());
     let is_selected = is_checked || (!editor_open && selected_service == Some(name.as_str()));
     let row_accent = entry_accent_color(name, entry, payload, cat_preview, tokens);
-    let row_ink = category_ink_color(row_accent, tokens);
-    let avatar = service_avatar(name, entry.icon.as_deref(), 34.0, row_ink, false, tokens);
+    let avatar =
+        service_avatar_resolved(name, entry.icon.as_deref(), brand_idx, 34.0, false, tokens);
 
     let subtitle = if !entry.email.is_empty() {
         entry.email.as_str()
@@ -2251,7 +2225,7 @@ fn backup_codes_panel<'a>(
         .on_press(Message::PickBackupCodesTxt)
         .padding(Padding::from([3, 8]))
         .style(ghost_btn(tokens)),
-        badge(count.to_string(), tokens.text_muted),
+        count_label(count.to_string(), tokens),
     ]
     .spacing(8)
     .align_y(Alignment::Center)]
@@ -2428,6 +2402,33 @@ fn editor_inspector<'a>(
     .style(pick_list_style(tokens))
     .menu_style(menu_style(tokens));
 
+    let fetch_btn_label = if ed.logo_fetching {
+        Key::FetchingLogo
+    } else {
+        Key::FetchLogo
+    };
+    let mut fetch_logo_btn = button(
+        row![
+            icon(
+                if ed.logo_fetching {
+                    Icon::Refresh
+                } else {
+                    Icon::Globe
+                },
+                13.0,
+                tokens.text_muted,
+            ),
+            t(lang, fetch_btn_label).size(11.5).font(bold),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([10, 11]))
+    .style(secondary_btn(tokens));
+    if !ed.logo_fetching && !ed.service.trim().is_empty() {
+        fetch_logo_btn = fetch_logo_btn.on_press(Message::FetchEditorLogo);
+    }
+
     let mut service_section = column![row![
         column![
             avatar,
@@ -2443,11 +2444,17 @@ fn editor_inspector<'a>(
         .align_x(Alignment::Center),
         column![
             t(lang, Key::ServiceName).size(11).color(tokens.text_muted),
-            input("GitHub, AWS, Discord...", &ed.service, lang)
-                .on_input(Message::EditorServiceChanged)
-                .padding(Padding::from([10, 12]))
-                .size(14)
-                .style(input_style(tokens)),
+            row![
+                input("GitHub, AWS, guns.lol...", &ed.service, lang)
+                    .on_input(Message::EditorServiceChanged)
+                    .padding(Padding::from([10, 12]))
+                    .size(14)
+                    .style(input_style(tokens))
+                    .width(Length::Fill),
+                fetch_logo_btn,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
         ]
         .spacing(4)
         .width(Length::Fill),
@@ -2471,6 +2478,10 @@ fn editor_inspector<'a>(
     .spacing(10)
     .align_y(Alignment::Center)]
     .spacing(8);
+
+    if let Some(ref err) = ed.logo_fetch_error {
+        service_section = service_section.push(txt(err).size(11).color(tokens.danger));
+    }
 
     if ed.icon_picker_open {
         let is_auto = ed.icon.is_none();
@@ -3219,7 +3230,7 @@ pub fn totp_view<'a>(
                             hdr = hdr.push(picker).push(attach_btn);
                         }
 
-                        hdr = hdr.push(badge(count_str, tokens.text_muted));
+                        hdr = hdr.push(count_label(count_str, tokens));
 
                         let mut svc_col = column![hdr, hairline(tokens)].spacing(8);
                         for (idx, code) in codes.iter().enumerate() {
@@ -3358,10 +3369,10 @@ fn totp_tile<'a>(
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    badge(
-                        format!("{}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)),
-                        bar_color,
-                    ),
+                    txt(format!("{:02}{}", code.remaining_secs, tr(lang, Key::SecondsLeft)))
+                        .size(12)
+                        .font(mono)
+                        .color(bar_color),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),

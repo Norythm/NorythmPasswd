@@ -17,7 +17,7 @@ use crate::theme::{
 };
 use crate::views::logins::grid_columns_for_width;
 use crate::views::{
-    badge, copy_btn_ghost, empty_state_card, full_width_sheet, hairline, pro_badge_btn,
+    badge, copy_btn_ghost, count_label, empty_state_card, full_width_sheet, hairline, pro_badge_btn,
 };
 use crate::widgets::ellipsis_text;
 use crate::{Message, PendingConfirm, WalletEditorState};
@@ -126,7 +126,7 @@ pub fn wallets_view<'a>(
     let header_row = row![
         icon(Icon::Wallet, 15.0, tokens.accent),
         t(lang, Key::TabWallets).size(sz(15.0)).font(bold),
-        badge(filtered_wallets.len().to_string(), tokens.text_muted),
+        count_label(filtered_wallets.len().to_string(), tokens),
         space::horizontal(),
     ]
     .spacing(10)

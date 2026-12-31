@@ -12,11 +12,20 @@ use masterpasswd_core::audit::{DateTime, NaiveDate, TimeZone, Utc};
 use crate::i18n::{t, tr, txt, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
-    active_ui_font_semibold, category_dot_border, copied_btn, empty_state_badge_style,
-    empty_state_panel_style, ghost_btn, hairline_rule, kbd_badge_style, neutral_pill_style,
-    pill_btn, pill_style, secondary_btn, sz, ThemeTokens,
+    active_mono_font, active_ui_font_semibold, category_dot_border, copied_btn,
+    empty_state_badge_style, empty_state_panel_style, ghost_btn, hairline_rule, kbd_badge_style,
+    neutral_pill_style, pill_btn, pill_style, secondary_btn, sz, ThemeTokens,
 };
 use crate::Message;
+
+/// Clean, quiet plain muted tabular count readout (zero pill container, zero border, zero halo).
+pub fn count_label<'a>(count: impl Into<String>, tokens: ThemeTokens) -> Element<'a, Message> {
+    txt(count.into())
+        .size(sz(12.0))
+        .font(active_mono_font())
+        .color(tokens.text_muted)
+        .into()
+}
 
 pub fn badge<'a>(label: impl Into<String>, color: Color) -> Element<'a, Message> {
     container(txt(label.into()).size(11).color(color))

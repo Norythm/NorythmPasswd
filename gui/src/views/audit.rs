@@ -12,7 +12,7 @@ use crate::theme::{
     ThemeTokens,
 };
 use crate::views::logins::strength_tier_label;
-use crate::views::{badge, empty_state_card, full_width_sheet, hairline, pro_badge_btn};
+use crate::views::{badge, count_label, empty_state_card, full_width_sheet, hairline, pro_badge_btn};
 use crate::Message;
 
 fn audit_platform_avatar<'a>(
@@ -189,7 +189,7 @@ pub fn audit_view<'a>(
     let mut weak_col = column![row![
         t(lang, Key::Weak).size(sz(13.5)).font(bold),
         space::horizontal(),
-        badge(report.weak_entries.len().to_string(), tokens.danger),
+        count_label(report.weak_entries.len().to_string(), tokens),
     ]
     .align_y(Alignment::Center)]
     .spacing(6);
@@ -226,7 +226,7 @@ pub fn audit_view<'a>(
     let mut reused_col = column![row![
         t(lang, Key::Reused).size(sz(13.5)).font(bold),
         space::horizontal(),
-        badge(report.reused_groups.len().to_string(), tokens.warning),
+        count_label(report.reused_groups.len().to_string(), tokens),
     ]
     .align_y(Alignment::Center)]
     .spacing(6);
@@ -257,7 +257,7 @@ pub fn audit_view<'a>(
     let mut stale_col = column![row![
         t(lang, Key::Stale).size(sz(13.5)).font(bold),
         space::horizontal(),
-        badge(report.stale_entries.len().to_string(), tokens.warning),
+        count_label(report.stale_entries.len().to_string(), tokens),
     ]
     .align_y(Alignment::Center)]
     .spacing(6);
@@ -290,7 +290,7 @@ pub fn audit_view<'a>(
     let mut totp_col = column![row![
         t(lang, Key::No2fa).size(sz(13.5)).font(bold),
         space::horizontal(),
-        badge(report.missing_totp.len().to_string(), tokens.accent),
+        count_label(report.missing_totp.len().to_string(), tokens),
     ]
     .align_y(Alignment::Center)]
     .spacing(6);

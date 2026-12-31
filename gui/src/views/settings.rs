@@ -6,14 +6,16 @@ use masterpasswd_core::license::{ActiveDeviceSlot, LicensePlan, LicenseStatus};
 use masterpasswd_core::passgen::evaluate_strength;
 use masterpasswd_core::updater::UpdateInfo;
 
-use crate::color_picker::{color_to_hex, hsv_to_rgb, hue_bar, sv_picker, ColorStudioTarget};
+use crate::color_picker::{
+    color_to_hex, hsv_to_rgb, hue_bar, sv_picker, ColorStudioTarget, GRADIENT_PRESETS,
+};
 use crate::i18n::{input, t, tr, txt, txt_block, Key, Lang};
 use crate::icons::{icon, Icon};
 use crate::theme::{
     active_mono_font, active_ui_font_semibold, banner_style, detail_row_style, font_card_btn,
-    ghost_btn, ghost_danger_btn, glass_card_style, input_style, primary_btn, progress_style,
-    secondary_btn, segmented_bar_style, segmented_tab_btn, sz, theme_card_btn, with_alpha,
-    AppTheme, CustomColors, FontPreference, ThemeTokens, UiDensity, GLASS_OPACITY_MAX,
+    ghost_btn, ghost_danger_btn, glass_card_style, input_style, parse_hex_color, primary_btn,
+    progress_style, secondary_btn, segmented_bar_style, segmented_tab_btn, sz, theme_card_btn,
+    with_alpha, AppTheme, CustomColors, FontPreference, ThemeTokens, UiDensity, GLASS_OPACITY_MAX,
     GLASS_OPACITY_MIN,
 };
 use crate::views::logins::{password_generator_panel, strength_tier_label, strength_visual};
@@ -76,7 +78,10 @@ pub struct ColorStudioViewData {
     pub val: f32,
     pub sw_glass_mode: f32,
     pub sw_auto_harmonize: f32,
+    pub sw_gradient_accent: f32,
     pub sw_auto_updates: f32,
+    pub auto_fetch_logos: bool,
+    pub sw_auto_fetch_logos: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -157,6 +162,8 @@ pub fn settings_view<'a>(
         SettingsTab::Security => container(security_card(
             lang,
             auto_lock_secs,
+            studio.auto_fetch_logos,
+            studio.sw_auto_fetch_logos,
             pw_current,
             pw_new,
             pw_confirm,
@@ -257,8 +264,8 @@ fn appearance_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    // 2. 12 Crafted Themes Gallery (3 columns on wide split / 4 columns stacked)
-    let theme_cols = if is_wide { 3 } else { 4 };
+    // 2. 4 Curated Studio Themes (4 across on wide / 2x2 on narrow)
+    let theme_cols = if is_wide { 4 } else { 2 };
     let mut theme_grid = column![].spacing(8);
     for chunk in AppTheme::ALL.chunks(theme_cols) {
         let mut r = row![].spacing(8).width(Length::Fill);
@@ -478,12 +485,18 @@ fn appearance_card<'a>(
             .style(detail_row_style(tokens)),
     );
 
-    // 3. Real Interactive GPU-Rendered Canvas Color Studio
+    // 3. Real Interactive GPU-Rendered Canvas Color Studio + Randomize + Gradients
+    let targets: &[ColorStudioTarget] = if custom.gradient_enabled {
+        &ColorStudioTarget::GRADIENT_TARGETS
+    } else {
+        &ColorStudioTarget::BASE_TARGETS
+    };
     let mut target_tabs = row![].spacing(6).width(Length::Fill);
-    for target in ColorStudioTarget::ALL {
+    for &target in targets {
         let active = studio.target == target;
         let (lbl_key, swatch_c) = match target {
             ColorStudioTarget::Accent => (Key::ColorAccent, tokens.accent),
+            ColorStudioTarget::AccentEnd => (Key::ColorAccentEnd, tokens.accent_end),
             ColorStudioTarget::Background => (Key::ColorBg, tokens.bg),
             ColorStudioTarget::Surface => (Key::ColorSurface, tokens.surface),
             ColorStudioTarget::Text => (Key::ColorText, tokens.text),
@@ -503,14 +516,14 @@ fn appearance_card<'a>(
                             },
                             ..Default::default()
                         }),
-                    t(lang, lbl_key).size(sz(12.0)),
+                    t(lang, lbl_key).size(sz(11.5)),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
             .on_press(Message::SelectColorTarget(target))
             .width(Length::Fill)
-            .padding(Padding::from([7, 10]))
+            .padding(Padding::from([7, 8]))
             .style(if active {
                 primary_btn(tokens)
             } else {
@@ -524,14 +537,25 @@ fn appearance_card<'a>(
     let sat_pct = (studio.sat * 100.0).round() as u32;
     let val_pct = (studio.val * 100.0).round() as u32;
 
-    let color_studio = column![
+    let mut color_studio = column![
         row![
             icon(Icon::Sparkles, 15.0, tokens.accent),
             t(lang, Key::ColorStudioTitle).size(sz(14.0)).font(bold),
             space::horizontal(),
-            button(t(lang, Key::ResetColors).size(sz(11.0)))
+            button(
+                row![
+                    icon(Icon::Sparkles, 12.0, tokens.text),
+                    t(lang, Key::RandomizeColors).size(sz(11.5)).font(bold),
+                ]
+                .spacing(5)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::RandomizeStudioColors)
+            .padding(Padding::from([6, 12]))
+            .style(secondary_btn(tokens)),
+            button(t(lang, Key::ResetColors).size(sz(11.5)))
                 .on_press(Message::ResetCustomColors)
-                .padding(Padding::from([5, 11]))
+                .padding(Padding::from([6, 11]))
                 .style(secondary_btn(tokens)),
         ]
         .spacing(6)
@@ -560,6 +584,7 @@ fn appearance_card<'a>(
                     space::horizontal(),
                     txt(format!("{sat_pct}%"))
                         .size(sz(11.0))
+                        .font(active_mono_font())
                         .color(tokens.text_muted),
                 ],
                 slider(0.0..=1.0, studio.sat, Message::ColorStudioSatChanged)
@@ -576,6 +601,7 @@ fn appearance_card<'a>(
                     space::horizontal(),
                     txt(format!("{val_pct}%"))
                         .size(sz(11.0))
+                        .font(active_mono_font())
                         .color(tokens.text_muted),
                 ],
                 slider(0.0..=1.0, studio.val, Message::ColorStudioValChanged)
@@ -635,8 +661,62 @@ fn appearance_card<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center),
+        animated_toggle(
+            tr(lang, Key::GradientAccent),
+            custom.gradient_enabled,
+            studio.sw_gradient_accent,
+            Message::ToggleGradientAccent(!custom.gradient_enabled),
+            lang,
+            tokens,
+        ),
     ]
     .spacing(10);
+
+    if custom.gradient_enabled {
+        let mut presets_row = row![].spacing(6).width(Length::Fill);
+        for &(label, start_hex, end_hex) in GRADIENT_PRESETS {
+            let c1 = parse_hex_color(start_hex).unwrap_or(tokens.accent);
+            let c2 = parse_hex_color(end_hex).unwrap_or(tokens.accent_end);
+            let swatch = container(Space::new())
+                .width(Length::Fixed(16.0))
+                .height(Length::Fixed(12.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Gradient(
+                        iced::gradient::Linear::new(iced::Radians(
+                            std::f32::consts::FRAC_PI_4 * 3.0,
+                        ))
+                        .add_stop(0.0, c1)
+                        .add_stop(1.0, c2)
+                        .into(),
+                    )),
+                    border: Border {
+                        color: tokens.border,
+                        width: 0.75,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+            presets_row = presets_row.push(
+                button(
+                    row![swatch, txt(label).size(sz(11.0))]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                )
+                .on_press(Message::ApplyGradientPreset(start_hex, end_hex))
+                .padding(Padding::from([6, 9]))
+                .style(secondary_btn(tokens)),
+            );
+        }
+        color_studio = color_studio.push(
+            column![
+                t(lang, Key::GradientPresets)
+                    .size(sz(11.0))
+                    .color(tokens.text_muted),
+                presets_row,
+            ]
+            .spacing(6),
+        );
+    }
 
     // 4. Curated Font Library (3×3 preview cards showcasing each font's real weight & character)
     let mut font_grid = column![].spacing(8);
@@ -755,6 +835,8 @@ fn appearance_card<'a>(
 fn security_card<'a>(
     lang: Lang,
     auto_lock_secs: u64,
+    auto_fetch_logos: bool,
+    sw_auto_fetch_logos: f32,
     pw_current: &'a str,
     pw_new: &'a str,
     pw_confirm: &'a str,
@@ -1023,10 +1105,27 @@ fn security_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
+    let logo_privacy_section = column![
+        animated_toggle(
+            tr(lang, Key::AutoFetchLogos),
+            auto_fetch_logos,
+            sw_auto_fetch_logos,
+            Message::ToggleAutoFetchLogos(!auto_fetch_logos),
+            lang,
+            tokens,
+        ),
+        t(lang, Key::AutoFetchLogosHint)
+            .size(sz(11.5))
+            .color(tokens.text_muted),
+    ]
+    .spacing(5);
+
     let card = column![
         header,
         hairline(tokens),
         autolock_section,
+        hairline(tokens),
+        logo_privacy_section,
         hairline(tokens),
         change_pw_section,
     ]

@@ -13,7 +13,8 @@ dev-pro = []
 
 [dependencies]
 masterpasswd-core = { path = "../core" }
-iced = { version = "0.14", features = ["tokio", "svg", "canvas", "advanced"] }
+iced = { version = "0.14", features = ["tokio", "svg", "canvas", "advanced", "image"] }
+reqwest = { version = "0.11", default-features = false, features = ["rustls-tls"] }
 rfd = { version = "0.15", default-features = false, features = ["tokio"] }
 arboard = "3.4"
 self-replace = "1.5"
