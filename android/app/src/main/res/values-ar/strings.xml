@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NorythmPasswd</string>
+    <string name="autofill_service_name">التعبئة التلقائية NorythmPasswd</string>
+
+    <!-- Navigation -->
+    <string name="tab_logins">الحسابات</string>
+    <string name="tab_2fa">التحقق</string>
+    <string name="tab_sync">Gmail</string>
+    <string name="tab_audit">الأمان</string>
+    <string name="tab_vault_more">المحافظ</string>
+    <string name="tab_settings">الإعدادات</string>
+
+    <!-- Unlock / Setup -->
+    <string name="open_vault">فتح الخزنة</string>
+    <string name="create_vault">خزنة جديدة</string>
+    <string name="restore_gmail">استعادة من Gmail</string>
+    <string name="master_password">كلمة المرور الرئيسية</string>
+    <string name="confirm_password">تأكيد كلمة المرور</string>
+    <string name="unlock">فتح</string>
+    <string name="unlock_biometric">الفتح بالبصمة</string>
+    <string name="create">إنشاء الخزنة</string>
+    <string name="lock_vault">قفل الخزنة</string>
+    <string name="vault_already_exists">توجد خزنة بالفعل على هذا الجهاز. قم بفتحها أو الاستعادة إليها.</string>
+    <string name="password_mismatch">كلمتا المرور غير متطابقتين</string>
+    <string name="password_required">كلمة المرور مطلوبة</string>
+    <string name="password_min_8">يجب أن تكون كلمة المرور 8 أحرف على الأقل</string>
+    <string name="incorrect_password_attempts">كلمة المرور خاطئة — تبقّى %1$d محاولة</string>
+
+    <!-- Logins & Detail -->
+    <string name="search_placeholder">بحث في الحسابات...</string>
+    <string name="all_categories">الكل</string>
+    <string name="uncategorized">غير مصنف</string>
+    <string name="new_login">حساب جديد</string>
+    <string name="edit_login">تعديل الحساب</string>
+    <string name="service">الخدمة</string>
+    <string name="email">البريد الإلكتروني</string>
+    <string name="password">كلمة المرور</string>
+    <string name="category">التصنيف</string>
+    <string name="totp_secret">مفتاح التحقق الثنائي</string>
+    <string name="phone">الهاتف</string>
+    <string name="notes">ملاحظات</string>
+    <string name="favorite">مفضلة</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="delete">حذف</string>
+    <string name="edit">تعديل</string>
+    <string name="copy">نسخ</string>
+    <string name="show">إظهار</string>
+    <string name="hide">إخفاء</string>
+    <string name="copied_sensitive">تم النسخ (يُمسح خلال 20 ثانية)</string>
+    <string name="generate">توليد</string>
+    <string name="no_entries">لا توجد حسابات</string>
+    <string name="invalid_email">أدخل بريداً إلكترونياً صالحاً</string>
+
+    <!-- 2FA & Backup Codes -->
+    <string name="live_2fa">رموز 2FA الحية</string>
+    <string name="backup_codes">رموز الاسترداد</string>
+    <string name="copy_and_use">نسخ واستخدام</string>
+    <string name="undo">تراجع</string>
+    <string name="code_used">تم نسخ رمز الاسترداد واستهلاكه</string>
+    <string name="code_restored">تمت استعادة رمز الاسترداد</string>
+    <string name="import_txt">استيراد .txt</string>
+    <string name="add_codes">إضافة رموز</string>
+    <string name="paste_codes_hint">ألصق الرموز مفصولة بمسافة أو فاصلة</string>
+    <string name="no_2fa">لا توجد مفاتيح تحقق ثنائي</string>
+    <string name="no_backup_codes">لا توجد رموز استرداد</string>
+
+    <!-- Gmail Encrypted Sync -->
+    <string name="gmail_sync_title">المزامنة المشفرة عبر Gmail</string>
+    <string name="imap_host">خادم IMAP</string>
+    <string name="imap_port">المنفذ</string>
+    <string name="imap_mailbox">المجلد</string>
+    <string name="imap_email">عنوان Gmail</string>
+    <string name="imap_app_password">كلمة مرور التطبيق</string>
+    <string name="backup_password_optional">كلمة مرور النسخة (اختياري)</string>
+    <string name="push_backup">رفع نسخة مشفرة</string>
+    <string name="refresh_list">تحديث القائمة</string>
+    <string name="restore_and_merge">استعادة ودمج</string>
+    <string name="overwrite_conflicts">استبدال الموجود عند التعارض</string>
+    <string name="backup_pushed">تم رفع النسخة المشفرة إلى Gmail</string>
+    <string name="no_gmail_backups">لا توجد نسخ مشفرة في البريد</string>
+
+    <!-- Audit -->
+    <string name="security_score">درجة الأمان</string>
+    <string name="run_hibp">فحص التسريبات (HIBP)</string>
+    <string name="weak">ضعيفة</string>
+    <string name="reused">مكررة</string>
+    <string name="stale">قديمة (&gt;180 يوم)</string>
+    <string name="no_2fa_label">بدون 2FA</string>
+    <string name="breached">مسرّبة</string>
+    <string name="clean">سليم</string>
+
+    <!-- Wallets & Digital Safe -->
+    <string name="wallets">المحافظ</string>
+    <string name="digital_safe">الخزنة الرقمية</string>
+    <string name="new_wallet">محفظة جديدة</string>
+    <string name="wallet_name">اسم المحفظة</string>
+    <string name="wallet_type">النوع</string>
+    <string name="add_field">إضافة حقل</string>
+    <string name="add_file">تشفير ملف</string>
+    <string name="export_file">تصدير</string>
+    <string name="no_wallets">لا توجد محافظ</string>
+    <string name="no_safe_files">لا توجد ملفات مشفرة</string>
+
+    <!-- Settings & Pro -->
+    <string name="biometric_unlock">الفتح السريع بالبصمة</string>
+    <string name="auto_lock">القفل التلقائي</string>
+    <string name="language">اللغة</string>
+    <string name="theme">المظهر</string>
+    <string name="theme_dark">داكن</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_mono">أحادي</string>
+    <string name="change_master_password">تغيير كلمة المرور الرئيسية</string>
+    <string name="current_password">كلمة المرور الحالية</string>
+    <string name="new_password">كلمة المرور الجديدة (8+ أحرف)</string>
+    <string name="update_password">تحديث كلمة المرور</string>
+    <string name="autofill_settings">إعدادات التعبئة التلقائية للنظام</string>
+    <string name="pro_title">NorythmPasswd Pro</string>
+    <string name="pro_active">Pro نشط</string>
+    <string name="pro_free">مجاني</string>
+    <string name="license_key_hint">NORY-XXXX-XXXX-XXXX</string>
+    <string name="activate_pro">تفعيل Pro</string>
+    <string name="activating">جارٍ التفعيل...</string>
+    <string name="deactivate_device">إلغاء تفعيل هذا الجهاز</string>
+    <string name="licensed_to">مرخّص لـ</string>
+    <string name="plan">الخطة</string>
+    <string name="this_device">هذا الجهاز</string>
+    <string name="slots_full_title">تم الوصول للحد الأقصى للأجهزة</string>
+    <string name="slots_full_hint">اختر جهازاً قديماً لاستبداله</string>
+    <string name="swaps_remaining">الاستبدالات المتبقية هذا الشهر</string>
+    <string name="replace_and_activate">استبدال وتفعيل</string>
+
+    <!-- Autofill -->
+    <string name="autofill_unlock_title">فتح NorythmPasswd</string>
+    <string name="autofill_search_more">بحث في NorythmPasswd...</string>
+    <string name="autofill_use_backup_code">استخدام رمز الاسترداد (%1$s)</string>
+    <string name="autofill_totp_code">رمز 2FA · %1$s (%2$dث)</string>
+</resources>

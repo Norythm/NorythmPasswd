@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NorythmPasswd</string>
+    <string name="autofill_service_name">NorythmPasswd Autofill</string>
+
+    <!-- Navigation -->
+    <string name="tab_logins">Logins</string>
+    <string name="tab_2fa">2FA</string>
+    <string name="tab_sync">Gmail Sync</string>
+    <string name="tab_audit">Audit</string>
+    <string name="tab_vault_more">Wallets &amp; Safe</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Unlock / Setup -->
+    <string name="open_vault">Open Vault</string>
+    <string name="create_vault">Create Vault</string>
+    <string name="restore_gmail">Restore from Gmail</string>
+    <string name="master_password">Master Password</string>
+    <string name="confirm_password">Confirm Password</string>
+    <string name="unlock">Unlock</string>
+    <string name="unlock_biometric">Unlock with Biometrics</string>
+    <string name="create">Create Vault</string>
+    <string name="lock_vault">Lock Vault</string>
+    <string name="vault_already_exists">A vault already exists on this device. Unlock it or restore into it.</string>
+    <string name="password_mismatch">Passwords do not match</string>
+    <string name="password_required">Password is required</string>
+    <string name="password_min_8">Password must be at least 8 characters</string>
+    <string name="incorrect_password_attempts">Incorrect password — %1$d attempt(s) left</string>
+
+    <!-- Logins & Detail -->
+    <string name="search_placeholder">Search accounts...</string>
+    <string name="all_categories">All</string>
+    <string name="uncategorized">Uncategorized</string>
+    <string name="new_login">New Login</string>
+    <string name="edit_login">Edit Login</string>
+    <string name="service">Service</string>
+    <string name="email">Email</string>
+    <string name="password">Password</string>
+    <string name="category">Category</string>
+    <string name="totp_secret">2FA / TOTP Secret</string>
+    <string name="phone">Phone</string>
+    <string name="notes">Notes</string>
+    <string name="favorite">Favorite</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="edit">Edit</string>
+    <string name="copy">Copy</string>
+    <string name="show">Show</string>
+    <string name="hide">Hide</string>
+    <string name="copied_sensitive">Copied (clears in 20s)</string>
+    <string name="generate">Generate</string>
+    <string name="no_entries">No accounts found</string>
+    <string name="invalid_email">Enter a valid email address</string>
+
+    <!-- 2FA & Backup Codes -->
+    <string name="live_2fa">Live 2FA</string>
+    <string name="backup_codes">Backup Codes</string>
+    <string name="copy_and_use">Copy &amp; Use</string>
+    <string name="undo">Undo</string>
+    <string name="code_used">Backup code copied &amp; marked used</string>
+    <string name="code_restored">Backup code restored</string>
+    <string name="import_txt">Import .txt</string>
+    <string name="add_codes">Add Codes</string>
+    <string name="paste_codes_hint">Paste codes (comma or space separated)</string>
+    <string name="no_2fa">No 2FA secrets</string>
+    <string name="no_backup_codes">No backup codes</string>
+
+    <!-- Gmail Encrypted Sync -->
+    <string name="gmail_sync_title">Gmail Encrypted Sync</string>
+    <string name="imap_host">IMAP Host</string>
+    <string name="imap_port">Port</string>
+    <string name="imap_mailbox">Mailbox</string>
+    <string name="imap_email">Gmail Address</string>
+    <string name="imap_app_password">App Password</string>
+    <string name="backup_password_optional">Backup Password (optional)</string>
+    <string name="push_backup">Push Encrypted Backup</string>
+    <string name="refresh_list">Refresh List</string>
+    <string name="restore_and_merge">Restore &amp; Merge</string>
+    <string name="overwrite_conflicts">Overwrite existing on conflict</string>
+    <string name="backup_pushed">Encrypted backup pushed to Gmail</string>
+    <string name="no_gmail_backups">No encrypted backups found</string>
+
+    <!-- Audit -->
+    <string name="security_score">Security Score</string>
+    <string name="run_hibp">Check Breaches (HIBP)</string>
+    <string name="weak">Weak</string>
+    <string name="reused">Reused</string>
+    <string name="stale">Stale (&gt;180d)</string>
+    <string name="no_2fa_label">No 2FA</string>
+    <string name="breached">Breached</string>
+    <string name="clean">Clean</string>
+
+    <!-- Wallets & Digital Safe -->
+    <string name="wallets">Wallets</string>
+    <string name="digital_safe">Digital Safe</string>
+    <string name="new_wallet">New Wallet</string>
+    <string name="wallet_name">Wallet Name</string>
+    <string name="wallet_type">Type</string>
+    <string name="add_field">Add Field</string>
+    <string name="add_file">Encrypt File</string>
+    <string name="export_file">Export</string>
+    <string name="no_wallets">No wallets</string>
+    <string name="no_safe_files">No encrypted files</string>
+
+    <!-- Settings & Pro -->
+    <string name="biometric_unlock">Biometric Quick-Unlock</string>
+    <string name="auto_lock">Auto-Lock</string>
+    <string name="language">Language</string>
+    <string name="theme">Theme</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_mono">Monochrome</string>
+    <string name="change_master_password">Change Master Password</string>
+    <string name="current_password">Current Password</string>
+    <string name="new_password">New Password (8+ chars)</string>
+    <string name="update_password">Update Password</string>
+    <string name="autofill_settings">System Autofill Settings</string>
+    <string name="pro_title">NorythmPasswd Pro</string>
+    <string name="pro_active">Pro Active</string>
+    <string name="pro_free">Free</string>
+    <string name="license_key_hint">NORY-XXXX-XXXX-XXXX</string>
+    <string name="activate_pro">Activate Pro</string>
+    <string name="activating">Activating...</string>
+    <string name="deactivate_device">Deactivate This Device</string>
+    <string name="licensed_to">Licensed to</string>
+    <string name="plan">Plan</string>
+    <string name="this_device">This Device</string>
+    <string name="slots_full_title">Device Limit Reached</string>
+    <string name="slots_full_hint">Choose an old device to replace</string>
+    <string name="swaps_remaining">Swaps left this month</string>
+    <string name="replace_and_activate">Replace &amp; Activate</string>
+
+    <!-- Autofill -->
+    <string name="autofill_unlock_title">Unlock NorythmPasswd</string>
+    <string name="autofill_search_more">Search NorythmPasswd...</string>
+    <string name="autofill_use_backup_code">Use Backup Code (%1$s)</string>
+    <string name="autofill_totp_code">2FA Code · %1$s (%2$ds)</string>
+</resources>

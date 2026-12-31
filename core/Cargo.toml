@@ -3,29 +3,38 @@ name = "masterpasswd-core"
 version = "0.1.0"
 edition = "2021"
 
-[lib]
-crate-type = ["cdylib", "rlib"]
+[features]
+default = ["hibp", "email-sync", "updater", "license-online"]
+hibp = ["dep:reqwest", "dep:sha1"]
+email-sync = ["dep:async-imap", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
+updater = ["dep:reqwest"]
+license-online = ["dep:reqwest"]
 
 [dependencies]
-aes = "0.8"
-aes-gcm = "0.10"
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 pbkdf2 = "0.12"
 argon2 = "0.5"
-ed25519-dalek = { version = "2.1", features = ["std"] }
-subtle = "2.6"
+ed25519-dalek = { version = "2.1", features = ["std", "zeroize"] }
 zeroize = { version = "1.8", features = ["derive"] }
 sha2 = "0.10"
-hmac = "0.12"
+sha1 = { version = "0.10", optional = true }
 rand = "0.8"
 typenum = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
-reqwest = { version = "0.11", features = ["json"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+reqwest = { version = "0.11", default-features = false, features = ["rustls-tls"], optional = true }
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"], optional = true }
+tokio-rustls = { version = "0.24", optional = true }
+webpki-roots = { version = "0.25", optional = true }
+futures = { version = "0.3", optional = true }
 base64 = "0.22"
+base32 = "0.5"
 directories = "5"
 hex = "0.4"
-tokio = { version = "1", features = ["full"] }
-uniffi = { version = "0.32", features = ["build"] }
+totp-rs = { version = "5", features = ["otpauth"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "fs", "io-util", "net", "time", "macros"] }
 
-[build-dependencies]
-uniffi_build = "0.32"
+[target.'cfg(windows)'.dependencies]
+winreg = "0.50"

@@ -1,67 +1,68 @@
-# NorythmPasswd (np)
+# NorythmPasswd
 
-A lightweight, local-first password manager and two-factor authenticator CLI written in Rust.
+A local-first desktop password manager, 2FA authenticator, encrypted file safe, and CLI (`np`) written in Rust.
 
-NorythmPasswd gives you full ownership over your credentials. There are no proprietary cloud services, mandatory accounts, or telemetry trackers. All data remains encrypted on your local machine using modern cryptographic standards.
+NorythmPasswd gives you full ownership over your credentials. There are no proprietary cloud servers, mandatory accounts, or telemetry trackers. All vault data stays encrypted locally using modern authenticated cryptography (NPV3).
 
 ---
 
 ## Core Capabilities
 
-- **Authenticated Local Encryption**: Vault data is encrypted with AES-256-GCM and derived via memory-hard Argon2id (64 MiB, 3 iterations, 4 lanes) to resist offline GPU brute-force attacks.
-- **Built-in TOTP Authenticator**: Live RFC 6238 two-factor authentication code generator with remaining time indicators and automated clipboard export.
-- **In-Memory Zeroization**: Master passwords, derived encryption keys, and decrypted credentials are automatically cleared from RAM using `zeroize` upon process completion or vault lock.
-- **Secure Clipboard Integration**: Piped via standard input directly to `wl-copy` on Wayland, `xclip`/`xsel` on X11, or the Win32 clipboard API on Windows. Credentials are never passed via command-line arguments and automatically clear after 20 seconds.
-- **Automated Backup Sync**: Maintains synchronized copies in encrypted archives, raw JSON, human-readable text, Markdown, and CSV on every write operation.
-- **Data Portability**: Import and export your accounts to and from encrypted standalone vaults (`.vault`, `.enc`), raw JSON, and Bitwarden-compatible CSV.
-- **Configurable Runtime Path**: Manage your active vault location across local drives, mounted partitions, or removable USB storage via `np path`.
+- **Desktop GUI & Fast CLI (`np`)**: Native Rust desktop app (Linux & Windows) with Dark, Light, Monochrome, and Frosted Glass themes, English + Arabic RTL UI, plus a full-featured `np` terminal CLI.
+- **Authenticated Local Encryption (NPV3)**: AES-256-GCM with AAD-authenticated binary header and memory-hard Argon2id KDF (64 MiB, 3 iterations, 4 lanes), with automatic migration from legacy V1/V2 vaults.
+- **Built-in TOTP Authenticator & Recovery Codes**: Live RFC 6238 2FA codes with countdown indicators, backup code management, `.txt` drag-and-drop recovery code import, and copy-and-mark-used with undo.
+- **Security Audit & Breach Scanner**: Offline password strength, reuse, staleness, and missing-2FA health score, plus optional Pro k-anonymity Have I Been Pwned (HIBP) breach checks.
+- **Encrypted Wallets & Digital Safe (Pro)**: Store encrypted crypto/bank/card fields and encrypt arbitrary files (`.npsafe`) with SHA-256 verification.
+- **Encrypted Backups & Optional Gmail / IMAP Sync**: Export/restore standalone `.npbak` backups (full or granular per-section/2FA/codes) locally or over pure-Rust TLS to your own IMAP mailbox.
+- **In-Memory Zeroization & Secure Clipboard**: Master keys, passwords, and drafts are wiped on lock/drop via `zeroize`; sensitive clipboard entries auto-clear after 20s only if unchanged (SHA-256 verified).
+- **Data Portability**: Import/export browser (Chrome, Edge, Brave, Firefox) and Bitwarden CSV, JSON, Markdown, TXT, and encrypted vaults.
+- **Offline Ed25519 Pro Licensing**: One-time device-bound Pro activation verified 100% offline with Ed25519 signatures.
 
 ---
 
-## Installation
+## Build from Source
 
 ### Prerequisites
 
-Install Rust and Cargo using `rustup`:
+Install Rust and Cargo via `rustup`:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-### Build from Source
+### Build Desktop GUI & CLI
 
 ```bash
 git clone https://github.com/Norythm/NorythmPasswd.git
-cd NorythmPasswd
-cargo build --release -p np
-cp target/release/np ~/.local/bin/
+cd NorythmPasswd/02-APP-CODE
+cargo build --release -p norythmpasswd-gui -p np
 ```
 
-Ensure `~/.local/bin` is in your system `PATH`.
+Binaries are output to `target/release/norythmpasswd-gui` and `target/release/np`.
 
 ---
 
-## Command Reference
+## CLI Command Reference (`np`)
 
 | Command | Description |
 | :--- | :--- |
 | `np list [query]` | Search and display accounts grouped by section |
-| `np get <service>` | Copy account password to clipboard (clears in 20s) |
-| `np get <service> --totp` | Copy current two-factor authentication code to clipboard |
-| `np get <service> --codes` | View and copy 2FA emergency backup recovery codes |
-| `np get <service> --show` | Display account password in the terminal |
-| `np totp <service>` | Generate and copy live two-factor authentication code |
-| `np codes [service]` | List all 2FA backup codes or view/copy codes for a specific service |
-| `np codes <service> --add` | Add or update emergency backup recovery codes |
-| `np codes <service> --rm` | Remove backup codes for a service |
-| `np add [service]` | Add an account interactively with optional password generation |
-| `np edit <service>` | Modify username, password, section, notes, or TOTP secret |
-| `np rm <service>` | Delete an account from the vault |
-| `np passgen [-l 20]` | Generate cryptographically secure random passwords |
-| `np path [new_path]` | Inspect or update the runtime database path |
-| `np backup [folder]` | Generate timestamped backups in encrypted and decrypted formats |
-| `np export` | Export vault data to `.json`, `.csv`, `.md`, `.txt`, or `.vault` |
-| `np import <file>` | Import credentials from backup archives, JSON, or CSV |
+| `np sections` | List vault categories with account counts |
+| `np get <service>` | Copy password to clipboard (clears in 20s); flags: `--show`, `--email`, `--totp`, `--codes` |
+| `np totp <service>` | Generate and copy live 2FA TOTP code |
+| `np codes [service]` | List or view 2FA backup codes (`--copy`, `--add`, `--rm`) |
+| `np add [service]` / `np edit <service>` / `np rm <service>` | Create, edit, or delete accounts |
+| `np passgen [-l 20]` | Generate random passwords (`--no-upper`, `--no-digits`, `--no-symbols`, `--exclude-ambiguous`) |
+| `np clear` | Immediately clear the system clipboard |
+| `np audit [--hibp]` | Offline security audit + optional Pro HIBP breach scan |
+| `np sync-backup <dir>` / `np restore-backup <file>` | Export or merge encrypted `.npbak` backups |
+| `np email-backup <push\|list\|pull>` | Push, list, or pull encrypted `.npbak` snapshots via IMAP |
+| `np wallet <list\|add\|get\|rm>` | Manage encrypted wallets |
+| `np safe <list\|add\|export\|rm>` | Manage Encrypted Digital Safe files (`.npsafe`) |
+| `np passwd` | Rotate vault master password (re-encrypts vault + safe files atomically) |
+| `np license <status\|activate\|deactivate>` | Manage device-bound Pro license |
+| `np path [new_path]` | Inspect or relocate active `vault.enc` path (preserves GUI config) |
+| `np import <file>` / `np export` | Import/export CSV (Chrome/Firefox/Bitwarden), JSON, TXT, Markdown, or `.vault` |
 
 ---
 
@@ -70,11 +71,11 @@ Ensure `~/.local/bin` is in your system `PATH`.
 | Layer | Implementation | Details |
 | :--- | :--- | :--- |
 | Key Derivation | Argon2id | 64 MiB RAM cost, 3 iterations, 4 parallel lanes, 16-byte random salt |
-| Symmetric Encryption | AES-256-GCM | 16-byte random IV, 16-byte authentication tag |
-| Legacy Compatibility | PBKDF2-HMAC-SHA256 | Dual-KDF decryption with automatic in-place migration to Argon2id |
-| RAM Protection | zeroize crate | Explicit buffer wipe on drop across keys and decrypted entries |
-| Clipboard Security | Stdin piping | Sensitive flags set; detached auto-purge timer (20s) |
-| License Verification | Ed25519 | Asymmetric public-key signature verification |
+| Symmetric Encryption | AES-256-GCM (NPV3) | 12-byte random nonce, 16-byte auth tag, AAD-bound binary header |
+| Legacy Compatibility | PBKDF2-HMAC-SHA256 | Dual-KDF decryption with automatic atomic upgrade to NPV3 |
+| RAM Protection | `zeroize` | Explicit wipe on vault lock, editor close, and process exit |
+| Clipboard Security | Stdin piping + SHA-256 guard | `wl-copy` / `xclip` / `xsel` / Win32; auto-clears after 20s only if unchanged |
+| License Verification | Ed25519 | Offline asymmetric signature verification bound to local device hash |
 
 ---
 

@@ -6,13 +6,25 @@ target/
 .env
 *.env
 .env.*
+.dev.vars
+**/.dev.vars
 *.pem
 *.key
+
+# Cloudflare Worker local build artifacts
+license-server/node_modules/
+license-server/.wrangler/
 
 # Vault and database files
 *.enc
 *.salt
 *.vault
+*.npbak
+*.npsafe
+license.ref
+.license.key
+.license.ref
+.np_config.json
 
 # Editor & OS files
 .DS_Store
